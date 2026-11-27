@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -186,38 +185,50 @@ type MLXConfig struct {
 func ScanFolder(folder string) ([]Model, error) {
 	var models []Model
 	seen := map[string]bool{} // dedupe split-shard groups by their dir
-	err := filepath.WalkDir(folder, func(p string, d os.DirEntry, err error) error {
+	// walk recurses with ReadDir+Stat (not filepath.WalkDir) so symlinked
+	// model directories are followed — HF setups commonly symlink repos in.
+	var walk func(dir string)
+	walk = func(dir string) {
+		entries, err := os.ReadDir(dir)
 		if err != nil {
-			return nil // skip unreadable entries
+			return // skip unreadable folders
 		}
-		if d.IsDir() {
-			if p != folder && looksLikeModelDir(p) {
-				if !seen[p] {
-					seen[p] = true
-					if m := inspectDir(p); m != nil {
-						models = append(models, *m)
-					}
-				}
-				return fs.SkipDir // don't descend into a model dir
+		for _, e := range entries {
+			p := filepath.Join(dir, e.Name())
+			fi, err := os.Stat(p) // Stat, not Lstat: follow symlinks
+			if err != nil {
+				continue
 			}
-			return nil
+			if fi.IsDir() {
+				if p != folder && looksLikeModelDir(p) {
+					if !seen[p] {
+						seen[p] = true
+						if m := inspectDir(p); m != nil {
+							models = append(models, *m)
+						}
+					}
+					continue // don't descend into a model dir
+				}
+				walk(p)
+				continue
+			}
+			if !strings.EqualFold(filepath.Ext(p), ".gguf") {
+				continue
+			}
+			// HF split shards -0000K-of-0000N: only the first is a model.
+			base := strings.TrimSuffix(filepath.Base(p), ".gguf")
+			if splitShardMatch(base) != "" {
+				continue
+			}
+			if m := inspectGGUF(p); m != nil {
+				models = append(models, *m)
+			}
 		}
-		if !strings.EqualFold(filepath.Ext(p), ".gguf") {
-			return nil
-		}
-		// HF split shards -0000K-of-0000N: only the first is a model.
-		base := strings.TrimSuffix(filepath.Base(p), ".gguf")
-		if splitShardMatch(base) != "" {
-			return nil
-		}
-		if m := inspectGGUF(p); m != nil {
-			models = append(models, *m)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
+	if fi, err := os.Stat(folder); err != nil || !fi.IsDir() {
+		return nil, fmt.Errorf("not a directory: %s", folder)
+	}
+	walk(folder)
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
 	return models, nil
 }

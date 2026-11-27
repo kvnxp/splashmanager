@@ -232,6 +232,11 @@ func (s *Store) SetDefaultFolder(id int64) error {
 // ---- models ----
 
 func (s *Store) UpsertModel(m Model) error {
+	// the same repo scanned from two folders (or moved) keeps one id: drop
+	// stale rows sharing the id at another path, then upsert by path.
+	if _, err := s.db.Exec("delete from models where id = ? and path <> ?", m.ID, m.Path); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(`insert into models (id, family, quant, path, size, format, scanned) values (?, ?, ?, ?, ?, ?, ?)
 on conflict(path) do update set id = excluded.id, family = excluded.family, quant = excluded.quant, size = excluded.size, format = excluded.format, scanned = excluded.scanned`,
 		m.ID, m.Family, m.Quant, m.Path, m.Size, m.Format, time.Now().UnixMilli())
