@@ -133,15 +133,21 @@ export function ModelsView(): HTMLElement {
     // the engine failing after start (exit, prepare error) surfaces the
     // captured output tail in a modal — once per transition into "failed"
     if (state.procStatus === "failed" && prevStatus !== "failed") {
-      // state.model is empty here — a failed load serves nothing.
+      // state.model is empty here — a failed load serves nothing. The
+      // engine retries once before giving up: skip the modal when the
+      // failure tail repeats.
       void API.processError().then((tail) => {
-        errorModal("Loading failed", tail.trim() || "(no engine output)", "Full engine output is in Logs.");
+        const text = tail.trim() || "(no engine output)";
+        if (text !== lastShown) errorModal("Loading failed", text, "Full engine output is in Logs.");
+        lastShown = text;
       });
     }
     prevStatus = state.procStatus;
     void render();
+    void render();
   };
   let prevStatus = state.procStatus;
+  let lastShown = "";
   onStateChange(refresh);
   void render();
   return root;
