@@ -297,10 +297,14 @@ async function profileCard(m: Model, profiles: Awaited<ReturnType<typeof API.pro
 async function detailModal(m: Model) {
   const ovr = await API.getOverride(m.id);
   const flags = (ovr.flags ?? {}) as Record<string, unknown>;
-  const [profiles, assigns] = await Promise.all([
+  const [profiles, assigns, all] = await Promise.all([
     API.profiles().catch(() => [] as Awaited<ReturnType<typeof API.profiles>>),
     API.modelProfiles().catch(() => ({} as Record<string, string>)),
+    API.knownModels().catch(() => []),
   ]);
+  // DFlash2 drafts may sit inside the models folders or elsewhere; registry
+  // entries whose id/path mentions dflash2 or draft are the candidates.
+  const drafts = all.filter((d) => /dflash2|draft/i.test(d.id + " " + d.path));
   const currentAssign = assigns?.[m.id] ?? "";
   // Presets per app-ui.md; Custom… reveals a free-text field.
   const ctx = choiceField(flags.max_context, [
@@ -351,6 +355,23 @@ async function detailModal(m: Model) {
             pathLabel,
             h("div", { class: "setting-desc" }, "Every model decodes with a DFlash2 draft. Pick a local draft directory for offline starts or a draft other than the family's released one.")),
           h("div", { class: "setting-control" },
+            (() => {
+              const sel = h("select", { class: "select", style: "margin-bottom:6px" },
+                h("option", { value: "" }, drafts.length ? "From scanned folders…" : "No drafts found in scanned folders"),
+                ...drafts.filter((d) => d.path !== m.path).map((d) =>
+                  h("option", { value: d.path }, `${d.id} · ${d.path}`)),
+              ) as HTMLSelectElement;
+              sel.value = draftPath;
+              sel.onchange = () => {
+                draftPath = sel.value;
+                pathLabel.textContent = draftLabel();
+              };
+              if (!drafts.some((d) => d.path === draftPath)) {
+                const custom = h("option", { value: draftPath }, draftPath);
+                sel.append(custom);
+              }
+              return sel;
+            })(),
             h("button", { class: "btn", onclick: async () => {
               try { const p = await API.pickFolder(); if (p) { draftPath = p; pathLabel.textContent = draftLabel(); } } catch { /* canceled */ }
             } }, "Browse…"),
