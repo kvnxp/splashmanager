@@ -28,9 +28,17 @@ export function LogsView(): HTMLElement {
   const match = (l: Line) => source === "all" || l.source === source;
 
   const init = async () => {
-    const recent = (await API.recentLogs(300)) ?? [];
+    let recent: Line[] = [];
+    try {
+      recent = (await API.recentLogs(300)) ?? [];
+    } catch (e) {
+      recent = [{ source: "app", at: "--:--:--", text: "(failed to load recent logs: " + String(e) + ")" }];
+    }
     if (cleared) return; // the view was cleared while loading
     pre.replaceChildren(...recent.filter(match).map(lineEl));
+    if (recent.length === 0) {
+      pre.append(lineEl({ source: "app", at: "--:--:--", text: "(no log lines yet — engine/app/api lines appear here as they happen)" }));
+    }
     pre.scrollTop = pre.scrollHeight;
   };
 

@@ -43,6 +43,7 @@ func main() {
 	logs := logbuf.New()
 	svc.SetLogs(logs)
 
+	logs.Push("app", "SplashManager started — app/engine/api lines stream here live")
 	relay := apiserver.New(st, svc.RelayBase)
 	relay.SetLogSink(logs.Push)
 	if err := svc.SetRelay(relay); err != nil {
