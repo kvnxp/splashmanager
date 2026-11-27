@@ -1,0 +1,290 @@
+// Package store holds SplashManager's SQLite database: folders, models,
+// settings (KV) and per-model serve overrides. Created at the app data dir
+// on first run.
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// Folder is one configured model directory.
+type Folder struct {
+	ID      int64  `json:"id"`
+	Path    string `json:"path"`
+	Default bool   `json:"default"`
+}
+
+// Model is one model known to the app (scanned from disk).
+type Model struct {
+	ID      string `json:"id"` // canonical name (folder name or repo id)
+	Family  string `json:"family"`
+	Quant   string `json:"quant"`
+	Path    string `json:"path"`
+	Size    int64  `json:"size"`
+	Format  string `json:"format"` // mlx | gguf
+	Scanned int64  `json:"scanned_ms"`
+	Served  bool   `json:"served"`
+}
+
+// Override is a per-model serve option set, stored as JSON flags.
+type Override struct {
+	ModelID string        `json:"model_id"`
+	Flags   map[string]any `json:"flags"`
+}
+
+// APIConfig is the embedded relay's settings as the UI sees them.
+type APIConfig struct {
+	Port   int    `json:"port"`
+	HasKey bool   `json:"has_key"`
+	Key    string `json:"key"`
+}
+
+// known override keys (mapped to serve flags when launching the server).
+const (
+	OverrideMaxContext = "max_context"   // int tokens or "auto" → positional MAX_CONTEXT
+	OverrideExpertMem  = "expert_memory" // → --expert-memory
+	OverridePleMem     = "ple_memory"    // → --ple-memory
+	OverrideIdleRelease = "idle_release" // → --idle-release
+	OverrideKVFormat   = "kv_format"     // → --kv-format
+	OverrideStateFormat = "state_format" // → --state-format
+)
+
+// general launch options (Settings → General), stored as one JSON KV under
+// meta.key "launch_options". Values are plain CLI strings.
+const LaunchOptionsKey = "launch_options"
+
+// GetLaunchOptions returns the general launch options.
+func (s *Store) GetLaunchOptions() (map[string]string, error) {
+	raw, err := s.GetSetting(LaunchOptionsKey)
+	if err != nil || raw == "" {
+		return map[string]string{}, err
+	}
+	out := map[string]string{}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return map[string]string{}, err
+	}
+	return out, nil
+}
+
+// SetLaunchOptions replaces the general launch options.
+func (s *Store) SetLaunchOptions(opts map[string]string) error {
+	if opts == nil {
+		opts = map[string]string{}
+	}
+	raw, err := json.Marshal(opts)
+	if err != nil {
+		return err
+	}
+	return s.SetSetting(LaunchOptionsKey, string(raw))
+}
+
+// Store wraps the SQLite database.
+type Store struct {
+	db *sql.DB
+}
+
+// Open opens (creating if needed) the database at dir.
+func Open(dir string) (*Store, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "splashmanager.db")+"?_pragma=journal_mode(WAL)")
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) migrate() error {
+	_, err := s.db.Exec(`
+create table if not exists meta (key text primary key, value text not null);
+create table if not exists folders (
+  id integer primary key autoincrement,
+  path text not null unique,
+  is_default integer not null default 0
+);
+create table if not exists models (
+  id text primary key,
+  family text not null default '',
+  quant text not null default '',
+  path text not null unique,
+  size integer not null default 0,
+  format text not null default '',
+  scanned integer not null default 0,
+  served integer not null default 0
+);
+create table if not exists overrides (
+  model_id text primary key,
+  flags text not null default '{}'
+);
+create table if not exists profiles (
+  id text primary key,
+  name text not null,
+  fields text not null default '{}'
+);
+`)
+	return err
+}
+
+// DataDir returns the app data dir (~/Library/Application Support/SplashManager).
+func DataDir() string {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		home, _ := os.UserHomeDir()
+		base = filepath.Join(home, ".config")
+	}
+	return filepath.Join(base, "SplashManager")
+}
+
+// ---- settings (KV) ----
+
+func (s *Store) GetSetting(key string) (string, error) {
+	var v string
+	err := s.db.QueryRow("select value from meta where key = ?", key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return v, err
+}
+
+func (s *Store) SetSetting(key, value string) error {
+	_, err := s.db.Exec("insert into meta (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", key, value)
+	return err
+}
+
+// ---- folders ----
+
+func (s *Store) Folders() ([]Folder, error) {
+	rows, err := s.db.Query("select id, path, is_default from folders order by is_default desc, path")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Folder
+	for rows.Next() {
+		var f Folder
+		var def int
+		if err := rows.Scan(&f.ID, &f.Path, &def); err != nil {
+			return nil, err
+		}
+		f.Default = def != 0
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) AddFolder(path string) error {
+	if fi, err := os.Stat(path); err != nil || !fi.IsDir() {
+		return fmt.Errorf("not a directory: %s", path)
+	}
+	_, err := s.db.Exec("insert or ignore into folders (path) values (?)", path)
+	return err
+}
+
+func (s *Store) RemoveFolder(id int64) error {
+	_, err := s.db.Exec("delete from folders where id = ?", id)
+	return err
+}
+
+func (s *Store) SetDefaultFolder(id int64) error {
+	if _, err := s.db.Exec("update folders set is_default = 0"); err != nil {
+		return err
+	}
+	_, err := s.db.Exec("update folders set is_default = 1 where id = ?", id)
+	return err
+}
+
+// ---- models ----
+
+func (s *Store) UpsertModel(m Model) error {
+	_, err := s.db.Exec(`insert into models (id, family, quant, path, size, format, scanned) values (?, ?, ?, ?, ?, ?, ?)
+on conflict(path) do update set id = excluded.id, family = excluded.family, quant = excluded.quant, size = excluded.size, format = excluded.format, scanned = excluded.scanned`,
+		m.ID, m.Family, m.Quant, m.Path, m.Size, m.Format, time.Now().UnixMilli())
+	return err
+}
+
+func (s *Store) Models() ([]Model, error) {
+	rows, err := s.db.Query("select id, family, quant, path, size, format, scanned, served from models order by id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Model
+	for rows.Next() {
+		var m Model
+		var served int
+		if err := rows.Scan(&m.ID, &m.Family, &m.Quant, &m.Path, &m.Size, &m.Format, &m.Scanned, &served); err != nil {
+			return nil, err
+		}
+		m.Served = served != 0
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// SetServed marks which model (by path) the Splash server has loaded.
+func (s *Store) SetServed(path string, served bool) error {
+	_, err := s.db.Exec("update models set served = ? where path = ?", servedInt(served), path)
+	return err
+}
+
+// SetServedByID marks served by the registry's model id.
+func (s *Store) SetServedByID(id string, served bool) error {
+	_, err := s.db.Exec("update models set served = ? where id = ?", servedInt(served), id)
+	return err
+}
+
+func servedInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// ClearServed unmarks every model.
+func (s *Store) ClearServed() error {
+	_, err := s.db.Exec("update models set served = 0")
+	return err
+}
+
+// ---- overrides ----
+
+func (s *Store) Overrides(modelID string) (Override, error) {
+	var o Override
+	var raw string
+	err := s.db.QueryRow("select model_id, flags from overrides where model_id = ?", modelID).Scan(&o.ModelID, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Override{ModelID: modelID, Flags: map[string]any{}}, nil
+	}
+	if err != nil {
+		return o, err
+	}
+	if err := json.Unmarshal([]byte(raw), &o.Flags); err != nil {
+		return Override{ModelID: modelID, Flags: map[string]any{}}, nil
+	}
+	return o, nil
+}
+
+func (s *Store) SetOverride(o Override) error {
+	raw, err := json.Marshal(o.Flags)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec("insert into overrides (model_id, flags) values (?, ?) on conflict(model_id) do update set flags = excluded.flags", o.ModelID, string(raw))
+	return err
+}

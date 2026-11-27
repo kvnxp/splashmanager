@@ -1,0 +1,86 @@
+package main
+
+import (
+	"context"
+	"log"
+
+	"github.com/egoist/mygo"
+
+	"splashmanager/apiserver"
+	"splashmanager/logbuf"
+	"splashmanager/store"
+	"splashmanager/splash"
+)
+
+// SplashStateEvent is sent to the page every time the poll loop runs.
+var SplashStateEvent = mygo.NewEvent[splash.SplashState]("splashState")
+
+// LogLineEvent is sent to the page for every new log line.
+var LogLineEvent = mygo.NewEvent[logbuf.Line]("logLine")
+
+func main() {
+	svc := splash.NewService("http://127.0.0.1:8000")
+	st, err := store.Open(store.DataDir())
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer st.Close()
+	// Restore the last configured Splash base URL.
+	if base, _ := st.GetSetting("splash_base"); base != "" {
+		svc.SetBase(base)
+	}
+	svc.SetStore(st)
+
+	logs := logbuf.New()
+	svc.SetLogs(logs)
+
+	relay := apiserver.New(st, svc.RelayBase)
+	relay.SetLogSink(logs.Push)
+	if err := svc.SetRelay(relay); err != nil {
+		log.Println("api relay:", err) // app still runs; UI shows the error
+	}
+	mygo.Bind(svc.API())
+
+	// First scan of the configured folders (models upsert into the registry
+	// the relay's /models serves).
+	go func() { _, _ = svc.API().ScanAll() }()
+
+	mygo.App.WhenReady(func() {
+		win := mygo.NewWindow(mygo.WindowOptions{
+			Title:           "SplashManager",
+			Width:           1080,
+			Height:          700,
+			MinWidth:        700,
+			MinHeight:       460,
+			BackgroundColor: "light-dark(#ececec, #1e1e1e)", // the page's --bg in src/style.css
+			StateKey:        "main",
+			URL:             "/",
+		})
+		_ = win
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		tick := make(chan splash.SplashState, 1)
+		go svc.RunPollLoop(ctx, tick)
+		go func() {
+			for st := range tick {
+				if SplashStateEvent.Emit(win, st) != nil {
+					cancel()
+					return
+				}
+			}
+		}()
+		logCh := logs.Subscribe()
+		defer logs.Unsubscribe(logCh)
+		go func() {
+			for l := range logCh {
+				if LogLineEvent.Emit(win, l) != nil {
+					return
+				}
+			}
+		}()
+	})
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
+	}
+}

@@ -1,0 +1,933 @@
+package splash
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sync"
+	"time"
+
+	"splashmanager/apiserver"
+	"splashmanager/logbuf"
+	"splashmanager/store"
+
+	"github.com/egoist/mygo"
+)
+
+// SplashClient wraps Splash's HTTP surface (docs/api.md): health, status,
+// models. Base URL is the app's connection setting; default is Splash's
+// default port.
+type SplashClient struct {
+	base string
+	http *http.Client
+}
+
+func NewSplashClient(base string) *SplashClient {
+	return &SplashClient{
+		base: base,
+		http: &http.Client{Timeout: 3 * time.Second},
+	}
+}
+
+func (c *SplashClient) do(ctx context.Context, path string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("splash %s: HTTP %d", path, resp.StatusCode)
+	}
+	if out == nil {
+		return nil
+	}
+	return json.Unmarshal(body, out)
+}
+
+// Health returns nil when Splash answers /health.
+func (c *SplashClient) Health(ctx context.Context) error {
+	return c.do(ctx, "/health", nil)
+}
+
+// Status returns the typed /status snapshot.
+func (c *SplashClient) Status(ctx context.Context) (*Status, error) {
+	var s Status
+	err := c.do(ctx, "/status", &s)
+	if err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+// Models returns GET /v1/models.
+func (c *SplashClient) Models(ctx context.Context) ([]ModelInfo, error) {
+	var r struct {
+		Data []struct {
+			ID     string `json:"id"`
+			Served bool   `json:"served"`
+		} `json:"data"`
+	}
+	if err := c.do(ctx, "/v1/models", &r); err != nil {
+		return nil, err
+	}
+	out := make([]ModelInfo, 0, len(r.Data))
+	for _, m := range r.Data {
+		out = append(out, ModelInfo{ID: m.ID, Served: m.Served})
+	}
+	return out, nil
+}
+
+// Release asks Splash to free engine weights while idle
+// (POST /v1/memory/release; 409 if busy).
+func (c *SplashClient) Release(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v1/memory/release", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		return fmt.Errorf("server busy (409)")
+	}
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("release: HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// SplashState is the snapshot pushed to the frontend every poll tick.
+type SplashState struct {
+	Online bool        `json:"online"`
+	Model  string      `json:"model"`
+	Status *Status     `json:"status,omitempty"`
+	Error  string      `json:"error,omitempty"`
+	Models []ModelInfo `json:"models,omitempty"`
+}
+
+// Service is bound to the frontend: it keeps the latest poll snapshot and
+// exposes typed calls (src/mygo.ts).
+type Service struct {
+	client *SplashClient
+	st     *store.Store
+	pm     *ProcessManager
+	relay  *apiserver.Server
+	logs   *logbuf.Buffer
+
+	mu     sync.RWMutex
+	online bool
+	model  string
+	status *Status
+	models []ModelInfo
+	errStr string
+}
+
+func NewService(base string) *Service {
+	return &Service{client: NewSplashClient(base)}
+}
+
+// API returns the JSON-safe surface bound to the frontend.
+func (s *Service) API() API { return API{svc: s} }
+
+// SetLogs attaches the shared log buffer.
+func (s *Service) SetLogs(b *logbuf.Buffer) { s.logs = b }
+
+// SetStore attaches the SQLite store and (optionally) starts scans on it.
+func (s *Service) SetStore(st *store.Store) {
+	s.mu.Lock()
+	s.st = st
+	s.pm = NewProcessManager(s, st)
+	s.pm.SetLogSink(func(text string) { s.logs.Push("engine", text) })
+	s.mu.Unlock()
+}
+
+// SetRelay attaches the embedded API relay and starts it.
+func (s *Service) SetRelay(r *apiserver.Server) error {
+	s.mu.Lock()
+	s.relay = r
+	s.mu.Unlock()
+	return r.Start(r.Config())
+}
+
+// RelayBase returns the Splash base URL the relay proxies to.
+func (s *Service) RelayBase() string { return s.client.base }
+
+// SetBase points the client at another Splash server URL (no persist).
+func (s *Service) SetBase(base string) {
+	s.mu.Lock()
+	s.client = NewSplashClient(base)
+	s.mu.Unlock()
+}
+
+func (s *Service) snapshot() SplashState {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	model := s.model
+	models := s.models
+	if model == "" && models != nil {
+		for _, m := range models {
+			if m.Served {
+				model = m.ID
+			}
+		}
+	}
+	return SplashState{Online: s.online, Model: model, Status: s.status, Error: s.errStr, Models: models}
+}
+
+// API is the JSON-safe surface bound to the frontend. The poll loop lives on
+// Service and is not bound.
+type API struct{ svc *Service }
+
+// GetState returns the latest polled snapshot (no network call).
+func (a API) GetState() SplashState { return a.svc.snapshot() }
+
+// SetBase points the client at another Splash server URL.
+func (a API) SetBase(base string) {
+	a.svc.mu.Lock()
+	a.svc.client = NewSplashClient(base)
+	a.svc.mu.Unlock()
+}
+
+// Folders returns the configured model folders.
+func (a API) Folders() []store.Folder {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return nil
+	}
+	fs, err := st.Folders()
+	if err != nil {
+		log.Println("folders:", err)
+		return nil
+	}
+	return fs
+}
+
+// AddFolder registers a model folder and rescans it.
+func (a API) AddFolder(path string) (string, error) {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return "", fmt.Errorf("store not ready")
+	}
+	if err := st.AddFolder(path); err != nil {
+		return "", err
+	}
+	if err := a.svc.rescanFolder(st, path); err != nil {
+		return "", err
+	}
+	return "", nil
+}
+
+// RemoveFolder deletes a folder from the config (models on disk untouched).
+func (a API) RemoveFolder(id int64) error {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return fmt.Errorf("store not ready")
+	}
+	return st.RemoveFolder(id)
+}
+
+// SetDefaultFolder marks one folder default.
+func (a API) SetDefaultFolder(id int64) error {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return fmt.Errorf("store not ready")
+	}
+	return st.SetDefaultFolder(id)
+}
+
+// ScanAll rescans every configured folder into the model registry.
+func (a API) ScanAll() (int, error) {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return 0, fmt.Errorf("store not ready")
+	}
+	n := 0
+	fs, err := st.Folders()
+	if err != nil {
+		return 0, err
+	}
+	for _, f := range fs {
+		if err := a.svc.rescanFolder(st, f.Path); err != nil {
+			log.Println("scan", f.Path, ":", err)
+			continue
+		}
+		n++
+	}
+	return n, nil
+}
+
+// KnownModels returns the model registry (SQLite) with served state.
+func (a API) KnownModels() []store.Model {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return nil
+	}
+	ms, err := st.Models()
+	if err != nil {
+		log.Println("models:", err)
+		return nil
+	}
+	return ms
+}
+
+// RecentLogs returns the last n lines of the app log buffer.
+func (a API) RecentLogs(n int) []logbuf.Line {
+	a.svc.mu.RLock()
+	b := a.svc.logs
+	a.svc.mu.RUnlock()
+	if b == nil {
+		return nil
+	}
+	return b.Recent(n)
+}
+
+// SetSplashBase points the client (poller and relay upstream) at a new
+// Splash server URL and persists it.
+func (a API) SetSplashBase(base string) error {
+	a.svc.mu.Lock()
+	a.svc.client = NewSplashClient(base)
+	st := a.svc.st
+	a.svc.mu.Unlock()
+	if st != nil {
+		return st.SetSetting("splash_base", base)
+	}
+	return nil
+}
+
+// PingSplash probes a URL's /health without changing the client.
+func (a API) PingSplash(base string) error {
+	if base == "" {
+		return fmt.Errorf("empty URL")
+	}
+	return NewSplashClient(base).Health(context.Background())
+}
+
+// Iface is one network interface's address.
+type Iface struct {
+	Name string `json:"name"`
+	IP   string `json:"ip"`
+}
+
+// Iface is also the shape stored in the api_interfaces setting.
+// AddedInterfaces returns the interfaces the user added (relay listens on
+// them besides 127.0.0.1).
+func (a API) AddedInterfaces() []Iface {
+	a.svc.mu.RLock()
+	srv, st := a.svc.relay, a.svc.st
+	a.svc.mu.RUnlock()
+	if srv == nil || st == nil {
+		return []Iface{}
+	}
+	raw, _ := st.GetSetting("api_interfaces")
+	var out []Iface
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &out)
+	}
+	return out
+}
+
+// AddInterface adds an interface IP (by its name from ListInterfaces) to the
+// relay's listen list and restarts the listeners.
+func (a API) AddInterface(ip, name string) error {
+	a.svc.mu.RLock()
+	srv, st := a.svc.relay, a.svc.st
+	a.svc.mu.RUnlock()
+	if srv == nil || st == nil {
+		return fmt.Errorf("api server not ready")
+	}
+	added := a.AddedInterfaces()
+	for _, f := range added {
+		if f.IP == ip {
+			return nil
+		}
+	}
+	added = append(added, Iface{Name: name, IP: ip})
+	raw, _ := json.Marshal(added)
+	if err := st.SetSetting("api_interfaces", string(raw)); err != nil {
+		return err
+	}
+	return srv.Start(srv.Config())
+}
+
+// RemoveInterface drops an added interface and restarts the listeners.
+func (a API) RemoveInterface(ip string) error {
+	a.svc.mu.RLock()
+	srv, st := a.svc.relay, a.svc.st
+	a.svc.mu.RUnlock()
+	if srv == nil || st == nil {
+		return fmt.Errorf("api server not ready")
+	}
+	added := a.AddedInterfaces()
+	kept := added[:0]
+	for _, f := range added {
+		if f.IP != ip {
+			kept = append(kept, f)
+		}
+	}
+	raw, _ := json.Marshal(kept)
+	if err := st.SetSetting("api_interfaces", string(raw)); err != nil {
+		return err
+	}
+	return srv.Start(srv.Config())
+}
+
+// ListInterfaces returns the machine's interfaces with their IPs (for the
+// Network settings: pick where the relay listens).
+func (a API) ListInterfaces() []Iface {
+	out := []Iface{}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		log.Println("interfaces:", err)
+		return out
+	}
+	for _, ifc := range ifaces {
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			if ip := addr.(*net.IPNet); ip != nil && ip.IP.To4() != nil && !ip.IP.IsLoopback() {
+				out = append(out, Iface{Name: ifc.Name, IP: ip.IP.String()})
+			}
+		}
+	}
+	return out
+}
+
+// GetAPIBind returns the relay's current bind reference (kept for compat;
+// the listen list is AddedInterfaces plus 127.0.0.1).
+func (a API) GetAPIBind() string {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return "127.0.0.1"
+	}
+	v, _ := st.GetSetting("api_bind")
+	if v == "" {
+		return "127.0.0.1"
+	}
+	return v
+}
+
+// SetAPIBind kept for compat: binds only 127.0.0.1 (clears extras when bind
+// is loopback, no-op otherwise).
+func (a API) SetAPIBind(bind string) error {
+	a.svc.mu.RLock()
+	srv, st := a.svc.relay, a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil || srv == nil {
+		return fmt.Errorf("api server not ready")
+	}
+	if err := st.SetSetting("api_bind", bind); err != nil {
+		return err
+	}
+	return srv.Start(srv.Config())
+}
+
+// LoadModel starts (or restarts) the Splash server process with a model.
+func (a API) LoadModel(modelID string) (string, error) {
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return "", fmt.Errorf("process manager not ready")
+	}
+	if err := pm.LoadModel(modelID); err != nil {
+		return "", err
+	}
+	return pm.Status(), nil
+}
+
+// UnloadModel stops the Splash server process (soft release first).
+func (a API) UnloadModel() (string, error) {
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return "", fmt.Errorf("process manager not ready")
+	}
+	if err := pm.UnloadModel(); err != nil {
+		return "", err
+	}
+	return pm.Status(), nil
+}
+
+// ProcessStatus returns stopped | starting | ready | failed.
+func (a API) ProcessStatus() string {
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return "stopped"
+	}
+	return pm.Status()
+}
+
+// EnginePath returns the configured splash binary ("" when unset).
+func (a API) EnginePath() string {
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return ""
+	}
+	return pm.BinaryPath()
+}
+
+// EngineInfo describes the configured splash binary.
+type EngineInfo struct {
+	Path    string `json:"path"`
+	Real    string `json:"real,omitempty"` // resolved engine binary behind a wrapper
+	Size    int64  `json:"size"`
+	ModTime string `json:"mod_time"`
+	MinOS   string `json:"min_os"`  // from the Mach-O's LC_BUILD_VERSION
+	Version string `json:"version"` // release.json ("1.5.0-m1") or embedded "Splash X.Y"
+}
+
+// resolveBinary follows shell-script wrappers (a packaged Splash install
+// ships a launcher script exec'ing its engine) up to the real Mach-O and
+// reads the release.json beside the installation.
+func resolveBinary(path string) (real, version string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return path, ""
+	}
+	// Small text file = wrapper script: follow the first absolute path it
+	// execs, walking up to a release.json.
+	if len(data) < 64<<10 && regexp.MustCompile(`^#![^\n]*\n`).Match(data) {
+		for _, m := range regexp.MustCompile(`"(/[^"\n]+)"`).FindAllSubmatch(data, -1) {
+			p := string(m[1])
+			if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+				dir := filepath.Dir(p)
+				for i := 0; i < 4 && dir != "/"; i++ {
+					if b, err := os.ReadFile(filepath.Join(dir, "release.json")); err == nil {
+						var r struct {
+							Version string `json:"version"`
+						}
+						if json.Unmarshal(b, &r) == nil && r.Version != "" {
+							return p, r.Version
+						}
+					}
+					dir = filepath.Dir(dir)
+				}
+				return p, ""
+			}
+		}
+	}
+	// Direct binary: prefer a release.json beside the installation (a
+	// checkout or packaged tree carries the real version, e.g.
+	// "1.7.3-m1"); without one the version is unknown — the embedded
+	// "Splash X.Y" string is a build reference, not a release.
+	dir := filepath.Dir(path)
+	for i := 0; i < 6 && dir != "/"; i++ {
+		if b, err := os.ReadFile(filepath.Join(dir, "release.json")); err == nil {
+			var r struct {
+				Version string `json:"version"`
+			}
+			if json.Unmarshal(b, &r) == nil && r.Version != "" {
+				return path, r.Version
+			}
+		}
+		dir = filepath.Dir(dir)
+	}
+	return path, ""
+}
+
+// ReadEngineInfo inspects the binary: size, modified time, the minimum
+// macOS it links against (otool LC_BUILD_VERSION) and its version. Missing
+// parts come back empty; never an error for a readable file.
+func (a API) ReadEngineInfo() (EngineInfo, error) {
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return EngineInfo{}, fmt.Errorf("not ready")
+	}
+	path := pm.BinaryPath()
+	if path == "" {
+		return EngineInfo{}, nil
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return EngineInfo{}, err
+	}
+	info := EngineInfo{Path: path, Size: fi.Size(), ModTime: fi.ModTime().Format("Jan 2, 2006 15:04")}
+	real, version := resolveBinary(path)
+	info.Real = real
+	info.Version = version
+	if real != path {
+		if rfi, err := os.Stat(real); err == nil {
+			info.Size = rfi.Size()
+			info.ModTime = rfi.ModTime().Format("Jan 2, 2006 15:04")
+		}
+	}
+	if out, err := exec.Command("otool", "-l", real).Output(); err == nil {
+		if m := regexp.MustCompile(`minos ([0-9.]+)`).FindSubmatch(out); m != nil {
+			info.MinOS = string(m[1])
+		}
+	}
+	return info, nil
+}
+
+// PickFolder opens the native folder picker and returns the path ("" when
+// canceled).
+func (a API) PickFolder() (string, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title:       "Choose a models folder",
+		ButtonLabel: "Add folder",
+		Directory:   true,
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(paths) == 0 {
+		return "", nil
+	}
+	return paths[0], nil
+}
+
+// BrowseEngine opens the native file picker for the splash executable and
+// saves the choice.
+func (a API) BrowseEngine() (string, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title:       "Choose the splash executable",
+		ButtonLabel: "Choose",
+		Message:     "SplashManager runs this binary to serve models.",
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(paths) == 0 {
+		return "", nil // canceled
+	}
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return "", fmt.Errorf("process manager not ready")
+	}
+	if err := pm.SetBinaryPath(paths[0]); err != nil {
+		return "", err
+	}
+	return paths[0], nil
+}
+
+// SetSplashPath configures the splash binary to run.
+func (a API) SetSplashPath(path string) error {
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return fmt.Errorf("process manager not ready")
+	}
+	return pm.SetBinaryPath(path)
+}
+
+// LaunchOptions returns the general launch options (Settings → General).
+func (a API) LaunchOptions() (map[string]string, error) {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return map[string]string{}, fmt.Errorf("store not ready")
+	}
+	return st.GetLaunchOptions()
+}
+
+// SaveLaunchOptions persists the general launch options.
+func (a API) SaveLaunchOptions(opts map[string]string) error {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return fmt.Errorf("store not ready")
+	}
+	return st.SetLaunchOptions(opts)
+}
+
+// GetOverride returns the per-model serve-option overrides.
+func (a API) GetOverride(modelID string) (store.Override, error) {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return store.Override{}, fmt.Errorf("store not ready")
+	}
+	return st.Overrides(modelID)
+}
+
+// SetOverride persists the per-model serve-option overrides.
+func (a API) SetOverride(modelID string, flags map[string]any) error {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return fmt.Errorf("store not ready")
+	}
+	return st.SetOverride(store.Override{ModelID: modelID, Flags: flags})
+}
+
+// APIConfig returns the embedded relay's settings.
+func (a API) APIConfig() (store.APIConfig, error) {
+	a.svc.mu.RLock()
+	srv, st := a.svc.relay, a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil || srv == nil {
+		return store.APIConfig{}, fmt.Errorf("api server not ready")
+	}
+	cfg := srv.Config()
+	return store.APIConfig{Port: cfg.Port, HasKey: cfg.APIKey != "", Key: cfg.APIKey}, nil
+}
+
+// SetAPIKey sets (or clears, empty) the relay's Bearer key and applies it.
+func (a API) SetAPIKey(key string) error {
+	a.svc.mu.RLock()
+	srv, st := a.svc.relay, a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil || srv == nil {
+		return fmt.Errorf("api server not ready")
+	}
+	if err := st.SetSetting("api_key", key); err != nil {
+		return err
+	}
+	return srv.Start(srv.Config())
+}
+
+// SetAPIPort changes the relay port (0 = default) and restarts the listener.
+func (a API) SetAPIPort(port int) error {
+	a.svc.mu.RLock()
+	srv, st := a.svc.relay, a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil || srv == nil {
+		return fmt.Errorf("api server not ready")
+	}
+	if err := st.SetSetting("api_port", fmt.Sprintf("%d", port)); err != nil {
+		return err
+	}
+	return srv.Start(srv.Config())
+}
+
+// poll runs one probe and updates the snapshot.
+func (s *Service) poll(ctx context.Context) {
+	s.mu.RLock()
+	wasOnline := s.online
+	s.mu.RUnlock()
+	if err := s.client.Health(ctx); err != nil {
+		s.mu.Lock()
+		s.online, s.model, s.status, s.models, s.errStr = false, "", nil, nil, err.Error()
+		s.mu.Unlock()
+		if wasOnline {
+			s.logs.Push("app", "splash went offline: "+err.Error())
+		}
+		return
+	}
+	st, statusErr := s.client.Status(ctx)
+	models, modelsErr := s.client.Models(ctx)
+	s.mu.Lock()
+	s.online = true
+	s.errStr = ""
+	if statusErr == nil {
+		s.status = st
+	} else {
+		s.status = nil
+	}
+	if modelsErr == nil {
+		s.models = models
+		for _, m := range models {
+			if m.Served {
+				s.model = m.ID
+			}
+		}
+	}
+	s.mu.Unlock()
+	if !wasOnline {
+		s.logs.Push("app", "splash is online")
+	}
+}
+
+// RunPollLoop probes every 2 s (the official app's interval) and reports the
+// snapshot through the channel until ctx is done.
+func (s *Service) RunPollLoop(ctx context.Context, tick chan<- SplashState) {
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	s.poll(ctx)
+	tick <- s.snapshot()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.poll(ctx)
+			s.syncServed()
+			select {
+			case tick <- s.snapshot():
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
+}
+
+// syncServed writes which model Splash serves into the registry.
+func (s *Service) syncServed() {
+	s.mu.RLock()
+	st := s.st
+	models := s.models
+	s.mu.RUnlock()
+	if st == nil {
+		return
+	}
+	if err := st.ClearServed(); err != nil {
+		log.Println("clear served:", err)
+	}
+	for _, m := range models {
+		if m.Served {
+			// match by id? /v1/models id may differ from path; store by id is
+			// what the UI joins on, so set served by id.
+			if err := st.SetServedByID(m.ID, true); err != nil {
+				log.Println("served:", err)
+			}
+		}
+	}
+}
+
+// rescanFolder walks one folder and upserts what it finds.
+func (s *Service) rescanFolder(st *store.Store, folder string) error {
+	ms, err := store.ScanFolder(folder)
+	if err != nil {
+		return err
+	}
+	for _, m := range ms {
+		if err := st.UpsertModel(m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---- profiles (generation presets) ----
+
+// Profiles lists every profile.
+func (a API) Profiles() ([]store.Profile, error) {
+	st, err := a.store()
+	if err != nil {
+		return nil, err
+	}
+	return st.Profiles()
+}
+
+// SaveProfile inserts or updates a profile.
+func (a API) SaveProfile(p store.Profile) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	return st.SaveProfile(p)
+}
+
+// DeleteProfile removes a profile and its assignments.
+func (a API) DeleteProfile(id string) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	return st.DeleteProfile(id)
+}
+
+// ModelProfiles returns {modelID: profileID} assignments.
+func (a API) ModelProfiles() (map[string]string, error) {
+	st, err := a.store()
+	if err != nil {
+		return nil, err
+	}
+	return st.ModelProfiles()
+}
+
+// SetModelProfile assigns (or clears, with ""/"general") a model's profile.
+func (a API) SetModelProfile(modelID, profileID string) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	return st.SetModelProfile(modelID, profileID)
+}
+
+// DefaultProfile returns the general default profile id ("" = none).
+func (a API) DefaultProfile() (string, error) {
+	st, err := a.store()
+	if err != nil {
+		return "", err
+	}
+	return st.GetSetting("default_profile")
+}
+
+// SetDefaultProfile sets the general default profile id ("" = none).
+func (a API) SetDefaultProfile(id string) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	return st.SetSetting("default_profile", id)
+}
+
+// ProfileFieldSpecs exposes the editable profile field specs to the UI.
+func (a API) ProfileFieldSpecs() []store.ProfileFieldSpec { return store.ProfileFieldSpecs }
+
+// MachineMemory returns the machine's total RAM in bytes (sysctl
+// hw.memsize), 0 when it cannot be read — used for the Memory-limit presets.
+func (a API) MachineMemory() int64 {
+	out, err := exec.Command("sysctl", "-n", "hw.memsize").Output()
+	if err != nil {
+		return 0
+	}
+	var n int64
+	if _, err := fmt.Sscanf(string(out), "%d", &n); err != nil {
+		return 0
+	}
+	return n
+}
+
+// DataDir returns the app data dir (next to the database) for UI display.
+func (a API) DataDir() string { return store.DataDir() }
+
+// store returns the service's store or an error when not ready yet.
+func (a API) store() (*store.Store, error) {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return nil, fmt.Errorf("store not ready")
+	}
+	return st, nil
+}

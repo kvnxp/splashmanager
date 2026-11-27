@@ -1,0 +1,314 @@
+// Package apiserver is the embedded HTTP server that runs from app start:
+// OpenAI- and Anthropic-compatible endpoints relaying to the managed Splash
+// server, plus /models from the app's SQLite registry. Auth: Bearer key
+// from settings; empty key = auth off (Splash's behavior).
+package apiserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"splashmanager/store"
+)
+
+
+// Config is the server's configuration read from the store.
+type Config struct {
+	Port   int
+	APIKey string
+	Bind   string // listen host, default 127.0.0.1 (kept for reference)
+	Addrs  []string // extra listen addresses (added interfaces' IPs)
+}
+
+// Server is the embedded relay.
+type Server struct {
+	st      *store.Store
+	implURL func() string // current Splash base URL
+	logs    func(source, line string) // request log sink, optional
+
+	mu       sync.Mutex
+	srv      *http.Server
+	servers  []*http.Server
+	port     int
+	listenOn int // actual port bound (== port unless 0/failed)
+}
+
+// SetLogSink registers the request-log sink.
+func (s *Server) SetLogSink(fn func(source, line string)) { s.logs = fn }
+
+// New builds the relay. implURL returns the live Splash base URL.
+func New(st *store.Store, implURL func() string) *Server {
+	return &Server{st: st, implURL: implURL}
+}
+
+// Config reads the settings table.
+func (s *Server) Config() Config {
+	portS, _ := s.st.GetSetting("api_port")
+	port := 8080
+	fmt.Sscanf(portS, "%d", &port)
+	key, _ := s.st.GetSetting("api_key")
+	bind, _ := s.st.GetSetting("api_bind")
+	if bind == "" {
+		bind = "127.0.0.1"
+	}
+	return Config{Port: port, APIKey: key, Bind: bind, Addrs: s.extraAddrs()}
+}
+
+// extraAddrs returns the added interfaces' IPs (setting api_interfaces JSON).
+func (s *Server) extraAddrs() []string {
+	raw, _ := s.st.GetSetting("api_interfaces")
+	var out []string
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &out)
+	}
+	return out
+}
+
+// Start launches listeners: 127.0.0.1 always, plus every added interface IP.
+// Restart to apply changes.
+func (s *Server) Start(cfg Config) error {
+	s.Stop()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", s.health)
+	mux.HandleFunc("GET /ready", s.ready)
+	mux.HandleFunc("GET /models", s.appModels)
+	mux.HandleFunc("/", s.proxy)
+
+	addrs := append([]string{fmt.Sprintf("127.0.0.1:%d", cfg.Port)},
+		mapSlice(cfg.Addrs, func(ip string) string { return fmt.Sprintf("%s:%d", ip, cfg.Port) })...)
+
+	s.mu.Lock()
+	s.srv = nil
+	s.servers = nil
+	s.port = cfg.Port
+	for _, addr := range addrs {
+		srv := &http.Server{Addr: addr, Handler: s.authed(mux, cfg.APIKey)}
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			log.Println("api server listen", addr, ":", err)
+			continue
+		}
+		s.servers = append(s.servers, srv)
+		go func() {
+			if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+				log.Println("api server:", err)
+			}
+		}()
+		log.Println("api server on", addr)
+	}
+	n := len(s.servers)
+	s.mu.Unlock()
+	if n == 0 {
+		return fmt.Errorf("api server: no address could be bound")
+	}
+	return nil
+}
+
+func mapSlice[T, R any](in []T, fn func(T) R) []R {
+	out := make([]R, 0, len(in))
+	for _, v := range in {
+		out = append(out, fn(v))
+	}
+	return out
+}
+
+// Stop shuts the relay down.
+func (s *Server) Stop() {
+	s.mu.Lock()
+	servers := s.servers
+	s.servers = nil
+	s.srv = nil
+	s.mu.Unlock()
+	for _, srv := range servers {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srv.Shutdown(ctx)
+		cancel()
+	}
+}
+
+// authed wraps the mux with Bearer auth when a key is set. Errors use each
+// path's dialect shape (OpenAI {"error":{message,type,code}}, Anthropic
+// {"type":"error","error":{type,message}}).
+func (s *Server) authed(next http.Handler, key string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if key != "" && r.Header.Get("Authorization") != "Bearer "+key {
+			writeErr(w, r, http.StatusUnauthorized, "invalid api key", "authentication_error")
+			if s.logs != nil {
+				s.logs("api", fmt.Sprintf("%s %s → 401", r.Method, r.URL.Path))
+			}
+			return
+		}
+		next.ServeHTTP(w, r)
+		if s.logs != nil && !strings.HasPrefix(r.URL.Path, "/health") && !strings.HasPrefix(r.URL.Path, "/ready") {
+			s.logs("api", fmt.Sprintf("%s %s → handled", r.Method, r.URL.Path))
+		}
+	})
+}
+
+func writeErr(w http.ResponseWriter, r *http.Request, code int, msg, errType string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	body := map[string]any{}
+	if strings.HasPrefix(r.URL.Path, "/v1/messages") {
+		body = map[string]any{
+			"type":  "error",
+			"error": map[string]string{"type": errType, "message": msg},
+		}
+	} else {
+		body = map[string]any{
+			"error": map[string]string{"message": msg, "type": "server_error", "code": "internal_error"},
+		}
+	}
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(200)
+	_, _ = w.Write([]byte("ok"))
+}
+
+func (s *Server) ready(w http.ResponseWriter, _ *http.Request) {
+	// ready = the managed Splash answers
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, s.implURL()+"/ready", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		w.WriteHeader(503)
+		_, _ = w.Write([]byte("splash not ready"))
+		return
+	}
+	w.WriteHeader(200)
+	_, _ = w.Write([]byte("ready"))
+}
+
+// appModels lists the registry in OpenAI's /v1/models shape.
+func (s *Server) appModels(w http.ResponseWriter, _ *http.Request) {
+	ms, err := s.st.Models()
+	if err != nil {
+		writeErr(w, nil, 500, err.Error(), "server_error")
+		return
+	}
+	now := time.Now().Unix()
+	out := map[string]any{
+		"object": "list",
+		"data": func() []map[string]any {
+			list := make([]map[string]any, 0, len(ms))
+			for _, m := range ms {
+				list = append(list, map[string]any{
+					"id": m.ID, "object": "model", "created": now, "owned_by": "splashmanager",
+					"served": m.Served, "family": m.Family, "quant": m.Quant, "format": m.Format,
+				})
+			}
+			return list
+		}(),
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// generation paths whose JSON bodies get the model's profile injected.
+var genPaths = map[string]bool{
+	"/v1/chat/completions": true,
+	"/v1/completions":      true,
+	"/v1/messages":         true,
+}
+
+// fields the Anthropic dialect accepts (everything else in a profile is
+// OpenAI-only and skipped for /v1/messages).
+var anthropicFields = map[string]bool{"temperature": true, "top_p": true, "top_k": true}
+
+// proxy relays everything else to the managed Splash server, streaming
+// (SSE included). JSON bodies on the generation paths get the model's
+// profile fields injected first (client-set fields always win). If Splash is
+// down the relay answers 503 model_not_served.
+func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost && genPaths[r.URL.Path] &&
+		strings.Contains(r.Header.Get("Content-Type"), "json") {
+		s.applyProfile(r)
+	}
+	target, err := url.Parse(s.implURL())
+	if err != nil {
+		writeErr(w, r, 503, "splash unavailable", "server_error")
+		return
+	}
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.Host = target.Host
+		},
+		FlushInterval: 50 * time.Millisecond, // stream SSE chunks promptly
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			w.Header().Set("Retry-After", "5")
+			writeErr(w, r, 503, "model_not_served: splash server unreachable", "server_error")
+		},
+	}
+	proxy.ServeHTTP(w, r)
+}
+
+// applyProfile buffers the request body, injects the model's profile fields
+// that the client omitted, and swaps the body. Any error or a missing
+// profile leaves the request untouched.
+func (s *Server) applyProfile(r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	closeErr := r.Body.Close()
+	if err != nil || closeErr != nil {
+		r.Body = io.NopCloser(bytes.NewReader(body)) // pass through as-is
+		return
+	}
+	restore := func() { r.Body = io.NopCloser(bytes.NewReader(body)) }
+
+	var obj map[string]any
+	if json.Unmarshal(body, &obj) != nil || obj == nil {
+		restore()
+		return
+	}
+	modelID, _ := obj["model"].(string)
+	prof, err := s.st.ProfileForModel(modelID)
+	if err != nil || len(prof.Fields) == 0 {
+		restore()
+		return
+	}
+	anthropic := strings.HasPrefix(r.URL.Path, "/v1/messages")
+	injected := []string{}
+	for k, v := range prof.Fields {
+		if v == nil || v == "" {
+			continue
+		}
+		if anthropic && !anthropicFields[k] {
+			continue
+		}
+		if _, exists := obj[k]; exists {
+			continue // client-set fields always win
+		}
+		obj[k] = v
+		injected = append(injected, k)
+	}
+	if len(injected) == 0 {
+		restore()
+		return
+	}
+	newBody, err := json.Marshal(obj)
+	if err != nil {
+		restore()
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(newBody))
+	r.ContentLength = int64(len(newBody))
+	r.Header.Set("Content-Length", strconv.Itoa(len(newBody)))
+	if s.logs != nil {
+		s.logs("api", fmt.Sprintf("profile %q → %s (%s)", prof.Name, modelID, strings.Join(injected, ", ")))
+	}
+}

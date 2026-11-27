@@ -1,0 +1,364 @@
+import { h } from "../ui";
+import { Badge } from "../components/badge";
+import { Modal, openModal } from "../components/modal";
+import { Toast } from "../components/toast";
+import { API } from "../mygo";
+
+type ApiCfg = { port: number; has_key: boolean; key: string };
+
+export type SettingsSection = "General" | "API" | "Engine" | "Network";
+
+const SECTIONS: SettingsSection[] = ["General", "API", "Engine", "Network"];
+
+// SettingsView renders one submenu section (the sidebar opens it).
+export function SettingsView(section: SettingsSection = "General"): HTMLElement {
+  const content = h("div", {});
+  const root = h(
+    "section",
+    { class: "view" },
+    h(
+      "header",
+      { class: "view-header" },
+      h("h1", {}, "Settings"),
+      h("div", { class: "view-header-right" }, ...SECTIONS.map((s) => h("span", { class: `muted ${s === section ? "settings-tab-active" : ""}` }, s))),
+    ),
+    content,
+  );
+  void (async () => {
+    const body = await (section === "General" ? generalSection() : section === "API" ? apiSection() : section === "Engine" ? engineSection() : networkSection());
+    content.replaceChildren(body);
+  })();
+  return root;
+}
+
+// Splash-style setting rows: title+description on the left, control on the
+// right, hairline-separated inside a grouped card.
+function settingRow(title: string, desc: string, control: Node | Node[], opts: { warn?: string } = {}) {
+  const text = h("div", { class: "setting-text" },
+    h("div", { class: "setting-title" }, title),
+    h("div", { class: "setting-desc" }, desc),
+    ...(opts.warn ? [h("div", { class: "setting-desc warn" }, opts.warn)] : []),
+  );
+  return h("div", { class: "setting-row" }, text, h("div", { class: "setting-control" }, ...(Array.isArray(control) ? control : [control])));
+}
+
+function settingsCard(...rows: Node[]) {
+  return h("div", { class: "settings-card" }, ...rows);
+}
+
+async function apiSection() {
+  let cfg: ApiCfg | null = null;
+  try {
+    cfg = await API.apiConfig();
+  } catch { /* not ready */ }
+
+  const portInput = h("input", { class: "input", type: "number", min: 1, max: 65535, value: cfg?.port ? String(cfg.port) : "8080" }) as HTMLInputElement;
+  const keyInput = h("input", { class: "input input-wide", type: "text", value: cfg?.has_key ? cfg.key : "", placeholder: "(empty = auth off)" }) as HTMLInputElement;
+
+  const apply = async () => {
+    try {
+      await API.setAPIKey(keyInput.value.trim());
+      const p = Number(portInput.value) || 8080;
+      if (p !== cfg?.port) await API.setAPIPort(p);
+      Toast("Settings saved");
+    } catch (e) {
+      alert(String(e));
+    }
+  };
+
+  return settingsCard(
+    settingRow("Port", "The embedded relay listens here while the app is open. OpenAI clients: http://127.0.0.1:<port>/v1 — Anthropic clients: http://127.0.0.1:<port>.", portInput),
+    settingRow("API key", "Required as a Bearer token by API clients. Empty turns authentication off (only safe on 127.0.0.1).",
+      [keyInput, h("button", { class: "btn", onclick: () => { keyInput.value = crypto.randomUUID().replace(/-/g, "").slice(0, 32); } }, "Generate")]),
+    settingRow("Apply", "Port and key changes take effect immediately after saving.", h("button", { class: "btn btn-primary", onclick: apply }, "Save")),
+  );
+}
+
+async function engineSection() {
+  const infoCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" });
+  const renderInfo = async () => {
+    let info: Awaited<ReturnType<typeof API.readEngineInfo>> | null = null;
+    try {
+      info = await API.readEngineInfo();
+    } catch { /* not ready */ }
+
+    const change = h("button", { class: "btn", onclick: async () => {
+      try {
+        const picked = await API.browseEngine();
+        if (picked) {
+          Toast(`Engine: ${picked}`);
+          void renderInfo();
+        }
+      } catch (e) { alert(String(e)); }
+    } }, "Change");
+
+    if (!info?.path) {
+      infoCard.replaceChildren(
+        h("div", { class: "setting-row" },
+          h("div", { class: "setting-text" },
+            h("div", { class: "setting-title" }, "No engine configured"),
+            h("div", { class: "setting-desc" }, "Choose the splash executable SplashManager launches to load models.")),
+          change),
+      );
+      return;
+    }
+
+    const parts = [
+      info.size != null ? (info.size / 1048576).toFixed(1) + " MB" : null,
+      info.mod_time,
+      info.min_os ? `requires macOS ${info.min_os}+` : null,
+    ].filter(Boolean) as string[];
+    const status = info.version
+      ? h("div", { class: "setting-desc", style: "color:var(--ok);font-weight:500" }, `● Splash ${info.version}`)
+      : h("div", { class: "setting-desc warn" }, "● release unknown");
+    infoCard.replaceChildren(
+      h("div", { class: "setting-row", style: "align-items:flex-start" },
+        h("div", { class: "setting-text" },
+          h("div", { class: "setting-title", style: "word-break:break-all" }, info.path),
+          status,
+          ...(info.real && info.real !== info.path ? [h("div", { class: "setting-desc" }, `runs ${info.real}`)] : []),
+          h("div", { class: "setting-desc" }, parts.join(" · "))),
+        change),
+    );
+  };
+  void renderInfo();
+
+  return h("div", {},
+    infoCard,
+    h("p", { class: "muted", style: "font-size:0.75rem;margin:0 0 0.5rem" },
+      "The splash executable launched to load models (Load/Unload in Models). A packaged installation has engine/splash next to its metallibs."),
+  );
+}
+
+async function networkSection() {
+  const urlInput = h("input", { class: "input input-wide", type: "text", value: stateBase(), placeholder: "http://127.0.0.1:8000" }) as HTMLInputElement;
+  const result = h("span", {});
+
+  const test = async () => {
+    const saved = urlInput.value.trim() || "http://127.0.0.1:8000";
+    try {
+      await API.pingSplash(saved);
+      result.replaceChildren(Badge("reachable", "ok"));
+    } catch {
+      result.replaceChildren(Badge("unreachable", "error"));
+    }
+  };
+
+  const listeners = h("div", { class: "settings-card" });
+  const renderListeners = async () => {
+    const added = (await API.addedInterfaces()) ?? [];
+    listeners.replaceChildren(
+      settingRow("127.0.0.1", "Loopback — always listening, only this Mac can connect.", Badge("listening", "ok")),
+      ...added.map((ifc) =>
+        settingRow(ifc.ip, `${ifc.name} — the API is reachable from the network here. Set an API key in the API section first.`,
+          [Badge("listening", "ok"),
+           h("button", { class: "btn btn-danger", onclick: async () => {
+             try {
+               await API.removeInterface(ifc.ip);
+               Toast(`Removed ${ifc.ip}`);
+               void renderListeners();
+             } catch (e) { alert(String(e)); }
+           } }, "Remove")])),
+      settingRow("Add interface", "Serve the API on one of this Mac's network interfaces.",
+        h("button", { class: "btn", onclick: () => { void addInterfaceModal(renderListeners).then(openModal); } }, "Browse…")),
+    );
+  };
+  void renderListeners();
+
+  return h("div", {},
+    settingsCard(
+      settingRow("Splash URL", "Where Splash's HTTP surface lives. SplashManager polls it (health, status, metrics) and the embedded relay forwards requests here.",
+        [urlInput, h("button", { class: "btn", onclick: test }, "Test"), result]),
+      settingRow("Apply", "Saves the URL; the poller and relay pick it up within 2 seconds.",
+        h("button", { class: "btn btn-primary", onclick: async () => {
+          try { await API.setSplashBase(urlInput.value.trim() || "http://127.0.0.1:8000"); Toast("Splash URL saved"); } catch (e) { alert(String(e)); }
+        } }, "Save")),
+    ),
+    h("div", { class: "sidebar-section", style: "padding-left:0" }, "API LISTENERS"),
+    listeners,
+  );
+}
+
+// ---- General launch options (Settings → General) ----
+// All machine-wide launch flags from app-ui.md that the engine's serve-native
+// accepts, grouped in Server / Engine performance / Memory & cache cards.
+type RowKind = "text" | "number" | "select" | "toggle" | "choice";
+type RowSpec = { key: string; label: string; desc: string; kind: RowKind; options?: string[]; choices?: { value: string; label: string }[]; defaultLabel?: string; placeholder?: string; warn?: string };
+
+const GENERAL_CARDS: { title: string; rows: RowSpec[] }[] = [
+  {
+    title: "Server",
+    rows: [
+      { key: "max_memory", label: "Memory limit", desc: "Memory budget for the server process (a positional of serve-native). Auto uses the engine's default; the presets and Custom are exact bytes.", kind: "choice", placeholder: "bytes (e.g. 17179869184)", choices: [
+        { value: "8589934592", label: "8 GB" },
+        { value: "12884901888", label: "12 GB" },
+        { value: "17179869184", label: "16 GB" },
+        { value: "25769803776", label: "24 GB" },
+        { value: "34359738368", label: "32 GB" },
+      ], defaultLabel: "Auto · Default" },
+      { key: "idle_sleep", label: "Idle sleep", desc: "Prevent or allow the system sleep from being triggered by engine idleness.", kind: "select", options: ["prevent", "allow"] },
+      { key: "relaunch_context", label: "Relaunch context", desc: "Tokens below which the engine relaunches to refresh its KV cache.", kind: "number", placeholder: "auto" },
+    ],
+  },
+  {
+    title: "Engine performance",
+    rows: [
+      { key: "ane", label: "ANE", desc: "Use the Apple Neural Engine for supported ops.", kind: "select", options: ["on", "off"] },
+      { key: "verify_rows", label: "Verify rows", desc: "Verify which rows the engine computes.", kind: "select", options: ["auto", "all"] },
+      { key: "prefill_mode", label: "Prefill commands", desc: "Bounded aborts a stalling prefill (halves the bound, floor 500); full takes the whole prompt.", kind: "select", choices: [{ value: "bounded", label: "Bounded" }, { value: "full", label: "Full" }] },
+      { key: "prefill_bound_ms", label: "Prefill bound", desc: "Max wall-clock per prefill step in bounded mode (display stalls halve the bound, floor 500).", kind: "select", choices: ["500", "1000", "2000", "4000", "8000"].map((v) => ({ value: v, label: `${v} ms` })), defaultLabel: "Default · 2000 ms" },
+      { key: "prefill_bound_scope", label: "Prefill bound holds", desc: "Applies the bound to each buffer or to the whole command.", kind: "select", choices: [{ value: "buffer", label: "Each Buffer" }, { value: "command", label: "Each Command" }] },
+      { key: "contended_prefill_rows", label: "Prefill rows while answering", desc: "Rows reserved per request while prefill is contended (power-of-2, 64–2048).", kind: "select", choices: ["64", "128", "256", "512", "1024", "2048"].map((v) => ({ value: v, label: v })), defaultLabel: "Default · 256 on M1/M2, 512 otherwise" },
+      { key: "decode_share", label: "Decode share", desc: "Share of the decode lane devoted to serving (0–1).", kind: "text", placeholder: "auto" },
+      { key: "max_image_patches", label: "Max image patches", desc: "Cap on image patches processed per request.", kind: "number", placeholder: "auto" },
+    ],
+  },
+  {
+    title: "Memory & cache",
+    rows: [
+      { key: "max_cache_disk", label: "Max cache disk", desc: "Disk size for the SSD prefix cache (bytes or auto).", kind: "text", placeholder: "auto | bytes" },
+      { key: "max_cache_disk_writes", label: "Cache disk writes", desc: "Max bytes of cache writes (0 disables persistent cache).", kind: "text", placeholder: "auto" },
+      { key: "persistent_cache", label: "Persistent cache", desc: "Keep the SSD prefix cache across restarts.", kind: "toggle" },
+      { key: "cache_dir", label: "Cache dir", desc: "Where the SSD prefix cache lives. Empty = the app data dir's cache folder, next to the database.", kind: "text", placeholder: "/path/to/cache" },
+    ],
+  },
+];
+
+function rowControl(spec: RowSpec, initial: string): { input: HTMLElement; read: () => string } {
+  if (spec.kind === "choice") {
+    // select + "Custom…" revealing a free-text input (the model-modal pattern)
+    const sel = h("select", { class: "select" },
+      h("option", { value: "" }, spec.defaultLabel ?? "Default"),
+      ...(spec.choices ?? []).map((c) => h("option", { value: c.value }, c.label)),
+      h("option", { value: "__custom" }, "Custom…")) as HTMLSelectElement;
+    const custom = h("input", { class: "input", type: "text", style: "margin-top:4px", placeholder: spec.placeholder ?? "", value: !spec.choices?.some((c) => c.value === initial) && initial ? initial : "" }) as HTMLInputElement;
+    if (spec.choices?.some((c) => c.value === initial)) sel.value = initial;
+    else if (initial) sel.value = "__custom";
+    else sel.value = "";
+    custom.hidden = sel.value !== "__custom";
+    sel.onchange = () => { custom.hidden = sel.value !== "__custom"; };
+    return { input: h("div", { class: "choice-field" }, sel, custom), read: () => (sel.value === "__custom" ? custom.value.trim() : sel.value) };
+  }
+  if (spec.kind === "select") {
+    const sel = h("select", { class: "select" },
+      h("option", { value: "" }, spec.defaultLabel ?? "Default"),
+      ...(spec.choices ?? (spec.options ?? []).map((o) => ({ value: o, label: o }))).map((c) => h("option", { value: c.value }, c.label))) as HTMLSelectElement;
+    sel.value = initial || "";
+    return { input: sel, read: () => sel.value };
+  }
+  if (spec.kind === "toggle") {
+    const sw = h("input", { class: "switch", type: "checkbox" }) as HTMLInputElement;
+    sw.checked = initial === "on";
+    return { input: sw, read: () => (sw.checked ? "on" : "off") };
+  }
+  const input = h("input", {
+    class: "input",
+    type: spec.kind === "number" ? "number" : "text",
+    placeholder: spec.placeholder ?? "",
+    value: initial,
+  }) as HTMLInputElement;
+  return { input, read: () => input.value.trim() };
+}
+
+async function generalSection() {
+  let saved: Record<string, string> = {};
+  try {
+    saved = (await API.launchOptions()) ?? {};
+  } catch { /* not ready */ }
+
+  // machine RAM becomes an extra Memory-limit preset (e.g. "26 GB")
+  const mem = await API.machineMemory().catch(() => 0);
+
+  const readControls: { key: string; kind: RowKind; read: () => string }[] = [];
+
+  const cards: HTMLElement[] = GENERAL_CARDS.map((cardSpec) => {
+    const rows: HTMLElement[] = [];
+    for (const spec of cardSpec.rows) {
+      const specFull = spec.key === "max_memory" && mem > 0
+        ? { ...spec, choices: [...(spec.choices ?? []), { value: String(mem), label: `${Math.round(mem / 2 ** 30)} GB` }] }
+        : spec;
+      const { input, read } = rowControl(specFull, saved[spec.key] ?? "");
+      readControls.push({ key: spec.key, kind: spec.kind, read });
+      rows.push(settingRow(spec.label, spec.desc, input, spec.warn ? { warn: spec.warn } : {}));
+    }
+    return h("div", { class: "settings-group" },
+      h("div", { class: "sidebar-section", style: "padding-left:0" }, cardSpec.title.toUpperCase()),
+      h("div", { class: "settings-card" }, ...rows),
+    );
+  });
+
+  const save = h("button", { class: "btn btn-primary", onclick: async () => {
+    const out: Record<string, string> = {};
+    for (const c of readControls) {
+      const v = c.read();
+      if (v) out[c.key] = v;
+    }
+    try {
+      await API.saveLaunchOptions(out);
+      Toast("Launch options saved");
+    } catch (e) { alert(String(e)); }
+  } }, "Save");
+
+  const restore = h("button", { class: "btn", onclick: async () => {
+    try {
+      await API.saveLaunchOptions({});
+      Toast("Launch options reset to defaults");
+      const body = document.querySelector(".settings-section");
+      if (body) void generalSection().then((s) => body.replaceWith(s));
+    } catch (e) { alert(String(e)); }
+  } }, "Restore defaults");
+
+  return h("div", { class: "settings-section" },
+    h("p", { class: "muted" }, "Machine-wide launch flags applied to the Splash server when a model loads. Per-model flags live in the model modal."),
+    ...cards,
+    h("div", { class: "row", style: "margin-top:12px" }, restore, save),
+  );
+}
+
+// addInterface modal: the machine's interfaces as <ip> <interface>; picking
+// one adds it to the listeners. `onChange` re-renders the list.
+async function addInterfaceModal(onChange: () => Promise<void>) {
+  const list = h("div", { class: "folder-list" });
+  let ifaces: Awaited<ReturnType<typeof API.listInterfaces>> = [];
+  let added: Awaited<ReturnType<typeof API.addedInterfaces>> = [];
+  try {
+    ifaces = (await API.listInterfaces()) ?? [];
+    added = (await API.addedInterfaces()) ?? [];
+  } catch { /* ignore */ }
+  const addedIPs = new Set(added.map((f) => f.ip));
+
+  for (const ifc of ifaces) {
+    if (addedIPs.has(ifc.ip)) continue; // already listening — not offered again
+    list.append(h(
+      "div",
+      { class: "model-row", onclick: async () => {
+        try {
+          await API.addInterface(ifc.ip, ifc.name);
+          Toast(`Added ${ifc.ip} (${ifc.name})`);
+          await onChange();
+          m.close();
+        } catch (e) { alert(String(e)); }
+      } },
+      h("div", { class: "model-main" },
+        h("div", { class: "model-name" }, ifc.ip),
+        h("div", { class: "model-sub muted" }, ifc.name),
+      ),
+      h("button", { class: "btn btn-primary" }, "Add"),
+    ));
+  }
+  if (list.children.length === 0) {
+    list.append(h("div", { class: "muted", style: "padding:8px 0" }, "No more interfaces available — every one is already listening (or none found)."));
+  }
+
+  const body = h("div", {},
+    h("p", { class: "muted" }, "Interfaces of this Mac. Picking one serves the API on it immediately."),
+    list,
+  );
+  const m = Modal("Add interface", body, { wide: true });
+  return m;
+}
+
+// stateBase is read from the last poll snapshot (Go keeps the real value).
+function stateBase(): string {
+  return "http://127.0.0.1:8000";
+}

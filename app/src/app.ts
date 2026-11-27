@@ -1,0 +1,120 @@
+import { h } from "./ui";
+import { state, onStateChange } from "./state";
+import { StatusDot } from "./components/status-dot";
+import { DashboardView } from "./views/dashboard";
+import { ModelsView } from "./views/models";
+import { ProfilesView } from "./views/profiles";
+import { LogsView } from "./views/logs";
+import { IntegrationsView } from "./views/integrations";
+import { SettingsView, type SettingsSection } from "./views/settings";
+
+const ICONS: Record<string, string> = {
+  dashboard: '<circle cx="8" cy="8" r="6.2"/><path d="M8 4.8v3.2l2 1.6"/>',
+  models: '<path d="M8 1.8 13.8 5v6L8 14.2 2.2 11V5Z"/><path d="M2.2 5 8 8.2 13.8 5M8 8.2v6"/>',
+  profiles: '<path d="M2.5 5h7M12.5 5h1M2.5 11h1M6.5 11h7"/><circle cx="10.7" cy="5" r="1.7"/><circle cx="4.7" cy="11" r="1.7"/>',
+  logs: '<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5 6h6M5 8.5h6M5 11h3.5"/>',
+  integrations: '<path d="M6.5 9.5 3 6.5a2.2 2.2 0 0 1 3-3l3 3.2M9.5 6.5 13 9.5a2.2 2.2 0 0 1-3 3l-3-3.2"/>',
+  settings: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4"/>',
+};
+
+const GROUPS: { label: string; items: { id: string; label: string; view: () => HTMLElement }[] }[] = [
+  { label: "Server", items: [{ id: "dashboard", label: "Dashboard", view: () => DashboardView() }] },
+  { label: "Models", items: [{ id: "models", label: "Models", view: () => ModelsView() }, { id: "profiles", label: "Profiles", view: () => ProfilesView() }] },
+  {
+    label: "App",
+    items: [
+      { id: "logs", label: "Logs", view: () => LogsView() },
+      { id: "integrations", label: "Integrations", view: () => IntegrationsView() },
+    ],
+  },
+];
+
+type NavId = string;
+
+export function App(root: HTMLElement) {
+  const sidebar = h("nav", { class: "sidebar" });
+  const statusLabel = h("span", { class: "connection-label muted" }, "—");
+  const content = h("main", { class: "content" });
+
+  let active: NavId | "settings" = "dashboard";
+  let settingsSection: SettingsSection = "General";
+
+  const SETTINGS_CHILDREN: { id: SettingsSection; label: string }[] = [
+    { id: "General", label: "General" },
+    { id: "API", label: "API" },
+    { id: "Engine", label: "Engine" },
+    { id: "Network", label: "Network" },
+  ];
+
+  const view = () => {
+    if (active === "settings") return SettingsView(settingsSection);
+    const item = GROUPS.flatMap((g) => g.items).find((n) => n.id === active)!;
+    return item.view();
+  };
+
+  const show = () => content.replaceChildren(view());
+
+  const icon = (id: string) => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("class", "sidebar-svg");
+    svg.innerHTML = ICONS[id] ?? "";
+    return svg;
+  };
+
+  const navButton = (id: NavId | "settings", label: string, sub = false) =>
+    h("button", {
+      class: `sidebar-item ${sub ? "sidebar-sub" : ""} ${id === active ? "active" : ""}`,
+      onclick: () => {
+        active = id;
+        renderNav();
+        show();
+      },
+    },
+      ...(sub ? [] : [h("span", { class: "sidebar-icon" }, icon(id))]),
+      label,
+    );
+
+  const renderNav = () => {
+    const settingsOpen = active === "settings";
+    sidebar.replaceChildren(
+      h("div", { class: "sidebar-brand" }, "SplashManager"),
+      ...GROUPS.flatMap((g) => [
+        h("div", { class: "sidebar-section" }, g.label),
+        ...g.items.map((n) => navButton(n.id, n.label)),
+      ]),
+      h("div", { class: "sidebar-section" }, "Settings"),
+      navButton("settings", "Settings"),
+      ...(settingsOpen ? SETTINGS_CHILDREN.map((c) =>
+        h("button", {
+          class: `sidebar-item sidebar-sub ${settingsSection === c.id ? "active" : ""}`,
+          onclick: () => {
+            settingsSection = c.id;
+            show();
+            renderNav();
+          },
+        }, c.label),
+      ) : []),
+    );
+  };
+
+  const renderStatus = () => {
+    statusLabel.textContent = state.online ? `${state.model || "online"}` : "offline";
+  };
+  onStateChange(renderStatus);
+
+  root.classList.add("app-shell");
+  root.append(
+    sidebar,
+    h("div", { class: "titlebar" }, h("div", { class: "spacer" }), h("div", { class: "titlebar-status" }, statusLabel, StatusDot(state.online))),
+    content,
+  );
+
+  onStateChange(() => {
+    if (active === "dashboard") show(); // rebuild dashboard on state change
+  });
+
+  renderNav();
+  show();
+  renderStatus();
+}

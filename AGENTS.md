@@ -1,0 +1,45 @@
+# Project Rules
+
+## Language
+- All documentation and code must be written in English.
+
+## Documentation Location
+- All project documentation lives in `./docs`:
+  - `./docs/architecture.md` — project architecture.
+  - `./docs/structure.md` — project structure.
+  - Do not create documentation files anywhere else.
+
+## Task Workflow
+When a request/petition is received, first evaluate whether it is a **Main Task** or a **Subtask**.
+
+### Main Task
+- A Main Task is a root task that contains multiple subtasks.
+- Register it as a file at `./docs/task/<task-name>.md`.
+- The file must contain:
+  - The **goal** of the Main Task.
+  - Its **subtasks** as a TODO checklist, each with a detailed description.
+
+Example format:
+
+```markdown
+# Task: <Main Task name>
+
+## Goal
+<What this main task achieves and why>
+
+## Subtasks
+- [ ] 1. <Subtask title>
+      <Detailed description of what must be done, files affected, expected result>
+- [ ] 2. <Subtask title>
+      <Detailed description>
+```
+
+- All subtasks must be implemented following the TODO list, in order, and each item must be checked off (`[x]`) when completed.
+
+### Completion
+- When a Main Task and **all** of its subtasks are complete, move its file to `./docs/task/complete/`.
+- Create `./docs/task/complete/` if it does not exist.
+
+### Subtask
+- A Subtask is work that belongs to an existing Main Task: update its file (check the item, add details if the scope changed) instead of creating a new task file.
+- Only a request that does not belong to any existing Main Task file becomes a new Main Task file.

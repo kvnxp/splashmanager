@@ -1,0 +1,141 @@
+# Splash — Architecture & Project Structure
+
+## SplashManager (this repo)
+
+An improved-replica manager for Splash: a Go/MyGo desktop app. Source: `app/`
+(web template: TypeScript frontend on Vite, MyGo window). Task plan:
+`docs/task/go-splash-manager.md`.
+
+| Piece | Role |
+|---|---|
+| `app/main.go` | App entry: SQLite open, poll loop, relay start, bindings, events (`splashState`, `logLine`) |
+| `app/splash/client.go` | `SplashClient` (Splash HTTP: `/health`, `/status`, `/v1/models`, `/v1/memory/release`), 2 s poll loop → `SplashState`; bound JSON-safe `API` |
+| `app/splash/status.go` | Typed `/status` (docs/api.md fields) |
+| `app/splash/process.go` | Process supervisor: `splash serve-native <dir> <max-context> <max-memory> [max-cache-disk]` spawn, backoff restarts, 2-failure give-up, soft unload via `/v1/memory/release`; per-model overrides (max-context, idle-release, kv/state format, expert/ple memory — bytes only) + general launch options (Settings → General) → flags, all matching the real binary's accepted flags; --cache-dir always passed (empty = `<DataDir>/cache`, next to the database, created on spawn) |
+| `app/store/` | SQLite (`modernc.org/sqlite`, WAL) at `~/Library/Application Support/SplashManager/splashmanager.db`: `folders`, `models`, `settings`, `overrides`; disk scan (MLX `config.json` + GGUF headers incl. split shards, recursive); general launch options (`launch_options` JSON KV) |
+| `app/apiserver/` | Embedded relay from app start on `127.0.0.1:8080` (setting `api_port`): `GET /models` (registry, OpenAI shape), `GET /health` `/ready`, everything else proxied streaming to Splash (`httputil.ReverseProxy`, `FlushInterval 50ms`); Bearer auth (setting `api_key`, empty = off), 401 in each dialect's error shape, Splash down → `503 model_not_served` + `Retry-After`; JSON bodies on `/v1/chat/completions`, `/v1/completions`, `/v1/messages` get the model's **profile** fields injected when the client omits them (`applyProfile`: assignment → default profile → none; Anthropic dialect only gets temperature/top_p/top_k) |
+| `app/store/profiles.go` | Generation profiles (presets): `profiles` table (id, name, fields JSON) + CRUD, `model_profiles` assignments KV, `default_profile` setting, `ProfileForModel` resolution (`__none` sentinel = explicitly no profile), field-spec validation; bound in `splash/client.go`, UI in `src/views/profiles.ts` + model modal |
+| `app/logbuf/` | Log ring buffer (2000 lines) + subscribers; sources: app, engine, api |
+| `app/src/` | HTML UI, React-style: `ui.ts` (`h()` helper), `components/` (Card, Badge, StatusDot, Modal), `views/` (dashboard, models, logs, integrations, settings), `state.ts` + `format.ts`; sidebar: Dashboard, Models, Logs, Integrations, Settings |
+| `app/mygo.config.ts` | MyGo config (devUrl, frontendDist, bindings → `src/mygo.ts`) |
+
+Models list = SQLite registry (fed by folder scans, `Models → ⚙` gear modal);
+served state synced from `/v1/models` every poll. Load/Unload manage the
+`splash serve-native` process (Splash has no load/unload HTTP API); settings key
+`splash_path` selects the binary.
+
+## Splash (upstream, being replicated)
+
+Analysis for building an improved replica. UI details live in [`ui/`](ui/README.md).
+
+## Repo layout
+
+| Dir | Role |
+|---|---|
+| `runtime/` | C++20/Obj-C++ engine: `engine/` (host process, scheduler, memory governor, KV pool, FD protocol), `model/` (weight loading, families, draft, KV), `ops/` (per-op planning/dispatch), `metal/` (backend + kernels + `abi/`), `ane/` (Neural Engine FFN handoff), `main.mm` (entry) |
+| `runtime/metal/` | `abi/` headers shared host↔shader; `kernels/{shared,decode,prefill}/` production shaders; `kernels/common/` templated headers |
+| `engine/` | Packaged runtime artifacts (checked in): `splash` binary, `splash.metallib`, `host-step.metallib` |
+| `server/` | Python HTTP server (~12k lines): `server.py`, `backend.py`, `frontend.py`, `serve_options.py`, `protocol.py`, `dialects/` (openai, anthropic, responses, scoring), chat assets |
+| `install/` | Model installer: Hub download, GGUF selection, `families.py` (model catalog), assembly paths |
+| `app/` | Swift/SwiftPM macOS app (Sparkle updates) |
+| `dev/` | Tooling: `Makefile`, `native.mk`, `tools/` (package.py, package_app.py, build_config.py…), `tests/` (~64 server test files + native engine tests), `benchmarks/` |
+| `docs/` | api.md, internals.md, models.md, quants.md, performance.md, package.md |
+| `build/` | Outputs: `splash`, `splash.metallib`, `host-step.metallib`, engine objects, `libsplash.a` |
+| `python/`, `.venv/` | Vendored/built CPython for packaging |
+
+**Languages**: C++20 (runtime), Obj-C++ (`*.mm`: Metal backend, ANE, bootstrap), Metal 4
+shaders, Python 3.12–3.14 (server/installer/dev), Swift (app).
+
+**Build**: root `Makefile` → `all` (build/splash), `install MODEL=…`, plus `dev/Makefile`:
+`check`, `test-engine{-cpu,-metal}`, `test-python`, `test-http-real`, `package`, `app`,
+`dmg`, `release-app`. Flags `-std=c++20 -O3 -Wall -Wextra -Werror`, Metal `-std=metal4.0
+-O3`, `MACOS_MIN_VERSION=26.4`. `dev/tools/package_app.py` bundles engine + metallib +
+CPython + Python server into `Splash.app`.
+
+## Process architecture
+
+```
+Splash.app (Swift)
+  └─ spawns: splash serve --model X --port N --offline   (Python server process)
+       └─ spawns: splash serve-native MODEL_DIR …        (C++ engine subprocess)
+            stdin/stdout binary pipes, protocol "SPLH" v16
+```
+
+- App drives everything: kill/restart server per model switch (`--registered-models`),
+  poll `/status` every 2 s, parse console logs into UI events.
+- Python server is authoritative HTTP surface; engine is authoritative for capacity/context
+  (refuses unservable `--max-context`).
+- Binary protocol (`server/protocol.py` ↔ `runtime/engine/Protocol.*`): magic `SPLH`,
+  header `<4sHHQ>` (16 B), frames: Request/Cancel/Stop/MaskResponse (client→engine);
+  READY, START, TOKENS, MASK_REQUEST, DONE, ERROR, STATUS_JSON, PROMPT_PROGRESS,
+  WARMING (engine→client). Grammar masks computed in Python, delivered per request.
+- Crash supervision: restart policy with backoff; 2 consecutive failures → in-flight
+  requests quarantined 1 h; gives up → exit 69; `serve_record` tells the app why
+  (PORT/CONFIGURATION/MODEL/INTERNAL/STOPPED + loading/warming/recovering/recovered/ready/failed).
+
+## Server (Python) — HTTP API
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/`, `/chat-assets/*` | built-in chat web UI (`--no-webui` disables) |
+| GET | `/health`, `/ready` | liveness / readiness |
+| GET | `/status` | full snapshot (capabilities, caches, latency, lanes…) |
+| GET | `/metrics` | Prometheus text |
+| GET | `/v1/models`, `/v1/models/{name}` | model list (registered models marked `"served": false`) |
+| POST | `/v1/chat/completions` (+ `/count_tokens`) | OpenAI Chat, SSE streaming |
+| POST | `/v1/completions` | text completion |
+| POST | `/v1/responses` (+ GET/DELETE `/v1/responses/{id}`) | OpenAI Responses, stored |
+| POST | `/v1/messages` (+ `/count_tokens`) | Anthropic Messages dialect |
+| POST | `/tokenize`, `/apply-template` | tokenizer/template utilities |
+| POST | `/v1/judgments`, `/v1/systemone` | logit scoring (no generation) |
+| POST | `/v1/memory/release` | free engine weights while idle (409 if busy) |
+
+- One process = one model (positional `MODEL_DIRECTORY`); switching = app restarts server.
+  Request naming a registered-not-served model → 503 `model_not_served`, `Retry-After: 5`.
+- Validation: strict body checks (413/415/400), `null` = omitted, auth bearer
+  (`--api-key`/env), Host/Origin allowlists, queue `--queue-size` (503 over).
+- Streaming: SSE `data: {json}\n\n`, keepalive comment every ≥2 s of silence, disconnect
+  polling cancels the engine job; `stream_options.include_usage`; `return_progress`
+  emits prefill progress.
+- Frontend: chat-template quoting (client text cannot emit template tags), reasoning
+  effort precedence, tools/JSON schema validation, images (≤64) + PDF worker, sampling
+  merges family defaults + `--sampling-default`.
+- Engine call: `subprocess.Popen(splash serve-native …)`, strict stream checking
+  (`ProtocolFatal` on violation), one reader thread + CPU finalizer thread.
+
+## Engine (C++/Metal)
+
+- **Loading** (`runtime/model/`): GGUF find (single or `-0000K-of-0000N` split), plan
+  images per family (`HybridGguf` qwen35/35moe, `Qwen4ExpGguf` hyper-connections + QSA
+  indexer + PLE n-gram, `FlintGguf` all-attention with sliding windows/sinks); per-layer
+  images (`layer-N.bin`, `head.bin`, `embedding.bin`, `ple.bin` streamable). Full
+  MLX/safetensors path too (MXFP8 lossless).
+- **Execution** (`runtime/ops/`): plans per row class; tile selection by GPU family:
+  Apple9 register tile, Apple7/8 simdgroup MMA tiles (this M1/M2 port; upstream needs ≥9),
+  Apple10/11+ MPP (`MetalPerformancePrimitives` tensor ops, macOS 26.2+). Prefill runs
+  2048-token chunks with int8-activation tiles; decode ≤64 rows (lanes = concurrent
+  requests); scheduler interleaves decode gap target + contended prefill floor.
+- **KV/memory**: paged KV (32 tokens/page), disk tier, spill reads, persistent prefix
+  cache (`--cached-states exact`), MemoryGovernor streams MoE experts from SSD
+  (`--expert-memory`).
+- **Kernel families**: staged quant GEMM (shared/), GDN recurrent scan (decode+prefill),
+  paged/sparse/QSA attention, MoE routing (256/512 expert slots), DFlash speculative
+  draft (7-token proposals, tree verify ≤16 rows), sampling (1024 threads × 8 groups),
+  ANE FFN prefill handoff, host-step metallib.
+- **Key constants** (`runtime/metal/abi/`): context max 1,048,576 (YaRN over native
+  262,144), lanes max 8 (default 4), KV block 32, tile geometry per kernel family
+  (see `Gguf.h`: `GGUF_TILE_COLUMNS 64`, staged 128 rows/32 cols/step 32, prefill
+  128 rows × 128 threads, register tile 16 cols/128 threads, sampling shards 16…).
+
+## Known constraints / weaknesses (replica opportunities)
+
+1. **One model per server process** — switching kills/restarts; a replica could manage
+   the engine in-process or hot-swap.
+2. **MPP kernels need macOS 26.2+ and this fork is the M1/M2 path** — tile code must
+   compile per OS; the int8 prefill tile needed a rewrite for 26.x destination-only
+   cooperative tensors.
+3. **No load/unload HTTP API** — model lifecycle is app-out-of-band.
+4. App polls `/status` (2 s) instead of push events; a replica could stream status.
+5. Python server + vendored CPython in the bundle = large app; a replica could use Swift
+   natively end-to-end.
+6. Request quarantine/crash recovery is sophisticated — worth keeping as-is conceptually.

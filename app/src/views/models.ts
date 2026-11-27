@@ -1,0 +1,351 @@
+import { h } from "../ui";
+import { state, onStateChange, type SplashState } from "../state";
+import { Badge } from "../components/badge";
+import { Modal, openModal } from "../components/modal";
+import { Toast } from "../components/toast";
+import { editorModal } from "./profiles";
+import type { Profile } from "../mygo";
+import { bytes } from "../format";
+import type { Model, ModelInfo } from "../mygo";
+import { API } from "../mygo";
+
+function servedBadge(m: Model) {
+  // Splash offline: the served flag in SQLite is stale — hide the badge
+  // instead of showing a wrong/stale "loaded" or an uninformative "unknown".
+  if (!state.online) return null;
+  const apiServed = state.models?.find((x: ModelInfo) => x.id === m.id)?.served ?? m.served;
+  if (apiServed) return Badge("loaded", "ok");
+  return Badge("not loaded", "neutral");
+}
+
+function procBadge(m: Model) {
+  const serving = state.model === m.id;
+  if (!serving) return null;
+  switch (state.procStatus) {
+    case "starting": return Badge("starting", "warn");
+    case "failed": return Badge("failed", "error");
+    default: return null;
+  }
+}
+
+async function doLoad(m: Model) {
+  try {
+    await API.loadModel(m.id);
+    Toast(`Loading ${m.id}…`);
+  } catch (e) {
+    Toast(`Load failed: ${e}`);
+  }
+}
+
+async function doUnload() {
+  try {
+    await API.unloadModel();
+    Toast("Unloaded");
+  } catch (e) {
+    Toast(`Unload failed: ${e}`);
+  }
+}
+
+// Load/Unload action for the row — sits next to the served badge.
+function rowActions(m: Model): HTMLElement {
+  const served = state.online && (state.models?.find((x: ModelInfo) => x.id === m.id)?.served ?? m.served);
+  const serving = state.model === m.id;
+  const actions = h("div", { class: "model-actions" });
+  // Disabling and failures: keep the button clickable so the user can retry.
+  const starting = serving && state.procStatus === "starting";
+  if (starting) {
+    actions.append(h("button", { class: "btn", disabled: true, "aria-label": "Loading model" }, "Starting…"));
+    return actions;
+  }
+  if (served) {
+    actions.append(h("button", { class: "btn btn-danger", "aria-label": `Unload ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void doUnload(); } }, "Unload"));
+    return actions;
+  }
+  const failed = serving && state.procStatus === "failed";
+  actions.append(h("button", { class: "btn btn-primary", "aria-label": `Load ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void doLoad(m); } }, failed ? "Retry" : "Load"));
+  return actions;
+}
+
+export function ModelsView(): HTMLElement {
+  const list = h("div", { class: "model-list" });
+  const root = h(
+    "section",
+    { class: "view" },
+    h(
+      "header",
+      { class: "view-header" },
+      h("h1", {}, "Models"),
+      h(
+        "div",
+        { class: "view-header-right" },
+        h("button", { class: "btn", onclick: async () => { await API.scanAll(); render(); } }, "Rescan"),
+        h("button", { class: "btn", title: "Model folders", "aria-label": "Model folders", onclick: () => openModal(foldersModal()) },
+          (() => {
+            const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+            svg.setAttribute("viewBox", "0 0 16 16");
+            svg.setAttribute("class", "btn-svg");
+            svg.innerHTML = '<path d="M2 4.5v7A1.5 1.5 0 0 0 3.5 13h9A1.5 1.5 0 0 0 14 11.5v-7A1.5 1.5 0 0 0 12.5 3h-6L5.8 4.6H3.5A1.5 1.5 0 0 0 2 6Z" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="8" cy="8.2" r="2" fill="none" stroke="currentColor" stroke-width="1.2"/>';
+            return svg;
+          })(),
+        ),
+      ),
+    ),
+    list,
+  );
+
+  const render = async () => {
+    const models = (await API.knownModels()) ?? [];
+    if (models.length === 0) {
+      list.replaceChildren(h("div", { class: "placeholder" }, "No models. Click the folder button (top right) to add a folder of models, then Rescan."));
+      return;
+    }
+    list.replaceChildren(
+      ...models.map((m) =>
+        h(
+          "div",
+          {
+            class: "model-row", role: "button", tabIndex: 0,
+            onclick: () => { void detailModal(m).then(openModal); },
+            onkeydown: (e: KeyboardEvent) => {
+              if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void detailModal(m).then(openModal); }
+            },
+          },
+          h("div", { class: "model-main" }, h("div", { class: "model-name" }, m.id), h("div", { class: "model-sub muted" }, `${m.format || "?"} · ${m.family || "unknown family"} · ${m.quant || "—"}`)),
+          h("div", { class: "model-side muted" }, bytes(m.size)),
+          servedBadge(m),
+          procBadge(m),
+          rowActions(m),
+        ),
+      ),
+    );
+  };
+
+  const refresh = () => { void render(); };
+  onStateChange(refresh);
+  void render();
+  return root;
+}
+
+// ---- folders modal (subtask 5) ----
+
+function foldersModal() {
+  const list = h("div", { class: "folder-list" });
+  const input = h("input", { class: "input", placeholder: "/path/to/models", type: "text" }) as HTMLInputElement;
+
+  const render = async () => {
+    const fs = (await API.folders()) ?? [];
+    list.replaceChildren(
+      ...(fs.length === 0 ? [h("div", { class: "muted", style: "padding:8px 0" }, "No folders yet.")] : fs.map((f) =>
+        h(
+          "div",
+          { class: "model-row" },
+          h("div", { class: "model-main" }, h("div", { class: "model-name" }, f.path), f.default ? h("div", { class: "model-sub muted" }, "default") : null),
+          !f.default ? h("button", { class: "btn", onclick: async () => { await API.setDefaultFolder(f.id); render(); } }, "Make default") : null,
+          h("button", { class: "btn btn-danger", onclick: async () => { await API.removeFolder(f.id); render(); } }, "Remove"),
+        ),
+      )),
+    );
+  };
+
+  const body = h(
+    "div",
+    {},
+    h("div", { class: "row" }, input, h("button", { class: "btn", onclick: async () => {
+      const p = input.value.trim();
+      if (!p) return;
+      try {
+        await API.addFolder(p);
+        input.value = "";
+        render();
+      } catch (e) {
+        alert(String(e));
+      }
+    } }, "Add"), h("button", { class: "btn", onclick: async () => {
+      try {
+        const p = await API.pickFolder();
+        if (!p) return;
+        await API.addFolder(p);
+        render();
+      } catch (e) { alert(String(e)); }
+    } }, "Browse…")),
+    list,
+    h("p", { class: "muted", style: "margin-top:10px" }, "Each folder is scanned for MLX models (config.json) and GGUF files, including HF split shards."),
+  );
+
+  void render();
+  return Modal("Model folders", body, { wide: true });
+}
+
+// detail modal (subtask 6): details + per-model serve overrides.
+
+type Choice = { label: string; value: string };
+
+// Dropdown with standard presets plus a "Custom…" option that reveals a
+// free-text input — the official choice pattern (app-ui.md). defaultLabel
+// names the engine default in the first (omit-flag) option, e.g.
+// "After 10 minutes · Default".
+function choiceField(saved: unknown, choices: Choice[], placeholder: string, allowDefault: boolean, defaultLabel?: string): { input: HTMLElement; read: () => string } {
+  const savedStr = saved != null ? String(saved) : "";
+  const isPreset = choices.some((c) => c.value === savedStr);
+  const sel = h("select", { class: "select" },
+    ...(allowDefault ? [h("option", { value: "" }, defaultLabel ?? "Default")] : []),
+    ...choices.map((c) => h("option", { value: c.value }, c.label)),
+    h("option", { value: "__custom" }, "Custom…"),
+  ) as HTMLSelectElement;
+
+  const custom = h("input", { class: "input", type: "text", style: "margin-top:4px", placeholder, value: !isPreset && savedStr ? savedStr : "" }) as HTMLInputElement;
+
+  if (isPreset) sel.value = savedStr;
+  else if (savedStr) sel.value = "__custom";
+  else if (allowDefault) sel.value = "";
+  else sel.value = choices[0]?.value ?? "";
+  custom.hidden = sel.value !== "__custom";
+  sel.onchange = () => { custom.hidden = sel.value !== "__custom"; };
+
+  const read = () => (sel.value === "__custom" ? custom.value.trim() : sel.value);
+  return { input: h("div", { class: "choice-field" }, sel, custom), read };
+}
+
+// Small (i) icon with a CSS tooltip — hover or keyboard focus shows the
+// description. Descriptions follow docs/model-parameters.md.
+function infoTip(label: string, desc: string) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("class", "info-svg");
+  svg.innerHTML = '<circle cx="8" cy="8" r="6.4" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 7.1v3.3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="4.7" r="0.85" fill="currentColor"/>';
+  return h("button", {
+    class: "info-tip", type: "button",
+    "data-tip": desc,
+    "aria-label": `${label}: ${desc}`,
+  }, svg);
+}
+
+// profileCard: profile assignment + inline New/Edit profile buttons. The
+// editor modal is the same one Profiles view uses; on close the dropdown
+// refreshes in place.
+async function profileCard(m: Model, profiles: Awaited<ReturnType<typeof API.profiles>>, currentAssign: string): Promise<HTMLElement> {
+  const sel = h("select", { class: "select" },
+    h("option", { value: "" }, "General default"),
+    h("option", { value: "__none" }, "None"),
+    ...profiles.map((pr) => h("option", { value: pr.id }, pr.name)),
+  ) as HTMLSelectElement;
+  sel.value = currentAssign;
+  sel.onchange = async () => {
+    try {
+      await API.setModelProfile(m.id, sel.value === "__none" ? "__none" : sel.value);
+      Toast(sel.value === "__none" ? "Profile set to None" : sel.value ? "Profile assigned" : "Profile reset to general default");
+    } catch (e) { alert(String(e)); }
+  };
+
+  const refresh = async () => {
+    const fresh = await API.profiles().catch(() => []);
+    sel.replaceChildren(
+      h("option", { value: "" }, "General default"),
+      h("option", { value: "__none" }, "None"),
+      ...fresh.map((pr) => h("option", { value: pr.id }, pr.name)),
+    );
+    sel.value = (await API.modelProfiles().then((a) => a?.[m.id] ?? "").catch(() => "")) || "";
+  };
+
+  // runEditor opens the profile editor modally and refreshes on close.
+  const runEditor = async (p?: Profile) => {
+    const ed = await editorModal(p);
+    openModal(ed);
+    await new Promise<void>((res) => ed.el.addEventListener("close", () => res()));
+    await refresh();
+  };
+  const newBtn = h("button", { class: "btn", onclick: () => void runEditor() }, "New…");
+  const editBtn = h("button", { class: "btn", onclick: async () => {
+    const id = sel.value;
+    if (!id || id === "__none") return;
+    const prof = (await API.profiles().catch(() => [])).find((pr) => pr.id === id);
+    if (!prof) return;
+    void runEditor(prof);
+  } }, "Edit…");
+
+  return h("div", { class: "settings-card", style: "margin-bottom:0.75rem" },
+    h("div", { class: "setting-row" },
+      h("div", { class: "setting-text" },
+        h("div", { class: "setting-title" }, "Generation profile"),
+        h("div", { class: "setting-desc" }, "Generation parameters the relay injects into API requests for this model when clients omit them.")),
+      h("div", { class: "setting-control" }, sel, newBtn, editBtn)),
+  );
+}
+
+async function detailModal(m: Model) {
+  const ovr = await API.getOverride(m.id);
+  const flags = (ovr.flags ?? {}) as Record<string, unknown>;
+  const [profiles, assigns] = await Promise.all([
+    API.profiles().catch(() => [] as Awaited<ReturnType<typeof API.profiles>>),
+    API.modelProfiles().catch(() => ({} as Record<string, string>)),
+  ]);
+  const currentAssign = assigns?.[m.id] ?? "";
+  // Presets per app-ui.md; Custom… reveals a free-text field.
+  const ctx = choiceField(flags.max_context, [
+    { value: "auto", label: "Auto · Default" },
+    { value: "16384", label: "16K" },
+    { value: "32768", label: "32K" },
+    { value: "65536", label: "64K" },
+    { value: "131072", label: "128K" },
+    { value: "262144", label: "256K" },
+    { value: "1048576", label: "1M" },
+  ], "e.g. 131072 (ceiling 1010000)", false);
+  const idleRelease = choiceField(flags.idle_release, [
+    { value: "600", label: "After 10 minutes" },
+    { value: "1800", label: "After 30 minutes" },
+    { value: "3600", label: "After 1 hour" },
+    { value: "off", label: "Never" },
+  ], "seconds (e.g. 300)", true, "After 10 minutes · Default");
+  const kvFormat = choiceField(flags.kv_format, [{ value: "int8", label: "8-bit" }, { value: "bf16", label: "bf16" }], "", true, "8-bit · Default");
+  const stateFormat = choiceField(flags.state_format, [{ value: "fp32", label: "32-bit" }, { value: "bf16", label: "bf16" }], "", true, "32-bit · Default");
+  // --expert-memory/--ple-memory take BYTES only in the real binary (no
+  // auto/off) — Default omits the flag (engine default), Custom is bytes.
+  const expert = choiceField(flags.expert_memory, [], "e.g. 4294967296", true, "Engine default");
+  const ple = choiceField(flags.ple_memory, [], "e.g. 4294967296", true, "Engine default");
+
+  const body = h(
+    "div",
+    {},
+    h(
+      "dl",
+      { class: "detail-grid" },
+      h("dt", {}, "Path"), h("dd", {}, m.path),
+      h("dt", {}, "Format"), h("dd", {}, m.format || "—"),
+      h("dt", {}, "Family"), h("dd", {}, m.family || "—"),
+      h("dt", {}, "Quant"), h("dd", {}, m.quant || "—"),
+      h("dt", {}, "Size"), h("dd", {}, bytes(m.size)),
+    ),
+    h("h3", { style: "margin:16px 0 6px" }, "Profile"),
+    await profileCard(m, profiles, currentAssign),
+    h("h3", { style: "margin:16px 0 6px" }, "Serve options"),
+    h("div", { class: "detail-grid" },
+      h("dt", {}, "Max context", infoTip("Max context", "Maximum tokens the server loads for the model. Up to 1,010,000 (K/M suffixes); YaRN beyond the native window. The engine refuses unservable values. Auto = engine default.")), h("dd", {}, ctx.input),
+      h("dt", {}, "Free memory when idle", infoTip("Free memory when idle", "How long the server holds weights while idle, then releases them. Off keeps the weights resident.")), h("dd", {}, idleRelease.input),
+      h("dt", {}, "KV cache", infoTip("KV cache", "KV cache precision — 8-bit halves the memory of bf16.")), h("dd", {}, kvFormat.input),
+      h("dt", {}, "State format", infoTip("State format", "Engine state precision between requests — 32-bit is the default, bf16 is smaller.")), h("dd", {}, stateFormat.input),
+      h("dt", {}, "Expert memory", infoTip("Expert memory", "MoE routed-expert streaming store — RAM reserved for streaming experts. Default = engine default; Custom = exact bytes.")), h("dd", {}, expert.input),
+      h("dt", {}, "PLe memory", infoTip("PLe memory", "PLE n-gram table RAM (Qwen3.8-Flash-Next). Default = engine default; Custom = exact bytes.")), h("dd", {}, ple.input),
+    ),
+    h("div", { class: "row", style: "margin-top:14px" },
+      h("button", { class: "btn", onclick: async () => {
+        const flagsNext: Record<string, unknown> = {};
+        if (ctx.read()) flagsNext.max_context = ctx.read();
+        if (idleRelease.read()) flagsNext.idle_release = idleRelease.read();
+        if (kvFormat.read()) flagsNext.kv_format = kvFormat.read();
+        if (stateFormat.read()) flagsNext.state_format = stateFormat.read();
+        if (expert.read()) flagsNext.expert_memory = expert.read();
+        if (ple.read()) flagsNext.ple_memory = ple.read();
+        await API.setOverride(m.id, flagsNext);
+      } }, "Save options"),
+      h("button", { class: "btn btn-primary", onclick: async () => {
+        try { await API.loadModel(m.id); m2.close(); } catch (e) { alert(String(e)); }
+      } }, "Load"),
+      h("button", { class: "btn btn-danger", onclick: async () => {
+        try { await API.unloadModel(); m2.close(); } catch (e) { alert(String(e)); }
+      } }, "Unload"),
+    ),
+    h("p", { class: "muted", style: "margin-top:8px" }, "Load restarts the Splash server with this model and options; unload stops it (soft weight release first). Configure the binary path in Settings → Engine."),
+  );
+  const m2 = Modal(m.id, body, { wide: true });
+  return m2;
+}
