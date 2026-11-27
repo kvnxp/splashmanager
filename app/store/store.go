@@ -216,7 +216,16 @@ func (s *Store) AddFolder(path string) error {
 	return err
 }
 
+// RemoveFolder deletes the folder from the config and purges the models
+// scanned under it (their files on disk are untouched).
 func (s *Store) RemoveFolder(id int64) error {
+	var path string
+	if err := s.db.QueryRow("select path from folders where id = ?", id).Scan(&path); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec("delete from models where path = ? or path like ? || '/%'", path, path); err != nil {
+		return err
+	}
 	_, err := s.db.Exec("delete from folders where id = ?", id)
 	return err
 }

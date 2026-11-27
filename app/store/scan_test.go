@@ -72,3 +72,43 @@ func TestUpsertModelMovesIDToNewPath(t *testing.T) {
 		t.Fatalf("want one row at /b, got %+v", ms)
 	}
 }
+
+func TestRemoveFolderPurgesItsModels(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	if err := os.MkdirAll(a, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddFolder(a); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddFolder(b); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []Model{{ID: "m1", Path: filepath.Join(a, "m1")}, {ID: "m2", Path: filepath.Join(b, "m2")}} {
+		if err := st.UpsertModel(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// the same repo registered from both folders keeps only the other copy
+	fs, _ := st.Folders()
+	for _, f := range fs {
+		if f.Path == a {
+			if err := st.RemoveFolder(f.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	ms, _ := st.Models()
+	if len(ms) != 1 || ms[0].Path != filepath.Join(b, "m2") {
+		t.Fatalf("want only /libs/b/m2, got %+v", ms)
+	}
+}
