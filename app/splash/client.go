@@ -295,6 +295,9 @@ func (a API) ScanAll() (int, error) {
 		}
 		n++
 	}
+	if err := st.PruneOutside(fs); err != nil {
+		log.Println("prune:", err)
+	}
 	return n, nil
 }
 

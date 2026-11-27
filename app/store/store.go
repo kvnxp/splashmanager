@@ -238,6 +238,25 @@ func (s *Store) SetDefaultFolder(id int64) error {
 	return err
 }
 
+// PruneOutside deletes registry models that no longer live under any
+// configured folder (folders removed before the purge fix leave orphans
+// behind; every ScanAll cleans them up).
+func (s *Store) PruneOutside(folders []Folder) error {
+	if len(folders) == 0 {
+		_, err := s.db.Exec("delete from models")
+		return err
+	}
+	where := "path not like ? || '/%' and path <> ?"
+	args := []any{folders[0].Path, folders[0].Path}
+	for _, f := range folders[1:] {
+		where += " and path not like ? || '/%' and path <> ?"
+		args = append(args, f.Path, f.Path)
+	}
+	args = append([]any{}, args...)
+	_, err := s.db.Exec("delete from models where "+where, args...)
+	return err
+}
+
 // ---- models ----
 
 func (s *Store) UpsertModel(m Model) error {

@@ -112,3 +112,32 @@ func TestRemoveFolderPurgesItsModels(t *testing.T) {
 		t.Fatalf("want only /libs/b/m2, got %+v", ms)
 	}
 }
+
+func TestPruneOutside(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, m := range []Model{{ID: "keep", Path: "/libs/a/keep"}, {ID: "orphan", Path: "/gone/orphan"}} {
+		if err := st.UpsertModel(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs := []Folder{{ID: 1, Path: "/libs/a"}}
+	if err := st.PruneOutside(fs); err != nil {
+		t.Fatal(err)
+	}
+	ms, _ := st.Models()
+	if len(ms) != 1 || ms[0].ID != "keep" {
+		t.Fatalf("want only keep, got %+v", ms)
+	}
+	// no folders configured → registry empties
+	if err := st.PruneOutside(nil); err != nil {
+		t.Fatal(err)
+	}
+	ms, _ = st.Models()
+	if len(ms) != 0 {
+		t.Fatalf("want empty, got %+v", ms)
+	}
+}
