@@ -163,7 +163,11 @@ function foldersModal(onChange?: () => void) {
           { class: "model-row" },
           h("div", { class: "model-main" }, h("div", { class: "model-name" }, f.path), f.default ? h("div", { class: "model-sub muted" }, "default") : null),
           !f.default ? h("button", { class: "btn", onclick: async () => { await API.setDefaultFolder(f.id); render(); } }, "Make default") : null,
-          h("button", { class: "btn btn-danger", onclick: async () => { await API.removeFolder(f.id); render(); } }, "Remove"),
+          h("button", { class: "btn btn-danger", onclick: async () => {
+            try { await API.removeFolder(f.id); } catch (e) { alert(String(e)); }
+            render();
+            onChange?.();
+          } }, "Remove"),
         ),
       )),
     );
