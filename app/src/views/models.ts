@@ -101,7 +101,7 @@ export function ModelsView(): HTMLElement {
         "div",
         { class: "view-header-right" },
         h("button", { class: "btn", onclick: async () => { await API.scanAll(); render(); } }, "Rescan"),
-        h("button", { class: "btn", title: "Model folders", "aria-label": "Model folders", onclick: () => openModal(foldersModal()) },
+        h("button", { class: "btn", title: "Model folders", "aria-label": "Model folders", onclick: () => openModal(foldersModal(refresh)) },
           (() => {
             const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
             svg.setAttribute("viewBox", "0 0 16 16");
@@ -150,7 +150,7 @@ export function ModelsView(): HTMLElement {
 
 // ---- folders modal (subtask 5) ----
 
-function foldersModal() {
+function foldersModal(onChange?: () => void) {
   const list = h("div", { class: "folder-list" });
   const input = h("input", { class: "input", placeholder: "/path/to/models", type: "text" }) as HTMLInputElement;
 
@@ -179,6 +179,7 @@ function foldersModal() {
         Toast(await API.addFolder(p));
         input.value = "";
         render();
+        onChange?.();
       } catch (e) {
         alert(String(e));
       }
@@ -188,6 +189,7 @@ function foldersModal() {
         if (!p) return;
         Toast(await API.addFolder(p));
         render();
+        onChange?.();
       } catch (e) { alert(String(e)); }
     } }, "Browse…")),
     list,
