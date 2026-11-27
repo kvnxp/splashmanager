@@ -74,9 +74,10 @@ func main() {
 		go svc.RunPollLoop(ctx, tick)
 		go func() {
 			for st := range tick {
+				// an emit before the page finishes loading must not kill the
+				// poll loop — drop the tick and keep pumping
 				if SplashStateEvent.Emit(win, st) != nil {
-					cancel()
-					return
+					continue
 				}
 			}
 		}()
@@ -84,8 +85,10 @@ func main() {
 		defer logs.Unsubscribe(logCh)
 		go func() {
 			for l := range logCh {
+				// same: a failed emit (page not ready yet) drops one line,
+				// not the whole log stream
 				if LogLineEvent.Emit(win, l) != nil {
-					return
+					continue
 				}
 			}
 		}()
