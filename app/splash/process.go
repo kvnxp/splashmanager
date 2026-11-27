@@ -1,9 +1,11 @@
 package splash
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"net/url"
 	"os"
@@ -216,12 +218,15 @@ func (p *ProcessManager) run(bin string, args []string, ctx context.Context, qui
 			_ = os.MkdirAll(hf, 0o755)
 			cmd.Env = append(os.Environ(), "HF_HUB_CACHE="+hf)
 		}
-		var out bytes.Buffer
-		cmd.Stdout = &out
-		cmd.Stderr = &out
-		if p.logSink != nil {
-			// stream lines as they finish; a full tailer is subtask 9
-		}
+		// the engine's stdout/stderr streams line-by-line into the log
+		// sink, and a small tail ring keeps the last failure's output for
+		// the UI error modal (the buffer is never reset under a reader).
+		tail := newTailBuf(2000)
+		pr, pw := io.Pipe()
+		cmd.Stdout = io.MultiWriter(pw, tail)
+		cmd.Stderr = io.MultiWriter(pw, tail)
+		done := make(chan struct{})
+		go p.streamLogs(pr, quit, done)
 		p.mu.Lock()
 		p.cmd = cmd
 		p.status = "starting"
@@ -246,23 +251,20 @@ func (p *ProcessManager) run(bin string, args []string, ctx context.Context, qui
 			backoff *= 2
 			continue
 		}
-		p.logLines(&out, quit)
-
 		err := cmd.Wait()
+		_ = pw.Close() // ends the streaming scanner
+		<-done
 		if ctx.Err() != nil {
 			return // intentional stop
 		}
-		tail := out.String()
-		if len(tail) > 2000 {
-			tail = tail[len(tail)-2000:]
-		}
+		out := tail.String()
 		if err != nil {
 			log.Println("splash exited:", err)
 		}
 		failures++
 		p.mu.Lock()
 		p.status = "failed"
-		p.lastErr = tail
+		p.lastErr = out
 		p.mu.Unlock()
 		if failures >= 2 {
 			return
@@ -276,58 +278,88 @@ func (p *ProcessManager) run(bin string, args []string, ctx context.Context, qui
 	}
 }
 
-// logLines drains the command's output into the log sink until quit.
-func (p *ProcessManager) logLines(out *bytes.Buffer, quit chan struct{}) {
-	// Buffer-drain approximation for now; the streaming tailer is subtask 9.
-	go func() {
-		for {
-			select {
-			case <-quit:
-				if p.logSink != nil && out.Len() > 0 {
-					p.logSink(out.String())
-				}
-				return
-			case <-time.After(2 * time.Second):
-				if p.logSink != nil && out.Len() > 0 {
-					p.logSink(out.String())
-					out.Reset()
-				}
-			}
+// streamLogs feeds the engine's output to the log sink one line at a time
+// (no mid-line splits, no duplicates) until the pipe closes or the process
+// is stopped, then closes done.
+func (p *ProcessManager) streamLogs(r io.Reader, quit chan struct{}, done chan struct{}) {
+	defer close(done)
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for sc.Scan() {
+		select {
+		case <-quit:
+			return
+		default:
 		}
-	}()
+		if p.logSink != nil {
+			p.logSink(sc.Text())
+		}
+	}
+}
+
+// tailBuf keeps the last n bytes written (mutex-guarded; the reader never
+// races a reset).
+type tailBuf struct {
+	mu   sync.Mutex
+	max  int
+	buf  []byte
+	full bool
+}
+
+func newTailBuf(max int) *tailBuf { return &tailBuf{max: max} }
+
+func (t *tailBuf) Write(b []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, b...)
+	if len(t.buf) > t.max {
+		cut := len(t.buf) - t.max
+		if i := bytes.IndexByte(t.buf[:cut+1], '\n'); i >= 0 && i < cut {
+			cut = i + 1 // keep whole lines
+		}
+		t.buf = t.buf[cut:]
+		t.full = true
+	}
+	return len(b), nil
+}
+
+func (t *tailBuf) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.buf)
 }
 
 // serveFlags maps a launch_options / override key to its `splash serve`
 // flag (docs/server.md server options). Keys absent here are not passed —
 // an unknown option makes the launcher refuse the start.
 var serveFlags = map[string]string{
-	"max_memory":             "--max-memory",
-	"max_cache_disk":         "--max-cache-disk",
-	"max_cache_disk_writes":  "--max-cache-disk-writes",
-	"cache_dir":              "--cache-dir",
-	"persistent_cache":       "--persistent-cache",
-	"idle_release":           "--idle-release",
-	"relaunch_context":       "", // serve-native-only; serve refuses it
-	"ane":                    "", // special: "off" → --disable-ane
-	"idle_sleep":             "", // special: "allow" → --allow-idle-sleep
-	"kv_format":              "--kv-format",
-	"state_format":           "--state-format",
-	"cached_states":          "--cached-states",
-	"ple_memory":             "--ple-memory",
-	"expert_memory":          "--expert-memory",
-	"sparse_kv_memory":       "--sparse-kv-memory",
-	"verify_rows":            "--verify-rows",
-	"prefill_mode":           "--prefill-mode",
-	"prefill_bound_ms":       "--prefill-bound-ms",
-	"prefill_bound_scope":    "--prefill-bound-scope",
-	"contended_prefill_rows": "--contended-prefill-rows",
-	"decode_share":           "--decode-share",
-	"max_image_patches":      "--max-image-pixels",
+	"max_memory":              "--max-memory",
+	"max_cache_disk":          "--max-cache-disk",
+	"max_cache_disk_writes":   "--max-cache-disk-writes",
+	"cache_dir":               "--cache-dir",
+	"persistent_cache":        "--persistent-cache",
+	"idle_release":            "--idle-release",
+	"relaunch_context":        "", // serve-native-only; serve refuses it
+	"ane":                     "", // special: "off" → --disable-ane
+	"idle_sleep":              "", // special: "allow" → --allow-idle-sleep
+	"kv_format":               "--kv-format",
+	"state_format":            "--state-format",
+	"cached_states":           "--cached-states",
+	"ple_memory":              "--ple-memory",
+	"expert_memory":           "--expert-memory",
+	"sparse_kv_memory":        "--sparse-kv-memory",
+	"verify_rows":             "--verify-rows",
+	"prefill_mode":            "--prefill-mode",
+	"prefill_bound_ms":        "--prefill-bound-ms",
+	"prefill_bound_scope":     "--prefill-bound-scope",
+	"contended_prefill_rows":  "--contended-prefill-rows",
+	"decode_share":            "--decode-share",
+	"max_image_patches":       "--max-image-pixels",
 	"max_concurrent_requests": "--max-concurrent-requests",
-	"activations":            "--activations",
-	"ane_ffn_share":          "--ane-ffn-share",
-	"ane_ffn_minimum_rows":   "--ane-ffn-minimum-rows",
-	"kv_window_trim":         "--kv-window-trim",
+	"activations":             "--activations",
+	"ane_ffn_share":           "--ane-ffn-share",
+	"ane_ffn_minimum_rows":    "--ane-ffn-minimum-rows",
+	"kv_window_trim":          "--kv-window-trim",
 }
 
 // buildServeArgs renders the `splash serve` argv for a model: source options

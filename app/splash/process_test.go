@@ -90,3 +90,16 @@ func TestLauncherFor(t *testing.T) {
 		t.Fatal("expected error for missing path")
 	}
 }
+
+func TestTailBuf(t *testing.T) {
+	tb := newTailBuf(16)
+	_, _ = tb.Write([]byte("first line\nsecond line\n"))
+	got := tb.String()
+	if got != "first line\nsecond line\n" {
+		t.Fatalf("short write kept: %q", got)
+	}
+	_, _ = tb.Write([]byte("0123456789abcdefx\n")) // overflows: trims to whole lines
+	if got = tb.String(); len(got) > 16 || got[len(got)-1] != '\n' {
+		t.Fatalf("tail not trimmed to whole lines: %q", got)
+	}
+}

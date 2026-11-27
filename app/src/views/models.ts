@@ -41,6 +41,19 @@ async function doLoad(m: Model) {
   try {
     await API.loadModel(m.id);
     Toast(`Loading ${m.id}…`);
+    // watch the process directly: the poll events can miss a short-lived
+    // "failed" state, and a launch error must always surface as a modal
+    for (let i = 0; i < 240; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      const st = await API.processStatus();
+      if (st === "ready") return; // up and serving
+      if (st === "failed") {
+        const tail = (await API.processError()).trim() || "(no engine output)";
+        errorModal(`Loading failed — ${m.id}`, tail, "Full engine output is in Logs.");
+        return;
+      }
+      if (st === "stopped") return; // unloaded meanwhile
+    }
   } catch (e) {
     errorModal(`Load failed — ${m.id}`, String(e), "Full engine output is in Logs.");
   }
@@ -129,25 +142,7 @@ export function ModelsView(): HTMLElement {
     );
   };
 
-  const refresh = () => {
-    // the engine failing after start (exit, prepare error) surfaces the
-    // captured output tail in a modal — once per transition into "failed"
-    if (state.procStatus === "failed" && prevStatus !== "failed") {
-      // state.model is empty here — a failed load serves nothing. The
-      // engine retries once before giving up: skip the modal when the
-      // failure tail repeats.
-      void API.processError().then((tail) => {
-        const text = tail.trim() || "(no engine output)";
-        if (text !== lastShown) errorModal("Loading failed", text, "Full engine output is in Logs.");
-        lastShown = text;
-      });
-    }
-    prevStatus = state.procStatus;
-    void render();
-    void render();
-  };
-  let prevStatus = state.procStatus;
-  let lastShown = "";
+  const refresh = () => { void render(); };
   onStateChange(refresh);
   void render();
   return root;

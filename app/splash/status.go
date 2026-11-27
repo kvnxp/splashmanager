@@ -37,22 +37,22 @@ type Status struct {
 	MemoryGovernor struct {
 		Accounts []MemoryAccount `json:"accounts"`
 		Owed     struct {
-			Bytes      int64   `json:"bytes"`
-			ToClaims   int64   `json:"to_claims_bytes"`
-			OldestMS   float64 `json:"oldest_ms"`
+			Bytes    int64   `json:"bytes"`
+			ToClaims int64   `json:"to_claims_bytes"`
+			OldestMS float64 `json:"oldest_ms"`
 		} `json:"owed"`
 		Claims struct {
-			Waiting  int `json:"waiting"`
-			Bytes    int64 `json:"bytes"`
+			Waiting  int     `json:"waiting"`
+			Bytes    int64   `json:"bytes"`
 			OldestMS float64 `json:"oldest_ms"`
 		} `json:"claims"`
 	} `json:"memory_governor"`
 	Disk struct {
-		ReadBytes             int64 `json:"read_bytes"`
-		SpilledKVReadBytes    int64 `json:"spilled_kv_read_bytes"`
-		WeightsReadBytes      int64 `json:"weights_read_bytes"`
-		WrittenLastHourBytes  int64 `json:"written_last_hour_bytes"`
-		WrittenLastDayBytes   int64 `json:"written_last_day_bytes"`
+		ReadBytes            int64 `json:"read_bytes"`
+		SpilledKVReadBytes   int64 `json:"spilled_kv_read_bytes"`
+		WeightsReadBytes     int64 `json:"weights_read_bytes"`
+		WrittenLastHourBytes int64 `json:"written_last_hour_bytes"`
+		WrittenLastDayBytes  int64 `json:"written_last_day_bytes"`
 	} `json:"disk"`
 	MaximumContextTokens int64  `json:"maximum_context_tokens"`
 	ThermalState         string `json:"thermal_state"`
@@ -98,13 +98,13 @@ type DistLike = Distribution
 
 // MemoryAccount is one account of the engine's memory ledger.
 type MemoryAccount struct {
-	Name         string  `json:"name"`
-	FloorBytes   int64   `json:"floor_bytes"`
-	CurrentBytes int64   `json:"current_bytes"`
-	CapBytes     *int64  `json:"cap_bytes"`
-	UnitBytes    *int64  `json:"unit_bytes"`
-	Grows        int64   `json:"grows"`
-	Shrinks      int64   `json:"shrinks"`
+	Name         string `json:"name"`
+	FloorBytes   int64  `json:"floor_bytes"`
+	CurrentBytes int64  `json:"current_bytes"`
+	CapBytes     *int64 `json:"cap_bytes"`
+	UnitBytes    *int64 `json:"unit_bytes"`
+	Grows        int64  `json:"grows"`
+	Shrinks      int64  `json:"shrinks"`
 }
 
 // ModelInfo is one entry of GET /v1/models.
