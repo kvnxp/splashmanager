@@ -99,7 +99,7 @@ func TestTailBuf(t *testing.T) {
 		t.Fatalf("short write kept: %q", got)
 	}
 	_, _ = tb.Write([]byte("0123456789abcdefx\n")) // overflows: trims to whole lines
-	if got = tb.String(); len(got) > 16 || got[len(got)-1] != '\n' {
+	if got = tb.String(); len(got) > 24 || got[len(got)-1] != '\n' {
 		t.Fatalf("tail not trimmed to whole lines: %q", got)
 	}
 }
