@@ -3,31 +3,20 @@ import { events, API, type Line } from "../mygo";
 
 const SOURCES = ["all", "app", "engine", "api"] as const;
 
+type Source = (typeof SOURCES)[number];
+
+// One subscription for the app's lifetime, delegating to whichever LogsView
+// is mounted last — re-mounting the view must not stack listeners (duplicated
+// lines) or leak closures of detached views.
+let activeAppend: ((l: Line) => void) | null = null;
+events.logLine.on((l) => {
+  if (activeAppend) activeAppend(l);
+});
+
 export function LogsView(): HTMLElement {
   const pre = h("div", { class: "log-view" });
-  let source: (typeof SOURCES)[number] = "all";
-
-  const filters = h(
-    "div",
-    { class: "row" },
-    ...SOURCES.map((s) =>
-      h("button", { class: `btn ${s === source ? "btn-primary" : ""}`, onclick: (e) => {
-        source = s;
-        (e.currentTarget as HTMLElement).parentElement!.replaceChildren(
-          ...SOURCES.map((s2) =>
-            h("button", { class: `btn ${s2 === source ? "btn-primary" : ""}`, onclick: (e2) => {
-              source = s2;
-              (e2.currentTarget as HTMLElement).parentElement!.replaceChildren();
-              void init();
-            } }, s2),
-          ),
-        );
-        void init();
-      } }, s),
-    ),
-    h("div", { style: "flex:1" }),
-    h("button", { class: "btn", onclick: () => { pre.replaceChildren(); } }, "Clear view"),
-  );
+  let source: Source = "all";
+  let cleared = false; // Clear view: stay empty; new lines only, no history reload
 
   const lineEl = (l: Line) =>
     h("div", { class: `log-line log-${l.source}` },
@@ -36,27 +25,53 @@ export function LogsView(): HTMLElement {
       h("span", { class: "log-text" }, l.text),
     );
 
+  const match = (l: Line) => source === "all" || l.source === source;
+
+  const init = async () => {
+    const recent = (await API.recentLogs(300)) ?? [];
+    if (cleared) return; // the view was cleared while loading
+    pre.replaceChildren(...recent.filter(match).map(lineEl));
+    pre.scrollTop = pre.scrollHeight;
+  };
+
   const append = (l: Line) => {
-    if (source !== "all" && l.source !== source) return;
+    if (!match(l)) return;
     pre.append(lineEl(l));
     pre.scrollTop = pre.scrollHeight;
   };
 
-  const init = async () => {
-    const recent = (await API.recentLogs(300)) ?? [];
-    pre.replaceChildren();
-    for (const l of recent) if (source === "all" || l.source === source) pre.append(lineEl(l));
-    pre.scrollTop = pre.scrollHeight;
+  const row = h("div", { class: "row" });
+
+  const renderFilters = () => {
+    row.replaceChildren(
+      ...SOURCES.map((s) =>
+        h("button", {
+          class: `btn ${s === source ? "btn-primary" : ""}`,
+          onclick: () => {
+            source = s;
+            cleared = false; // an explicit filter change reloads history
+            renderFilters();
+            void init();
+          },
+        }, s),
+      ),
+      h("div", { style: "flex:1" }),
+      h("button", { class: "btn", onclick: () => {
+        cleared = true;
+        pre.replaceChildren();
+      } }, "Clear view"),
+    );
   };
 
-  events.logLine.on(append);
+  activeAppend = append;
+  renderFilters();
   void init();
 
   return h(
     "section",
     { class: "view" },
     h("header", { class: "view-header" }, h("h1", {}, "Logs")),
-    filters,
+    row,
     pre,
   );
 }
