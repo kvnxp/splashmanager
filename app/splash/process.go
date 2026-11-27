@@ -235,6 +235,7 @@ func (p *ProcessManager) run(bin string, args []string, ctx context.Context, qui
 		startErr := cmd.Start()
 		if startErr != nil {
 			log.Println("splash start:", startErr)
+			p.logf("failed to start splash: %v", startErr)
 			p.mu.Lock()
 			p.status = "failed"
 			p.lastErr = startErr.Error()
@@ -260,6 +261,7 @@ func (p *ProcessManager) run(bin string, args []string, ctx context.Context, qui
 		out := tail.String()
 		if err != nil {
 			log.Println("splash exited:", err)
+			p.logf("splash exited: %v", err)
 		}
 		failures++
 		p.mu.Lock()
@@ -275,6 +277,13 @@ func (p *ProcessManager) run(bin string, args []string, ctx context.Context, qui
 		case <-time.After(backoff):
 		}
 		backoff *= 2
+	}
+}
+
+// logf pushes a formatted app-side line to the log sink (no-op without one).
+func (p *ProcessManager) logf(format string, a ...any) {
+	if p.logSink != nil {
+		p.logSink(fmt.Sprintf(format, a...))
 	}
 }
 

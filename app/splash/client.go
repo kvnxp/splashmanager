@@ -150,6 +150,13 @@ func (s *Service) API() API { return API{svc: s} }
 // SetLogs attaches the shared log buffer.
 func (s *Service) SetLogs(b *logbuf.Buffer) { s.logs = b }
 
+// pushLog appends an app-side line to the shared buffer (no-op without one).
+func (s *Service) pushLog(source, text string) {
+	if s.logs != nil {
+		s.logs.Push(source, text)
+	}
+}
+
 // SetStore attaches the SQLite store and (optionally) starts scans on it.
 func (s *Service) SetStore(st *store.Store) {
 	s.mu.Lock()
@@ -481,6 +488,7 @@ func (a API) LoadModel(modelID string) (string, error) {
 		return "", fmt.Errorf("process manager not ready")
 	}
 	if err := pm.LoadModel(modelID); err != nil {
+		a.svc.pushLog("app", "load "+modelID+" failed: "+err.Error())
 		return "", err
 	}
 	return pm.Status(), nil

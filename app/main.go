@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/egoist/mygo"
 
@@ -84,11 +85,14 @@ func main() {
 		logCh := logs.Subscribe()
 		defer logs.Unsubscribe(logCh)
 		go func() {
+			var lastFail time.Time
 			for l := range logCh {
 				// same: a failed emit (page not ready yet) drops one line,
-				// not the whole log stream
-				if LogLineEvent.Emit(win, l) != nil {
-					continue
+				// not the whole log stream — but record it in the buffer so
+				// a permanently broken bridge becomes visible in Logs
+				if err := LogLineEvent.Emit(win, l); err != nil && time.Since(lastFail) > 10*time.Second {
+					lastFail = time.Now()
+					logs.Push("app", "(log event delivery failed: "+err.Error()+")")
 				}
 			}
 		}()
