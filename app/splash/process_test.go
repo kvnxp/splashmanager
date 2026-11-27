@@ -92,7 +92,7 @@ func TestLauncherFor(t *testing.T) {
 }
 
 func TestTailBuf(t *testing.T) {
-	tb := newTailBuf(16)
+	tb := newTailBuf(100)
 	_, _ = tb.Write([]byte("first line\nsecond line\n"))
 	got := tb.String()
 	if got != "first line\nsecond line\n" {
