@@ -302,6 +302,8 @@ async function detailModal(m: Model) {
   // auto/off) — Default omits the flag (engine default), Custom is bytes.
   const expert = choiceField(flags.expert_memory, [], "e.g. 4294967296", true, "Engine default");
   const ple = choiceField(flags.ple_memory, [], "e.g. 4294967296", true, "Engine default");
+  let draftPath = typeof flags.draft_path === "string" ? flags.draft_path : "";
+  const draftLabel = () => draftPath || "Family default — the released draft from the Hugging Face cache.";
 
   const body = h(
     "div",
@@ -317,6 +319,24 @@ async function detailModal(m: Model) {
     ),
     h("h3", { style: "margin:16px 0 6px" }, "Profile"),
     await profileCard(m, profiles, currentAssign),
+    h("h3", { style: "margin:16px 0 6px" }, "Draft (DFlash2)"),
+    (() => {
+      const pathLabel = h("div", { class: "model-sub muted", style: "margin-top:2px" }, draftLabel());
+      return h("div", { class: "settings-card", style: "margin-bottom:0.75rem" },
+        h("div", { class: "setting-row", style: "align-items:flex-start" },
+          h("div", { class: "setting-text" },
+            h("div", { class: "setting-title" }, "DFlash2 draft"),
+            pathLabel,
+            h("div", { class: "setting-desc" }, "Every model decodes with a DFlash2 draft. Pick a local draft directory for offline starts or a draft other than the family's released one.")),
+          h("div", { class: "setting-control" },
+            h("button", { class: "btn", onclick: async () => {
+              try { const p = await API.pickFolder(); if (p) { draftPath = p; pathLabel.textContent = draftLabel(); } } catch { /* canceled */ }
+            } }, "Browse…"),
+            h("button", { class: "btn", onclick: () => { draftPath = ""; pathLabel.textContent = draftLabel(); } }, "Clear"),
+          ),
+        ),
+      );
+    })(),
     h("h3", { style: "margin:16px 0 6px" }, "Serve options"),
     h("div", { class: "detail-grid" },
       h("dt", {}, "Max context", infoTip("Max context", "Maximum tokens the server loads for the model. Up to 1,010,000 (K/M suffixes); YaRN beyond the native window. The engine refuses unservable values. Auto = engine default.")), h("dd", {}, ctx.input),
@@ -335,6 +355,7 @@ async function detailModal(m: Model) {
         if (stateFormat.read()) flagsNext.state_format = stateFormat.read();
         if (expert.read()) flagsNext.expert_memory = expert.read();
         if (ple.read()) flagsNext.ple_memory = ple.read();
+        if (draftPath) flagsNext.draft_path = draftPath;
         await API.setOverride(m.id, flagsNext);
       } }, "Save options"),
       h("button", { class: "btn btn-primary", onclick: async () => {

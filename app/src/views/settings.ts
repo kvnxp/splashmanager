@@ -97,7 +97,7 @@ async function engineSection() {
         h("div", { class: "setting-row" },
           h("div", { class: "setting-text" },
             h("div", { class: "setting-title" }, "No engine configured"),
-            h("div", { class: "setting-desc" }, "Choose the splash executable SplashManager launches to load models.")),
+            h("div", { class: "setting-desc" }, "Choose the runtime's `splash` launcher (the checkout or install root) — it prepares the model's target/ and draft/ directories and starts the engine. The native engine binary alone cannot load a model.")),
           change),
       );
       return;
@@ -126,7 +126,7 @@ async function engineSection() {
   return h("div", {},
     infoCard,
     h("p", { class: "muted", style: "font-size:0.75rem;margin:0 0 0.5rem" },
-      "The splash executable launched to load models (Load/Unload in Models). A packaged installation has engine/splash next to its metallibs."),
+      "The runtime's `splash` launcher used to load models (`splash serve --model-dir … --draft-model …`). If you point at the native engine binary, loading fails — the launcher prepares the model first."),
   );
 }
 

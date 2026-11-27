@@ -55,6 +55,7 @@ const (
 	OverrideIdleRelease = "idle_release" // → --idle-release
 	OverrideKVFormat   = "kv_format"     // → --kv-format
 	OverrideStateFormat = "state_format" // → --state-format
+	OverrideDraftPath   = "draft_path"   // → --draft-model (local DFlash2 draft dir)
 )
 
 // general launch options (Settings → General), stored as one JSON KV under

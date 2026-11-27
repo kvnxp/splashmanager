@@ -621,9 +621,9 @@ func (a API) PickFolder() (string, error) {
 // saves the choice.
 func (a API) BrowseEngine() (string, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Title:       "Choose the splash executable",
+		Title:       "Choose the splash runtime launcher",
 		ButtonLabel: "Choose",
-		Message:     "SplashManager runs this binary to serve models.",
+		Message:     "SplashManager runs `splash serve` from this launcher; it prepares the model's target/ and draft/ directories and starts the engine. Pick the `splash` launcher at the runtime's root (not the engine binary).",
 	})
 	if err != nil {
 		return "", err

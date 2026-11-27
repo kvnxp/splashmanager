@@ -5,10 +5,12 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -105,11 +107,24 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	if err != nil {
 		log.Println("launch options:", err)
 	}
-	args := buildServeArgs(m.Path, ovr.Flags, gl)
+	port := 8000
+	p.svc.mu.RLock()
+	base := p.svc.client.base
+	p.svc.mu.RUnlock()
+	if parsed, err := url.Parse(base); err == nil && parsed.Port() != "" {
+		if n, err := strconv.Atoi(parsed.Port()); err == nil {
+			port = n
+		}
+	}
+	launchBin, err := launcherFor(p.binPath)
+	if err != nil {
+		return err
+	}
+	args := buildServeArgs(modelID, m.Path, ovr.Flags, gl, port)
 	p.mu.Lock()
 	p.loadID = modelID
 	p.status = "starting"
-	bin := p.binPath
+	bin := launchBin
 	p.mu.Unlock()
 
 	p.stop()
@@ -259,77 +274,145 @@ func (p *ProcessManager) logLines(out *bytes.Buffer, quit chan struct{}) {
 	}()
 }
 
-// buildServeArgs renders the full serve-native argv: positionals plus every
-// non-empty option. Positionals first: MODEL_DIRECTORY MAX_CONTEXT|auto
-// MAX_MEMORY_BYTES|auto [MAX_CACHE_DISK_BYTES].
-func buildServeArgs(modelPath string, overrideFlags map[string]any, launchOpts map[string]string) []string {
-	ctx := stringDefault(overrideFlags[store.OverrideMaxContext], "auto")
-	// scalar values may arrive as float64 (numbers) or string.
-	maxMem := launchOpts["max_memory"]
-	if maxMem == "" {
-		maxMem = "auto"
+// serveFlags maps a launch_options / override key to its `splash serve`
+// flag (docs/server.md server options). Keys absent here are not passed —
+// an unknown option makes the launcher refuse the start.
+var serveFlags = map[string]string{
+	"max_memory":             "--max-memory",
+	"max_cache_disk":         "--max-cache-disk",
+	"max_cache_disk_writes":  "--max-cache-disk-writes",
+	"cache_dir":              "--cache-dir",
+	"persistent_cache":       "--persistent-cache",
+	"idle_release":           "--idle-release",
+	"relaunch_context":       "", // serve-native-only; serve refuses it
+	"ane":                    "", // special: "off" → --disable-ane
+	"idle_sleep":             "", // special: "allow" → --allow-idle-sleep
+	"kv_format":              "--kv-format",
+	"state_format":           "--state-format",
+	"cached_states":          "--cached-states",
+	"ple_memory":             "--ple-memory",
+	"expert_memory":          "--expert-memory",
+	"sparse_kv_memory":       "--sparse-kv-memory",
+	"verify_rows":            "--verify-rows",
+	"prefill_mode":           "--prefill-mode",
+	"prefill_bound_ms":       "--prefill-bound-ms",
+	"prefill_bound_scope":    "--prefill-bound-scope",
+	"contended_prefill_rows": "--contended-prefill-rows",
+	"decode_share":           "--decode-share",
+	"max_image_patches":      "--max-image-pixels",
+	"max_concurrent_requests": "--max-concurrent-requests",
+	"activations":            "--activations",
+	"ane_ffn_share":          "--ane-ffn-share",
+	"ane_ffn_minimum_rows":   "--ane-ffn-minimum-rows",
+	"kv_window_trim":         "--kv-window-trim",
+}
+
+// buildServeArgs renders the `splash serve` argv for a model: source options
+// first (launcher prepares target/ + draft/), then general and per-model
+// flags in the serve options' vocabulary. modelID becomes the API model name
+// as local/<id>.
+func buildServeArgs(modelID, modelPath string, overrideFlags map[string]any, launchOpts map[string]string, port int) []string {
+	args := []string{
+		"serve",
+		"--model", "local/" + modelID,
+		"--model-dir", modelPath,
+		"--port", strconv.Itoa(port),
+		"--offline",
 	}
-	args := []string{"serve-native", modelPath, ctx, maxMem}
-	cacheDisk := launchOpts["max_cache_disk"]
-	if cacheDisk != "" {
-		args = append(args, cacheDisk)
+
+	// merged options: general launch options overridden by per-model values.
+	get := func(k string) string {
+		if v := stringDefault(overrideFlags[k], ""); v != "" {
+			return v
+		}
+		return launchOpts[k]
 	}
-	// General flags — only keys the real binary accepts are passed through;
-	// positionals and empty values are skipped.
-	known := map[string]bool{
-		"idle_sleep": true, "relaunch_context": true, "ane": true,
-		"verify_rows": true, "prefill_mode": true, "prefill_bound_ms": true,
-		"prefill_bound_scope": true, "contended_prefill_rows": true,
-		"decode_share": true, "max_image_patches": true,
-		"max_cache_disk_writes": true, "persistent_cache": true, "cache_dir": true,
+
+	// special mappings
+	if get("idle_sleep") == "allow" {
+		args = append(args, "--allow-idle-sleep")
 	}
-	keys := make([]string, 0, len(launchOpts))
-	for k := range launchOpts {
-		if k == "max_memory" || k == "max_cache_disk" || k == "cache_dir" || k == "persistent_cache" {
-			continue
-		}
-		if !known[k] {
-			continue
-		}
-		if v := launchOpts[k]; v != "" {
-			keys = append(keys, k)
-		}
+	if get("ane") == "off" {
+		args = append(args, "--disable-ane")
+	}
+	// per-model draft: a local DFlash2 draft directory (empty = the family's
+	// released draft from the HF cache).
+	if d := get(store.OverrideDraftPath); d != "" {
+		args = append(args, "--draft-model", d)
+	}
+	// max context: per-model only (a per-request-agnostic engine setting).
+	if v := stringDefault(overrideFlags[store.OverrideMaxContext], ""); v != "" && v != "auto" {
+		args = append(args, "--max-context", v)
+	}
+
+	// everything else by name, sorted for deterministic argv
+	keys := make([]string, 0, len(serveFlags))
+	for k := range serveFlags {
+		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		flag := generalLaunchFlag(k)
+		flag := serveFlags[k]
 		if flag == "" {
 			continue
 		}
-		args = append(args, flag, launchOpts[k])
-	}
-	// Per-model flags — every key here must match a flag in the real binary's
-	// usage string (unknown flags are not passed through).
-	overrideKeys := []string{
-		store.OverrideExpertMem, store.OverridePleMem,
-		store.OverrideIdleRelease,
-		store.OverrideKVFormat, store.OverrideStateFormat,
-	}
-	for _, k := range overrideKeys {
-		if v := stringDefault(overrideFlags[k], ""); v != "" {
-			args = append(args, "--"+strings.Replace(k, "_", "-", -1), v)
+		v := get(k)
+		if k == "cache_dir" {
+			if get("persistent_cache") != "on" {
+				continue // --cache-dir requires --persistent-cache on
+			}
+			if v == "" {
+				v = filepath.Join(store.DataDir(), "cache") // next to the database
+			}
 		}
-	}
-	// The engine rejects --cache-dir unless --persistent-cache is on. When the
-	// user turns the SSD cache off, no cache dir is passed either; otherwise
-	// cache dir always applies (empty = the app data dir's cache/, next to the
-	// database).
-	if launchOpts["persistent_cache"] == "off" {
-		args = append(args, "--persistent-cache", "off")
-	} else {
-		args = append(args, "--persistent-cache", "on")
-		cacheDir := launchOpts["cache_dir"]
-		if cacheDir == "" {
-			cacheDir = filepath.Join(store.DataDir(), "cache")
+		if v == "" {
+			continue
 		}
-		args = append(args, "--cache-dir", cacheDir)
+		if k == "persistent_cache" && v != "on" {
+			continue // serve's default is off; only "on" needs the flag
+		}
+		args = append(args, flag, v)
 	}
 	return args
+}
+
+// launcherFor derives the runtime launcher from the configured path. The
+// native engine is a Mach-O named splash (usually under <root>/engine/);
+// the runtime launcher is a script named splash at the checkout/install
+// root, which prepares target/ and draft/ before the engine runs.
+func launcherFor(bin string) (string, error) {
+	if fi, err := os.Stat(bin); err != nil {
+		return "", err
+	} else if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is not a file", bin)
+	}
+	if !isMachO(bin) {
+		return bin, nil // a script (or non-Mach-O) = the runtime launcher
+	}
+	candidate := filepath.Join(filepath.Dir(filepath.Dir(bin)), "splash")
+	if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() && !isMachO(candidate) {
+		return candidate, nil
+	}
+	return "", fmt.Errorf("%s is the native engine; pick the runtime's `splash` launcher (its checkout/install root) — it prepares the model's target/ and draft/ before the engine runs", bin)
+}
+
+// isMachO reports whether the file starts with a Mach-O magic number.
+func isMachO(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var magic [4]byte
+	if _, err := f.Read(magic[:]); err != nil {
+		return false
+	}
+	// 64/32-bit, little/big endian
+	switch string(magic[:]) {
+	case "\xcf\xfa\xed\xfe", "\xca\xfe\xba\xbe", "\xce\xfa\xed\xfe", "\xfe\xed\xfa\xcf":
+		return true
+	}
+	return false
 }
 
 // stringDefault renders a flag value (numbers arrive as float64 from JSON).
