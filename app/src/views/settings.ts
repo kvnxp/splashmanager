@@ -189,36 +189,53 @@ const GENERAL_CARDS: { title: string; rows: RowSpec[] }[] = [
   {
     title: "Server",
     rows: [
-      { key: "max_memory", label: "Memory limit", desc: "Memory budget for the server process (a positional of serve-native). Auto uses the engine's default; the presets and Custom are exact bytes.", kind: "choice", placeholder: "bytes (e.g. 17179869184)", choices: [
+      { key: "max_memory", label: "Memory limit", desc: "Memory budget for the server process (--max-memory). Auto uses the engine's default; the presets and Custom are exact bytes.", kind: "choice", placeholder: "bytes (e.g. 17179869184)", choices: [
         { value: "8589934592", label: "8 GB" },
         { value: "12884901888", label: "12 GB" },
         { value: "17179869184", label: "16 GB" },
         { value: "25769803776", label: "24 GB" },
         { value: "34359738368", label: "32 GB" },
       ], defaultLabel: "Auto · Default" },
-      { key: "idle_sleep", label: "Idle sleep", desc: "Prevent or allow the system sleep from being triggered by engine idleness.", kind: "select", options: ["prevent", "allow"] },
-      { key: "relaunch_context", label: "Relaunch context", desc: "Tokens below which the engine relaunches to refresh its KV cache.", kind: "number", placeholder: "auto" },
+      { key: "idle_sleep", label: "Idle sleep", desc: "Prevent or allow the system sleep from being triggered by engine idleness.", kind: "select", choices: [{ value: "prevent", label: "Prevent" }, { value: "allow", label: "Allow" }], defaultLabel: "Prevent · Default" },
     ],
   },
   {
     title: "Engine performance",
     rows: [
-      { key: "ane", label: "ANE", desc: "Use the Apple Neural Engine for supported ops.", kind: "select", options: ["on", "off"] },
-      { key: "verify_rows", label: "Verify rows", desc: "Verify which rows the engine computes.", kind: "select", options: ["auto", "all"] },
-      { key: "prefill_mode", label: "Prefill commands", desc: "Bounded aborts a stalling prefill (halves the bound, floor 500); full takes the whole prompt.", kind: "select", choices: [{ value: "bounded", label: "Bounded" }, { value: "full", label: "Full" }] },
+      { key: "ane", label: "ANE", desc: "Use the Apple Neural Engine for supported ops. Off runs prefill on the GPU alone (--disable-ane).", kind: "select", choices: [{ value: "on", label: "On" }, { value: "off", label: "Off" }], defaultLabel: "On · Default" },
+      { key: "verify_rows", label: "Verify rows", desc: "Verify which rows the engine computes: auto picks the fastest per cycle, all repeats outputs exactly.", kind: "select", choices: [{ value: "auto", label: "Auto" }, { value: "all", label: "All" }], defaultLabel: "Auto · Default" },
+      { key: "prefill_mode", label: "Prefill commands", desc: "Bounded aborts a stalling prefill (halves the bound, floor 500); full takes the whole prompt.", kind: "select", choices: [{ value: "bounded", label: "Bounded" }, { value: "full", label: "Full" }], defaultLabel: "Bounded · Default" },
       { key: "prefill_bound_ms", label: "Prefill bound", desc: "Max wall-clock per prefill step in bounded mode (display stalls halve the bound, floor 500).", kind: "select", choices: ["500", "1000", "2000", "4000", "8000"].map((v) => ({ value: v, label: `${v} ms` })), defaultLabel: "Default · 2000 ms" },
-      { key: "prefill_bound_scope", label: "Prefill bound holds", desc: "Applies the bound to each buffer or to the whole command.", kind: "select", choices: [{ value: "buffer", label: "Each Buffer" }, { value: "command", label: "Each Command" }] },
+      { key: "prefill_bound_scope", label: "Prefill bound holds", desc: "Applies the bound to each buffer or to the whole command.", kind: "select", choices: [{ value: "buffer", label: "Each Buffer" }, { value: "command", label: "Each Command" }], defaultLabel: "Each Buffer · Default" },
       { key: "contended_prefill_rows", label: "Prefill rows while answering", desc: "Rows reserved per request while prefill is contended (power-of-2, 64–2048).", kind: "select", choices: ["64", "128", "256", "512", "1024", "2048"].map((v) => ({ value: v, label: v })), defaultLabel: "Default · 256 on M1/M2, 512 otherwise" },
-      { key: "decode_share", label: "Decode share", desc: "Share of the decode lane devoted to serving (0–1).", kind: "text", placeholder: "auto" },
-      { key: "max_image_patches", label: "Max image patches", desc: "Cap on image patches processed per request.", kind: "number", placeholder: "auto" },
+      { key: "decode_share", label: "Decode share", desc: "Decode time owed per unit of prefill time while other requests generate (0 alternates one command each).", kind: "choice", placeholder: "0–1 (e.g. 0.3)", choices: [
+        { value: "0", label: "0 · alternate" },
+        { value: "0.25", label: "0.25" },
+        { value: "0.75", label: "0.75" },
+        { value: "1", label: "1" },
+      ], defaultLabel: "0.5 · Default" },
+      { key: "max_image_patches", label: "Max image pixels", desc: "Largest resized pixels per image (the vision scratch grows with them).", kind: "choice", placeholder: "pixels (e.g. 8388608)", choices: [
+        { value: "8388608", label: "8 MP (8388608)" },
+        { value: "16777216", label: "16 MP (16777216)" },
+        { value: "33554432", label: "32 MP (33554432)" },
+      ], defaultLabel: "4 MP · Default (4194304)" },
     ],
   },
   {
     title: "Memory & cache",
     rows: [
-      { key: "max_cache_disk", label: "Max cache disk", desc: "Disk size for the SSD prefix cache (bytes or auto).", kind: "text", placeholder: "auto | bytes" },
-      { key: "max_cache_disk_writes", label: "Cache disk writes", desc: "Max bytes of cache writes (0 disables persistent cache).", kind: "text", placeholder: "auto" },
-      { key: "persistent_cache", label: "Persistent cache", desc: "Keep the SSD prefix cache across restarts.", kind: "toggle" },
+      { key: "max_cache_disk", label: "Max cache disk", desc: "SSD quota for cached KV pages and states. Auto follows the volume (about a quarter of its free space, at most 32 GB); 0 turns the cache off.", kind: "choice", placeholder: "bytes (e.g. 17179869184)", choices: [
+        { value: "8589934592", label: "8 GB" },
+        { value: "17179869184", label: "16 GB" },
+        { value: "34359738368", label: "32 GB" },
+        { value: "0", label: "Off (0)" },
+      ], defaultLabel: "Auto · Default" },
+      { key: "max_cache_disk_writes", label: "Cache disk writes", desc: "Most the SSD cache writes a day.", kind: "choice", placeholder: "bytes (e.g. 107374182400)", choices: [
+        { value: "53687091200", label: "50 GB" },
+        { value: "107374182400", label: "100 GB" },
+        { value: "214748364800", label: "200 GB" },
+      ], defaultLabel: "No limit · Default (0)" },
+      { key: "persistent_cache", label: "Persistent cache", desc: "Keep the SSD prefix cache across restarts. Off by default — the cache dir only applies when this is on.", kind: "select", choices: [{ value: "on", label: "On" }, { value: "off", label: "Off" }], defaultLabel: "Off · Default" },
       { key: "cache_dir", label: "Cache dir", desc: "Where the SSD prefix cache lives. Empty = the app data dir's cache folder, next to the database.", kind: "text", placeholder: "/path/to/cache" },
     ],
   },
