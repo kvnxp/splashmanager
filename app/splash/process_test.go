@@ -3,6 +3,7 @@ package splash
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -64,29 +65,72 @@ func TestBuildServeArgsCacheOff(t *testing.T) {
 	}
 }
 
-func TestLauncherFor(t *testing.T) {
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "splash"), []byte("#!/bin/sh\nexec engine/splash \"$@\"\n"), 0o755); err != nil {
-		t.Fatal(err)
+func TestLaunchCmd(t *testing.T) {
+	machO := append([]byte{0xcf, 0xfa, 0xed, 0xfe}, make([]byte, 16)...)
+	resolve := func(p string) string {
+		r, err := filepath.EvalSymlinks(p) // macOS: t.TempDir() lives under /var
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
 	}
-	if err := os.MkdirAll(filepath.Join(root, "engine"), 0o755); err != nil {
-		t.Fatal(err)
+	write := func(path string, data []byte) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// the engine is a Mach-O: 64-bit little-endian magic
-	if err := os.WriteFile(filepath.Join(root, "engine", "splash"), append([]byte{0xcf, 0xfa, 0xed, 0xfe}, make([]byte, 16)...), 0o755); err != nil {
-		t.Fatal(err)
+	// a checkout: engine + shell wrapper at the root
+	co := resolve(t.TempDir())
+	write(filepath.Join(co, "splash"), []byte("#!/bin/sh\n"))
+	write(filepath.Join(co, "install", "launcher.py"), []byte("#"))
+	write(filepath.Join(co, "engine", "splash"), machO)
+	// a packaged runtime (e.g. Splash.app's): no wrapper, vendored python
+	pk := resolve(t.TempDir())
+	write(filepath.Join(pk, "install", "launcher.py"), []byte("#"))
+	write(filepath.Join(pk, "python", "bin", "python3"), []byte("#"))
+	write(filepath.Join(pk, "engine", "splash"), machO)
+
+	// engine of a checkout → the wrapper
+	got, args, err := launchCmd(filepath.Join(co, "engine", "splash"))
+	if err != nil || got != filepath.Join(co, "splash") || args != nil {
+		t.Fatalf("checkout engine: %q %v %v", got, args, err)
 	}
-	// engine inside <root>/engine → root's script launcher
-	got, err := launcherFor(filepath.Join(root, "engine", "splash"))
-	if err != nil || got != filepath.Join(root, "splash") {
-		t.Fatalf("got %q %v", got, err)
+	// the wrapper itself → itself
+	if got, args, err = launchCmd(filepath.Join(co, "splash")); err != nil || got != filepath.Join(co, "splash") || args != nil {
+		t.Fatalf("wrapper: %q %v %v", got, args, err)
 	}
-	// direct launcher (a script) used as-is
-	if got, err = launcherFor(filepath.Join(root, "splash")); err != nil || got != filepath.Join(root, "splash") {
-		t.Fatalf("got %q %v", got, err)
+	// engine of a packaged runtime → its python + launcher.py
+	wantArgs := []string{"-u", filepath.Join(pk, "install", "launcher.py")}
+	if got, args, err = launchCmd(filepath.Join(pk, "engine", "splash")); err != nil || got != filepath.Join(pk, "python", "bin", "python3") || !reflect.DeepEqual(args, wantArgs) {
+		t.Fatalf("packaged engine: %q %v %v", got, args, err)
+	}
+	// the runtime root directory and launcher.py itself resolve the same
+	if got, args, err = launchCmd(pk); err != nil || got != filepath.Join(pk, "python", "bin", "python3") || !reflect.DeepEqual(args, wantArgs) {
+		t.Fatalf("packaged root dir: %q %v %v", got, args, err)
+	}
+	if got, args, err = launchCmd(filepath.Join(pk, "install", "launcher.py")); err != nil || got != filepath.Join(pk, "python", "bin", "python3") || !reflect.DeepEqual(args, wantArgs) {
+		t.Fatalf("launcher.py: %q %v %v", got, args, err)
+	}
+	// a .app bundle directory → its embedded runtime
+	bundle := filepath.Join(resolve(t.TempDir()), "Splash.app")
+	res := filepath.Join(bundle, "Contents", "Resources", "splash")
+	write(filepath.Join(res, "install", "launcher.py"), []byte("#"))
+	write(filepath.Join(res, "python", "bin", "python3"), []byte("#"))
+	write(filepath.Join(res, "engine", "splash"), machO)
+	if got, args, err = launchCmd(bundle); err != nil || got != filepath.Join(res, "python", "bin", "python3") || args[1] != filepath.Join(res, "install", "launcher.py") {
+		t.Fatalf("app bundle: %q %v %v", got, args, err)
+	}
+	// a lone engine with no runtime around → a clear error
+	lone := filepath.Join(resolve(t.TempDir()), "splash")
+	write(lone, machO)
+	if _, _, err = launchCmd(lone); err == nil || !strings.Contains(err.Error(), "launcher") {
+		t.Fatalf("lone engine: %v", err)
 	}
 	// missing path → error
-	if _, err := launcherFor(filepath.Join(root, "missing")); err == nil {
+	if _, _, err = launchCmd(filepath.Join(co, "missing")); err == nil {
 		t.Fatal("expected error for missing path")
 	}
 }

@@ -126,11 +126,12 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 			port = n
 		}
 	}
-	launchBin, err := launcherFor(p.binPath)
+	launchBin, launchArgs, err := launchCmd(p.binPath)
 	if err != nil {
 		return err
 	}
 	args := buildServeArgs(modelID, m.Path, ovr.Flags, gl, port)
+	args = append(launchArgs, args...)
 	p.mu.Lock()
 	p.loadID = modelID
 	p.status = "starting"
@@ -445,24 +446,86 @@ func buildServeArgs(modelID, modelPath string, overrideFlags map[string]any, lau
 	return args
 }
 
-// launcherFor derives the runtime launcher from the configured path. The
-// native engine is a Mach-O named splash (usually under <root>/engine/);
-// the runtime launcher is a script named splash at the checkout/install
-// root, which prepares target/ and draft/ before the engine runs.
-func launcherFor(bin string) (string, error) {
-	if fi, err := os.Stat(bin); err != nil {
-		return "", err
-	} else if !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("%s is not a file", bin)
+// launchCmd derives the runtime launch command from the configured path.
+// Accepted: the runtime's `splash` wrapper script, its `install/launcher.py`,
+// the native engine binary (`engine/splash` or `build/splash`), a runtime root
+// directory, or a Splash.app bundle. The engine (Mach-O, serve-native) speaks
+// only the SPLH pipe protocol and cannot serve HTTP alone — every launch goes
+// through the runtime's launcher.py (it prepares target/ + draft/ and spawns
+// the engine), exactly like the official Splash.app does.
+func launchCmd(path string) (string, []string, error) {
+	root, wrapper, err := runtimeRoot(path)
+	if err != nil {
+		return "", nil, err
 	}
-	if !isMachO(bin) {
-		return bin, nil // a script (or non-Mach-O) = the runtime launcher
+	if wrapper != "" {
+		return wrapper, nil, nil // the shell wrapper resolves its own python
 	}
-	candidate := filepath.Join(filepath.Dir(filepath.Dir(bin)), "splash")
-	if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() && !isMachO(candidate) {
-		return candidate, nil
+	py, err := pythonFor(root)
+	if err != nil {
+		return "", nil, err
 	}
-	return "", fmt.Errorf("%s is the native engine; pick the runtime's `splash` launcher (its checkout/install root) — it prepares the model's target/ and draft/ before the engine runs", bin)
+	return py, []string{"-u", filepath.Join(root, "install", "launcher.py")}, nil
+}
+
+// runtimeRoot finds the runtime root for a configured path and the `splash`
+// wrapper inside it when there is one.
+func runtimeRoot(path string) (root, wrapper string, err error) {
+	if resolved, e := filepath.EvalSymlinks(path); e == nil {
+		path = resolved
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return "", "", err
+	}
+	switch {
+	case fi.IsDir():
+		root = path
+		if strings.HasSuffix(path, ".app") {
+			root = filepath.Join(path, "Contents", "Resources", "splash")
+		}
+	default:
+		switch base := filepath.Base(path); {
+		case base == "launcher.py": // <root>/install/launcher.py
+			root = filepath.Dir(filepath.Dir(path))
+		case !isMachO(path): // the shell wrapper at the runtime root
+			root = filepath.Dir(path)
+		default: // the native engine: <root>/{engine,build}/splash
+			root = filepath.Dir(filepath.Dir(path))
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "install", "launcher.py")); err != nil {
+		return "", "", fmt.Errorf("%s: no install/launcher.py under %s — point at a Splash runtime (its `splash` launcher, install/launcher.py, the engine binary, the runtime root, or Splash.app)", path, root)
+	}
+	w := filepath.Join(root, "splash")
+	if fi, err := os.Stat(w); err == nil && fi.Mode().IsRegular() && !isMachO(w) {
+		wrapper = w
+	}
+	return root, wrapper, nil
+}
+
+// pythonFor picks a Python for launcher.py: the checkout's venv, the runtime's
+// vendored CPython, then a system 3.12–3.14 (the wrapper's own order).
+func pythonFor(root string) (string, error) {
+	for _, c := range []string{
+		filepath.Join(root, ".venv", "bin", "python"),
+		filepath.Join(root, "python", "bin", "python3"),
+	} {
+		if fi, err := os.Stat(c); err == nil && fi.Mode().IsRegular() {
+			return c, nil
+		}
+	}
+	for _, name := range []string{"python3.13", "python3", "python3.12", "python3.14"} {
+		p, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		probe := exec.Command(p, "-c", "import sys; raise SystemExit(not ((3, 12) <= sys.version_info[:2] < (3, 15)))")
+		if probe.Run() == nil {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("no Python 3.12–3.14 to run the runtime's launcher (install Python, or use a runtime that bundles one)")
 }
 
 // isMachO reports whether the file starts with a Mach-O magic number.

@@ -97,7 +97,7 @@ async function engineSection() {
         h("div", { class: "setting-row" },
           h("div", { class: "setting-text" },
             h("div", { class: "setting-title" }, "No engine configured"),
-            h("div", { class: "setting-desc" }, "Choose the runtime's `splash` launcher (the checkout or install root) — it prepares the model's target/ and draft/ directories and starts the engine. The native engine binary alone cannot load a model.")),
+            h("div", { class: "setting-desc" }, "Point at any Splash runtime: its `splash` launcher, install/launcher.py, the engine binary (engine/splash), the runtime root folder, or Splash.app itself. The app finds the runtime's launcher (it prepares target/ and draft/ and starts the engine); the engine binary alone cannot serve.")),
           change),
       );
       return;
@@ -148,7 +148,7 @@ async function engineSection() {
     infoCard,
     h("div", { class: "settings-card", style: "margin-bottom:0.75rem" }, dlRow),
     h("p", { class: "muted", style: "font-size:0.75rem;margin:0 0 0.5rem" },
-      "The runtime's `splash` launcher used to load models (`splash serve --model-dir … --draft-model …`). If you point at the native engine binary, loading fails — the launcher prepares the model first."),
+      "The Splash runtime used to load models (`splash serve --model-dir … --draft-model …`). Accepts the `splash` launcher, install/launcher.py, the engine binary, the runtime root, or Splash.app — the runtime's launcher prepares the model and spawns the engine."),
   );
 }
 
