@@ -312,13 +312,14 @@ func (t *tailBuf) Write(b []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.buf = append(t.buf, b...)
-	if len(t.buf) > t.max {
+	for len(t.buf) > t.max {
 		cut := len(t.buf) - t.max
 		if i := bytes.IndexByte(t.buf[:cut+1], '\n'); i >= 0 && i < cut {
 			cut = i + 1 // keep whole lines
+		} else {
+			cut = len(t.buf) - t.max
 		}
 		t.buf = t.buf[cut:]
-		t.full = true
 	}
 	return len(b), nil
 }
