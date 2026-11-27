@@ -222,7 +222,8 @@ func (a API) Folders() []store.Folder {
 	return fs
 }
 
-// AddFolder registers a model folder and rescans it.
+// AddFolder registers a model folder and scans it immediately, returning
+// how many models were found ("" = none).
 func (a API) AddFolder(path string) (string, error) {
 	a.svc.mu.RLock()
 	st := a.svc.st
@@ -233,10 +234,23 @@ func (a API) AddFolder(path string) (string, error) {
 	if err := st.AddFolder(path); err != nil {
 		return "", err
 	}
-	if err := a.svc.rescanFolder(st, path); err != nil {
+	ms, err := store.ScanFolder(path)
+	if err != nil {
 		return "", err
 	}
-	return "", nil
+	for _, m := range ms {
+		if err := st.UpsertModel(m); err != nil {
+			return "", err
+		}
+	}
+	switch len(ms) {
+	case 0:
+		return "No models found in " + path, nil
+	case 1:
+		return "Found 1 model: " + ms[0].ID, nil
+	default:
+		return fmt.Sprintf("Found %d models", len(ms)), nil
+	}
 }
 
 // RemoveFolder deletes a folder from the config (models on disk untouched).

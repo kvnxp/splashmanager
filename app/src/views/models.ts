@@ -154,7 +154,7 @@ function foldersModal() {
       const p = input.value.trim();
       if (!p) return;
       try {
-        await API.addFolder(p);
+        Toast(await API.addFolder(p));
         input.value = "";
         render();
       } catch (e) {
@@ -164,7 +164,7 @@ function foldersModal() {
       try {
         const p = await API.pickFolder();
         if (!p) return;
-        await API.addFolder(p);
+        Toast(await API.addFolder(p));
         render();
       } catch (e) { alert(String(e)); }
     } }, "Browse…")),

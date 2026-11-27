@@ -151,7 +151,10 @@ export interface Status {
 export const API = {
   /** APIConfig returns the embedded relay's settings. */
   apiConfig: bind<[], APIConfig>("API.APIConfig", () => []),
-  /** AddFolder registers a model folder and rescans it. */
+  /**
+   * AddFolder registers a model folder and scans it immediately, returning
+   * how many models were found ("" = none).
+   */
   addFolder: bind<[string], string>("API.AddFolder", (path: string) => [path]),
   /**
    * AddInterface adds an interface IP (by its name from ListInterfaces) to the
