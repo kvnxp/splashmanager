@@ -11,7 +11,7 @@ An improved-replica manager for Splash: a Go/MyGo desktop app. Source: `app/`
 | `app/main.go` | App entry: SQLite open, poll loop, relay start, bindings, events (`splashState`, `logLine`) |
 | `app/splash/client.go` | `SplashClient` (Splash HTTP: `/health`, `/status`, `/v1/models`, `/v1/memory/release`), 2 s poll loop → `SplashState`; bound JSON-safe `API` |
 | `app/splash/status.go` | Typed `/status` (docs/api.md fields) |
-| `app/splash/process.go` | Process supervisor: `splash serve-native <dir> <max-context> <max-memory> [max-cache-disk]` spawn, backoff restarts, 2-failure give-up, soft unload via `/v1/memory/release`; per-model overrides (max-context, idle-release, kv/state format, expert/ple memory — bytes only) + general launch options (Settings → General) → flags, all matching the real binary's accepted flags; --cache-dir always passed (empty = `<DataDir>/cache`, next to the database, created on spawn) |
+| `app/splash/process.go` | Process supervisor: launches the runtime's `splash serve --model local/<id> --model-dir … --port …` (the launcher prepares `target/`+`draft/` and spawns `serve-native` internally); `launchCmd` resolves any configured path (the `splash` wrapper, `install/launcher.py`, the engine Mach-O, a runtime root dir, or a `.app` bundle) to its launcher, using the runtime's own python (venv → vendored → system 3.12–3.14, each probed); engine stdout/stderr stream line-by-line into the log sink (`io.Pipe` + scanner) with a mutex-guarded 2 KB tail ring for the load-error modal (`lastErr`); backoff restarts, 2-failure give-up, soft unload via `/v1/memory/release`; per-model overrides + general launch options (Settings → General) → serve flags; `--cache-dir` passed with `--persistent-cache` (empty = `<DataDir>/cache`) |
 | `app/store/` | SQLite (`modernc.org/sqlite`, WAL) at `~/splashmanager/splashmanager.db` (migrated from `~/Library/Application Support/SplashManager` on first run of the new layout; the default models folder `~/splashmanager/models` is seeded when no folders are configured, and launches set `HF_HUB_CACHE=~/splashmanager/hf-cache` so downloads land there too): `folders`, `models`, `settings`, `overrides`; disk scan (MLX `config.json` + GGUF headers incl. split shards, recursive); general launch options (`launch_options` JSON KV) |
 | `app/apiserver/` | Embedded relay from app start on `127.0.0.1:8080` (setting `api_port`): `GET /models` (registry, OpenAI shape), `GET /health` `/ready`, everything else proxied streaming to Splash (`httputil.ReverseProxy`, `FlushInterval 50ms`); Bearer auth (setting `api_key`, empty = off), 401 in each dialect's error shape, Splash down → `503 model_not_served` + `Retry-After`; JSON bodies on `/v1/chat/completions`, `/v1/completions`, `/v1/messages` get the model's **profile** fields injected when the client omits them (`applyProfile`: assignment → default profile → none; Anthropic dialect only gets temperature/top_p/top_k) |
 | `app/store/profiles.go` | Generation profiles (presets): `profiles` table (id, name, fields JSON) + CRUD, `model_profiles` assignments KV, `default_profile` setting, `ProfileForModel` resolution (`__none` sentinel = explicitly no profile), field-spec validation; bound in `splash/client.go`, UI in `src/views/profiles.ts` + model modal |
@@ -21,8 +21,9 @@ An improved-replica manager for Splash: a Go/MyGo desktop app. Source: `app/`
 
 Models list = SQLite registry (fed by folder scans, `Models → ⚙` gear modal);
 served state synced from `/v1/models` every poll. Load/Unload manage the
-`splash serve-native` process (Splash has no load/unload HTTP API); settings key
-`splash_path` selects the binary.
+runtime's `splash serve` process (Splash has no load/unload HTTP API); settings
+key `splash_path` accepts any runtime path — the `splash` wrapper,
+`install/launcher.py`, the engine binary, the runtime root, or Splash.app.
 
 ## Splash (upstream, being replicated)
 

@@ -90,7 +90,7 @@ func TestLaunchCmd(t *testing.T) {
 	// a packaged runtime (e.g. Splash.app's): no wrapper, vendored python
 	pk := resolve(t.TempDir())
 	write(filepath.Join(pk, "install", "launcher.py"), []byte("#"))
-	write(filepath.Join(pk, "python", "bin", "python3"), []byte("#"))
+	write(filepath.Join(pk, "python", "bin", "python3"), []byte("#!/bin/sh\nexit 0\n"))
 	write(filepath.Join(pk, "engine", "splash"), machO)
 
 	// engine of a checkout → the wrapper
@@ -118,7 +118,7 @@ func TestLaunchCmd(t *testing.T) {
 	bundle := filepath.Join(resolve(t.TempDir()), "Splash.app")
 	res := filepath.Join(bundle, "Contents", "Resources", "splash")
 	write(filepath.Join(res, "install", "launcher.py"), []byte("#"))
-	write(filepath.Join(res, "python", "bin", "python3"), []byte("#"))
+	write(filepath.Join(res, "python", "bin", "python3"), []byte("#!/bin/sh\nexit 0\n"))
 	write(filepath.Join(res, "engine", "splash"), machO)
 	if got, args, err = launchCmd(bundle); err != nil || got != filepath.Join(res, "python", "bin", "python3") || args[1] != filepath.Join(res, "install", "launcher.py") {
 		t.Fatalf("app bundle: %q %v %v", got, args, err)

@@ -505,19 +505,28 @@ func runtimeRoot(path string) (root, wrapper string, err error) {
 }
 
 // pythonFor picks a Python for launcher.py: the checkout's venv, the runtime's
-// vendored CPython, then a system 3.12–3.14 (the wrapper's own order).
+// vendored CPython, then a system 3.12–3.14 (the wrapper's own order). Each
+// candidate is probed — a broken binary (e.g. one macOS kills on exec) falls
+// through to the next instead of failing the launch.
 func pythonFor(root string) (string, error) {
-	for _, c := range []string{
+	candidates := []string{
 		filepath.Join(root, ".venv", "bin", "python"),
 		filepath.Join(root, "python", "bin", "python3"),
-	} {
-		if fi, err := os.Stat(c); err == nil && fi.Mode().IsRegular() {
-			return c, nil
-		}
 	}
-	for _, name := range []string{"python3.13", "python3", "python3.12", "python3.14"} {
-		p, err := exec.LookPath(name)
-		if err != nil {
+	if p, err := exec.LookPath("python3.13"); err == nil {
+		candidates = append(candidates, p)
+	}
+	if p, err := exec.LookPath("python3"); err == nil {
+		candidates = append(candidates, p)
+	}
+	if p, err := exec.LookPath("python3.12"); err == nil {
+		candidates = append(candidates, p)
+	}
+	if p, err := exec.LookPath("python3.14"); err == nil {
+		candidates = append(candidates, p)
+	}
+	for _, p := range candidates {
+		if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
 		probe := exec.Command(p, "-c", "import sys; raise SystemExit(not ((3, 12) <= sys.version_info[:2] < (3, 15)))")
@@ -525,7 +534,7 @@ func pythonFor(root string) (string, error) {
 			return p, nil
 		}
 	}
-	return "", fmt.Errorf("no Python 3.12–3.14 to run the runtime's launcher (install Python, or use a runtime that bundles one)")
+	return "", fmt.Errorf("no working Python 3.12–3.14 to run the runtime's launcher (install Python, or use a runtime that bundles one)")
 }
 
 // isMachO reports whether the file starts with a Mach-O magic number.
