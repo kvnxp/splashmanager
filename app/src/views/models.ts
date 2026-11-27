@@ -302,7 +302,7 @@ async function profileCard(m: Model, profiles: Awaited<ReturnType<typeof API.pro
 
 async function detailModal(m: Model) {
   const ovr = await API.getOverride(m.id);
-  const flags = (ovr.flags ?? {}) as Record<string, unknown>;
+  let flags = (ovr.flags ?? {}) as Record<string, unknown>;
   const [profiles, assigns, all] = await Promise.all([
     API.profiles().catch(() => [] as Awaited<ReturnType<typeof API.profiles>>),
     API.modelProfiles().catch(() => ({} as Record<string, string>)),
@@ -354,6 +354,21 @@ async function detailModal(m: Model) {
     h("h3", { style: "margin:16px 0 6px" }, "Draft (DFlash2)"),
     (() => {
       const pathLabel = h("div", { class: "model-sub muted", style: "margin-top:2px" }, draftLabel());
+      // the draft saves immediately: reopening the modal must show what was
+      // picked — Save options only owns the serve-option fields
+      const setDraft = async (p: string) => {
+        draftPath = p;
+        pathLabel.textContent = draftLabel();
+        if (sel) sel.value = p;
+        const next: Record<string, unknown> = { ...flags };
+        if (p) next.draft_path = p; else delete next.draft_path;
+        flags = next;
+        try {
+          await API.setOverride(m.id, next);
+          Toast(p ? "Draft set" : "Draft cleared — family default");
+        } catch (e) { alert(String(e)); }
+      };
+      let sel: HTMLSelectElement | null = null;
       return h("div", { class: "settings-card", style: "margin-bottom:0.75rem" },
         h("div", { class: "setting-row", style: "align-items:flex-start" },
           h("div", { class: "setting-text" },
@@ -362,16 +377,13 @@ async function detailModal(m: Model) {
             h("div", { class: "setting-desc" }, "Every model decodes with a DFlash2 draft. Pick a local draft directory for offline starts or a draft other than the family's released one.")),
           h("div", { class: "setting-control", style: "flex-direction:column;align-items:flex-end;gap:6px" },
             (() => {
-              const sel = h("select", { class: "select", style: "width:300px" },
+              sel = h("select", { class: "select", style: "width:300px" },
                 h("option", { value: "" }, drafts.length ? "From scanned folders…" : "No drafts found in scanned folders"),
                 ...drafts.filter((d) => d.path !== m.path).map((d) =>
                   h("option", { value: d.path }, `${d.id} · ${d.path}`)),
               ) as HTMLSelectElement;
               sel.value = draftPath;
-              sel.onchange = () => {
-                draftPath = sel.value;
-                pathLabel.textContent = draftLabel();
-              };
+              sel.onchange = () => { void setDraft(sel!.value); };
               if (!drafts.some((d) => d.path === draftPath)) {
                 const custom = h("option", { value: draftPath }, draftPath);
                 sel.append(custom);
@@ -380,9 +392,9 @@ async function detailModal(m: Model) {
             })(),
             h("div", { style: "display:flex;gap:6px" },
               h("button", { class: "btn", onclick: async () => {
-                try { const p = await API.pickFolder(); if (p) { draftPath = p; pathLabel.textContent = draftLabel(); } } catch { /* canceled */ }
+                try { const p = await API.pickFolder(); if (p) void setDraft(p); } catch { /* canceled */ }
               } }, "Browse…"),
-              h("button", { class: "btn", onclick: () => { draftPath = ""; pathLabel.textContent = draftLabel(); } }, "Clear"),
+              h("button", { class: "btn", onclick: () => { void setDraft(""); } }, "Clear"),
             ),
           ),
         ),
