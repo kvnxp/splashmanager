@@ -123,8 +123,30 @@ async function engineSection() {
   };
   void renderInfo();
 
+  // Allow downloads: when on, launches omit --offline so the first start can
+  // fetch the model and its family's DFlash2 draft from the Hub.
+  const saved = await (async () => {
+    try { return await API.launchOptions(); } catch { return {}; }
+  })();
+  const dlRow = h("div", { class: "setting-row" },
+    h("div", { class: "setting-text" },
+      h("div", { class: "setting-title" }, "Allow downloads"),
+      h("div", { class: "setting-desc" }, "Let the first launch fetch the model and its family's DFlash2 draft from Hugging Face. Off = strictly offline (the draft must be cached or picked in the model's Draft section).")),
+  );
+  const dlToggle = h("input", { class: "switch", type: "checkbox" }) as HTMLInputElement;
+  dlToggle.checked = (saved as Record<string, string>).allow_downloads === "on";
+  dlToggle.onchange = async () => {
+    const on = dlToggle.checked ? "on" : "";
+    try {
+      await API.saveLaunchOptions({ ...(saved as Record<string, string>), allow_downloads: on });
+      Toast(on ? "Downloads allowed — first launch may fetch from the Hub" : "Offline only");
+    } catch (e) { alert(String(e)); }
+  };
+  dlRow.append(dlToggle);
+
   return h("div", {},
     infoCard,
+    h("div", { class: "settings-card", style: "margin-bottom:0.75rem" }, dlRow),
     h("p", { class: "muted", style: "font-size:0.75rem;margin:0 0 0.5rem" },
       "The runtime's `splash` launcher used to load models (`splash serve --model-dir … --draft-model …`). If you point at the native engine binary, loading fails — the launcher prepares the model first."),
   );

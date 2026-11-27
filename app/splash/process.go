@@ -317,7 +317,11 @@ func buildServeArgs(modelID, modelPath string, overrideFlags map[string]any, lau
 		"--model", "local/" + modelID,
 		"--model-dir", modelPath,
 		"--port", strconv.Itoa(port),
-		"--offline",
+	}
+	// offline unless the user allows downloads (first launch then fetches the
+	// model and its family's DFlash2 draft from the Hub)
+	if launchOpts["allow_downloads"] != "on" {
+		args = append(args, "--offline")
 	}
 
 	// merged options: general launch options overridden by per-model values.
