@@ -258,7 +258,7 @@ const GENERAL_CARDS: { title: string; rows: RowSpec[] }[] = [
         { value: "214748364800", label: "200 GB" },
       ], defaultLabel: "No limit · Default (0)" },
       { key: "persistent_cache", label: "Persistent cache", desc: "Keep the SSD prefix cache across restarts. Off by default — the cache dir only applies when this is on.", kind: "select", choices: [{ value: "on", label: "On" }, { value: "off", label: "Off" }], defaultLabel: "Off · Default" },
-      { key: "cache_dir", label: "Cache dir", desc: "Where the SSD prefix cache lives. Empty = the app data dir's cache folder, next to the database.", kind: "text", placeholder: "/path/to/cache" },
+      { key: "cache_dir", label: "Cache dir", desc: "Where the SSD prefix cache lives. Empty = ~/splashmanager/cache (the app data dir, next to the database).", kind: "text", placeholder: "/path/to/cache" },
     ],
   },
 ];

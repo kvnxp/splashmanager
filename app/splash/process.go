@@ -199,6 +199,14 @@ func (p *ProcessManager) run(bin string, args []string, ctx context.Context, qui
 				_ = os.MkdirAll(args[i+1], 0o755)
 			}
 		}
+		// downloads (model + family draft) land in the app's data dir,
+		// not ~/.cache/huggingface — the app keeps everything under
+		// ~/splashmanager. An HF_HUB_CACHE already in the environment wins.
+		if os.Getenv("HF_HUB_CACHE") == "" {
+			hf := filepath.Join(store.DataDir(), "hf-cache")
+			_ = os.MkdirAll(hf, 0o755)
+			cmd.Env = append(os.Environ(), "HF_HUB_CACHE="+hf)
+		}
 		var out bytes.Buffer
 		cmd.Stdout = &out
 		cmd.Stderr = &out

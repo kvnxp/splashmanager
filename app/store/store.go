@@ -97,6 +97,16 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
+	// migrate the pre-~/splashmanager database if it has not moved yet
+	dbPath := filepath.Join(dir, "splashmanager.db")
+	if _, err := os.Stat(dbPath); err != nil {
+		legacy := filepath.Join(legacyDir(), "splashmanager.db")
+		if _, err := os.Stat(legacy); err == nil {
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				_ = os.Rename(legacy+suffix, dbPath+suffix)
+			}
+		}
+	}
 	db, err := sql.Open("sqlite", filepath.Join(dir, "splashmanager.db")+"?_pragma=journal_mode(WAL)")
 	if err != nil {
 		return nil, err
@@ -142,8 +152,17 @@ create table if not exists profiles (
 	return err
 }
 
-// DataDir returns the app data dir (~/Library/Application Support/SplashManager).
+// DataDir returns the app data dir: ~/splashmanager — everything the app
+// stores lives there (database, model folders, HF download cache, engine
+// SSD cache).
 func DataDir() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "splashmanager")
+}
+
+// legacyDir is where releases before the ~/splashmanager layout kept the
+// database. Open migrates it once.
+func legacyDir() string {
 	base, err := os.UserConfigDir()
 	if err != nil {
 		home, _ := os.UserHomeDir()

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"log"
+	"os"
+	"path/filepath"
 
 	"github.com/egoist/mygo"
 
@@ -30,6 +32,13 @@ func main() {
 		svc.SetBase(base)
 	}
 	svc.SetStore(st)
+	// First run: everything lives under ~/splashmanager — seed the models
+	// folder when no folders are configured yet.
+	if fs, _ := st.Folders(); len(fs) == 0 {
+		models := filepath.Join(store.DataDir(), "models")
+		_ = os.MkdirAll(models, 0o755)
+		_ = st.AddFolder(models)
+	}
 
 	logs := logbuf.New()
 	svc.SetLogs(logs)
