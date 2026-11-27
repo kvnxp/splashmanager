@@ -24,9 +24,9 @@ func TestBuildServeArgs(t *testing.T) {
 	want := []string{
 		"serve-native", "/models/x", "32768", "auto", "17179869184",
 		"--idle-sleep", "prevent",
-		"--persistent-cache", "on",
 		"--prefill-bound-ms", "2000",
 		"--expert-memory", "4294967296",
+		"--persistent-cache", "on",
 		"--cache-dir", filepath.Join(store.DataDir(), "cache"),
 	}
 	if !slices.Equal(args, want) {
@@ -36,7 +36,8 @@ func TestBuildServeArgs(t *testing.T) {
 
 func TestBuildServeArgsDefaults(t *testing.T) {
 	args := buildServeArgs("/models/y", nil, nil)
-	want := []string{"serve-native", "/models/y", "auto", "auto", "--cache-dir", filepath.Join(store.DataDir(), "cache")}
+	want := []string{"serve-native", "/models/y", "auto", "auto",
+		"--persistent-cache", "on", "--cache-dir", filepath.Join(store.DataDir(), "cache")}
 	if !slices.Equal(args, want) {
 		t.Errorf("args mismatch\n got: %q\nwant: %q", args, want)
 	}

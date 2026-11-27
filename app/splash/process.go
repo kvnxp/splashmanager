@@ -285,7 +285,7 @@ func buildServeArgs(modelPath string, overrideFlags map[string]any, launchOpts m
 	}
 	keys := make([]string, 0, len(launchOpts))
 	for k := range launchOpts {
-		if k == "max_memory" || k == "max_cache_disk" || k == "cache_dir" {
+		if k == "max_memory" || k == "max_cache_disk" || k == "cache_dir" || k == "persistent_cache" {
 			continue
 		}
 		if !known[k] {
@@ -315,12 +315,20 @@ func buildServeArgs(modelPath string, overrideFlags map[string]any, launchOpts m
 			args = append(args, "--"+strings.Replace(k, "_", "-", -1), v)
 		}
 	}
-	// cache dir: empty = the app data dir's cache/ (next to the database)
-	cacheDir := launchOpts["cache_dir"]
-	if cacheDir == "" {
-		cacheDir = filepath.Join(store.DataDir(), "cache")
+	// The engine rejects --cache-dir unless --persistent-cache is on. When the
+	// user turns the SSD cache off, no cache dir is passed either; otherwise
+	// cache dir always applies (empty = the app data dir's cache/, next to the
+	// database).
+	if launchOpts["persistent_cache"] == "off" {
+		args = append(args, "--persistent-cache", "off")
+	} else {
+		args = append(args, "--persistent-cache", "on")
+		cacheDir := launchOpts["cache_dir"]
+		if cacheDir == "" {
+			cacheDir = filepath.Join(store.DataDir(), "cache")
+		}
+		args = append(args, "--cache-dir", cacheDir)
 	}
-	args = append(args, "--cache-dir", cacheDir)
 	return args
 }
 
