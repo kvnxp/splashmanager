@@ -354,9 +354,9 @@ async function detailModal(m: Model) {
             h("div", { class: "setting-title" }, "DFlash2 draft"),
             pathLabel,
             h("div", { class: "setting-desc" }, "Every model decodes with a DFlash2 draft. Pick a local draft directory for offline starts or a draft other than the family's released one.")),
-          h("div", { class: "setting-control" },
+          h("div", { class: "setting-control", style: "flex-direction:column;align-items:flex-end;gap:6px" },
             (() => {
-              const sel = h("select", { class: "select", style: "margin-bottom:6px" },
+              const sel = h("select", { class: "select", style: "width:300px" },
                 h("option", { value: "" }, drafts.length ? "From scanned folders…" : "No drafts found in scanned folders"),
                 ...drafts.filter((d) => d.path !== m.path).map((d) =>
                   h("option", { value: d.path }, `${d.id} · ${d.path}`)),
@@ -372,10 +372,12 @@ async function detailModal(m: Model) {
               }
               return sel;
             })(),
-            h("button", { class: "btn", onclick: async () => {
-              try { const p = await API.pickFolder(); if (p) { draftPath = p; pathLabel.textContent = draftLabel(); } } catch { /* canceled */ }
-            } }, "Browse…"),
-            h("button", { class: "btn", onclick: () => { draftPath = ""; pathLabel.textContent = draftLabel(); } }, "Clear"),
+            h("div", { style: "display:flex;gap:6px" },
+              h("button", { class: "btn", onclick: async () => {
+                try { const p = await API.pickFolder(); if (p) { draftPath = p; pathLabel.textContent = draftLabel(); } } catch { /* canceled */ }
+              } }, "Browse…"),
+              h("button", { class: "btn", onclick: () => { draftPath = ""; pathLabel.textContent = draftLabel(); } }, "Clear"),
+            ),
           ),
         ),
       );
