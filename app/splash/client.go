@@ -508,6 +508,18 @@ func (a API) ProcessStatus() string {
 	return pm.Status()
 }
 
+// ProcessError returns the last failure's engine output tail ("" when none) —
+// the UI shows it in the load-error modal.
+func (a API) ProcessError() string {
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return ""
+	}
+	return pm.LastError()
+}
+
 // EnginePath returns the configured splash binary ("" when unset).
 func (a API) EnginePath() string {
 	a.svc.mu.RLock()

@@ -216,6 +216,11 @@ export const API = {
   pickFolder: bind<[], string>("API.PickFolder", () => []),
   /** PingSplash probes a URL's /health without changing the client. */
   pingSplash: bind<[string], void>("API.PingSplash", (base: string) => [base]),
+  /**
+   * ProcessError returns the last failure's engine output tail ("" when none) —
+   * the UI shows it in the load-error modal.
+   */
+  processError: bind<[], string>("API.ProcessError", () => []),
   /** ProcessStatus returns stopped | starting | ready | failed. */
   processStatus: bind<[], string>("API.ProcessStatus", () => []),
   /** ProfileFieldSpecs exposes the editable profile field specs to the UI. */

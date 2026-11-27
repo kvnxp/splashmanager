@@ -28,12 +28,21 @@ function procBadge(m: Model) {
   }
 }
 
+// errorModal shows a load failure as a modal (title, error detail, hint).
+function errorModal(title: string, detail: string, hint?: string) {
+  const body = h("div", {},
+    h("pre", { class: "error-detail", style: "white-space:pre-wrap;font-size:0.78rem;margin:0 0 10px" }, detail),
+    hint ? h("p", { class: "muted", style: "margin:0;font-size:0.75rem" }, hint) : null,
+  );
+  void Promise.resolve(Modal(title, body)).then(openModal);
+}
+
 async function doLoad(m: Model) {
   try {
     await API.loadModel(m.id);
     Toast(`Loading ${m.id}…`);
   } catch (e) {
-    Toast(`Load failed: ${e}`);
+    errorModal(`Load failed — ${m.id}`, String(e), "Full engine output is in Logs.");
   }
 }
 
@@ -120,7 +129,18 @@ export function ModelsView(): HTMLElement {
     );
   };
 
-  const refresh = () => { void render(); };
+  const refresh = () => {
+    // the engine failing after start (exit, prepare error) surfaces the
+    // captured output tail in a modal — once per transition into "failed"
+    if (state.procStatus === "failed" && prevStatus !== "failed" && state.model) {
+      void API.processError().then((tail) => {
+        if (tail) errorModal(`Loading failed — ${state.model}`, tail.trim() || "(no engine output)", "Full engine output is in Logs.");
+      });
+    }
+    prevStatus = state.procStatus;
+    void render();
+  };
+  let prevStatus = state.procStatus;
   onStateChange(refresh);
   void render();
   return root;

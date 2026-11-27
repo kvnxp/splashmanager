@@ -43,6 +43,7 @@ type ProcessManager struct {
 	cmd     *exec.Cmd
 	loadID  string // model id being served, "" when none
 	status  string // stopped | starting | ready | failed
+	lastErr string // last failure's engine output tail (for the UI error modal)
 	cancel  context.CancelFunc
 	quit    chan struct{}
 	logSink func(line string)
@@ -79,6 +80,13 @@ func (p *ProcessManager) Status() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.status
+}
+
+// LastError returns the last failure's engine output tail ("" when none).
+func (p *ProcessManager) LastError() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.lastErr
 }
 
 // Serving returns the model id currently requested to serve.
@@ -124,6 +132,7 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	p.mu.Lock()
 	p.loadID = modelID
 	p.status = "starting"
+	p.lastErr = ""
 	bin := launchBin
 	p.mu.Unlock()
 
@@ -223,6 +232,7 @@ func (p *ProcessManager) run(bin string, args []string, ctx context.Context, qui
 			log.Println("splash start:", startErr)
 			p.mu.Lock()
 			p.status = "failed"
+			p.lastErr = startErr.Error()
 			p.mu.Unlock()
 			failures++
 			if failures >= 2 {
@@ -242,12 +252,17 @@ func (p *ProcessManager) run(bin string, args []string, ctx context.Context, qui
 		if ctx.Err() != nil {
 			return // intentional stop
 		}
+		tail := out.String()
+		if len(tail) > 2000 {
+			tail = tail[len(tail)-2000:]
+		}
 		if err != nil {
 			log.Println("splash exited:", err)
 		}
 		failures++
 		p.mu.Lock()
 		p.status = "failed"
+		p.lastErr = tail
 		p.mu.Unlock()
 		if failures >= 2 {
 			return
