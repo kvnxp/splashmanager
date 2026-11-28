@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"splashmanager/store"
@@ -104,12 +105,87 @@ func TestApplyProfileDefaultAndDialects(t *testing.T) {
 
 func TestApplyProfileNoProfilePassesThrough(t *testing.T) {
 	s := newTestServer(t)
-	r := post("/v1/chat/completions", map[string]any{"model": "x", "temperature": 1})
+	r := post("/v1/chat/completions", map[string]any{"model": "local/x", "temperature": 1})
 	before, _ := io.ReadAll(r.Body)
 	r.Body = io.NopCloser(bytes.NewReader(before))
 	s.applyProfile(r)
 	after, _ := io.ReadAll(r.Body)
 	if !bytes.Equal(before, after) {
 		t.Fatalf("body changed without profile: %s", after)
+	}
+}
+
+func TestModelRewriteToEngineName(t *testing.T) {
+	s := newTestServer(t)
+	// a bare registry id is rewritten to the engine's local/<id> name
+	r := post("/v1/chat/completions", map[string]any{"model": "x", "temperature": 1})
+	s.applyProfile(r)
+	if m := bodyMap(t, r); m["model"] != "local/x" {
+		t.Fatalf("bare id not rewritten: %v", m)
+	}
+	// an already-local id passes through untouched
+	r2 := post("/v1/messages", map[string]any{"model": "local/x"})
+	before, _ := io.ReadAll(r2.Body)
+	r2.Body = io.NopCloser(bytes.NewReader(before))
+	s.applyProfile(r2)
+	after, _ := io.ReadAll(r2.Body)
+	if !bytes.Equal(before, after) {
+		t.Fatalf("local id body changed: %s", after)
+	}
+}
+
+func TestProxyAutoLoad(t *testing.T) {
+	s := newTestServer(t)
+	s.SetAutoLoad(func(string) (string, bool) { return "model loading", true })
+	w := httptest.NewRecorder()
+	s.proxy(w, post("/v1/chat/completions", map[string]any{"model": "m1"}))
+	if w.Code != 503 {
+		t.Fatalf("status %d", w.Code)
+	}
+	if w.Header().Get("Retry-After") != "10" {
+		t.Fatalf("retry-after: %q", w.Header().Get("Retry-After"))
+	}
+	if !strings.Contains(w.Body.String(), "model_not_served: model loading") {
+		t.Fatalf("body: %s", w.Body.String())
+	}
+	// nothing to report: the request is proxied (engine down here → the
+	// proxy's own 503)
+	s.SetAutoLoad(func(string) (string, bool) { return "", false })
+	w2 := httptest.NewRecorder()
+	s.proxy(w2, post("/v1/messages", map[string]any{"model": "m1"}))
+	if w2.Code != 503 {
+		t.Fatalf("status %d", w2.Code)
+	}
+}
+
+func TestAppModelsBothEndpoints(t *testing.T) {
+	s := newTestServer(t)
+	if err := s.st.UpsertModel(store.Model{ID: "m1", Family: "gemma", Quant: "q4", Path: "/m1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.st.UpsertModel(store.Model{ID: "m2", Family: "qwen", Quant: "q8", Path: "/m2"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/models", "/v1/models"} {
+		w := httptest.NewRecorder()
+		s.appModels(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != 200 {
+			t.Fatalf("%s: status %d", path, w.Code)
+		}
+		var out struct {
+			Data []map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if len(out.Data) != 2 {
+			t.Fatalf("%s: %d models", path, len(out.Data))
+		}
+		// both dialects on the same response
+		for _, want := range []string{"id", "object", "created", "owned_by", "type", "display_name", "created_at", "served", "family", "quant", "format"} {
+			if _, ok := out.Data[0][want]; !ok {
+				t.Fatalf("%s: missing field %q in %v", path, want, out.Data[0])
+			}
+		}
 	}
 }

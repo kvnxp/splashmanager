@@ -1,5 +1,21 @@
 # Task: Model load progress, visible loaded state, working unload
 
+## Follow-up fix (2026-11-28): progress/Cancel invisible during load
+The progress row and Cancel were gated on `serving` = the engine already
+serving the model (`state.model`), but the engine is **offline** while the
+model loads — so the row never rendered and there was no way to cancel or
+unload mid-load. Fix:
+- New `API.ProcessServing()` (exposes `ProcessManager.Serving()`/loadID) —
+  the model id the process is (re)starting, available while offline.
+- `main.ts` pumps it into `state.procModel`; `models.ts` now treats
+  "serving" as `state.model === m.id || state.procModel === m.id`
+  (`servingOrLoading`), so the progress bar + Cancel, the starting badge
+  and Retry render from the process state, not the engine's served state.
+- E2E against the mock (offline until load finishes): during the load
+  window `procStatus=starting` + `procModel=<id>` + progress
+  loading→warming 5/5 while `online=false`; after ready the served state
+  takes over; unload → `stopped` + `procModel=""`.
+
 ## Goal
 Loading a model must show live progress (parsed from the engine's own log lines), a loaded model must show "loaded" + an Unload button, and pressing Load on an already-served model must not spawn a second engine instance. Root causes: (1) the engine names served models `local/<id>` while the registry uses `<id>` — all served/serving matches in the UI fail; (2) `pm.status` never reaches `"ready"`; (3) `stop()` kills only the launcher, the engine child orphans and keeps its port; (4) no progress feedback.
 

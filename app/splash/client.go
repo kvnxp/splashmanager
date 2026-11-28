@@ -143,6 +143,9 @@ type Service struct {
 	engMu   sync.Mutex
 	engBusy bool
 	engMsg  string
+
+	autoMu sync.Mutex
+	autoID string // model id whose on-demand load is in flight, "" when idle
 }
 
 func NewService(base string) *Service {
@@ -519,6 +522,19 @@ func (a API) UnloadModel() (string, error) {
 	return pm.Status(), nil
 }
 
+// ProcessServing returns the model id the process manager is (re)starting,
+// "" when none. The UI drives load progress from it: the engine is offline
+// until the load finishes, so its own served state is empty meanwhile.
+func (a API) ProcessServing() string {
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return ""
+	}
+	return pm.Serving()
+}
+
 // ProcessStatus returns stopped | starting | ready | failed.
 func (a API) ProcessStatus() string {
 	a.svc.mu.RLock()
@@ -837,7 +853,17 @@ func (s *Service) poll(ctx context.Context) {
 	}
 	s.mu.Unlock()
 	if !wasOnline {
-		s.logs.Push("app", "splash is online")
+		// diagnostics: show exactly what the engine reports so a served-id
+		// mismatch is visible in Logs instead of a stuck "starting" badge
+		if modelsErr != nil {
+			s.logs.Push("app", "splash is online, /v1/models: "+modelsErr.Error())
+		} else {
+			ids := make([]string, 0, len(models))
+			for _, m := range models {
+				ids = append(ids, fmt.Sprintf("%s(served=%v)", m.ID, m.Served))
+			}
+			s.logs.Push("app", "splash is online, models: "+strings.Join(ids, ", "))
+		}
 	}
 }
 
@@ -867,15 +893,79 @@ func (s *Service) RunPollLoop(ctx context.Context, tick chan<- SplashState) {
 }
 
 // markReady flips the managed process to "ready" once the engine reports
-// the requested model as served (the process itself never knows when the
-// engine finished loading).
+// the requested model as served — or once the engine's own log declares
+// "Ready ·" (stage "ready"), which must not depend on the /v1/models id
+// format (the process itself never knows when the engine finished loading).
 func (s *Service) markReady() {
 	s.mu.RLock()
 	online, model, pm := s.online, s.model, s.pm
 	s.mu.RUnlock()
-	if online && model != "" && pm != nil && pm.Serving() == model {
+	if pm == nil || pm.Serving() == "" {
+		return
+	}
+	if online && model != "" && pm.Serving() == model {
+		pm.SetReady()
+		return
+	}
+	if pm.LoadProgress().Stage == "ready" {
 		pm.SetReady()
 	}
+}
+
+// AutoLoad is the load-on-demand hook for the relay: a generation request
+// arrived for modelID. Returns (reason, retry) — reason "" means the model
+// is (being) served and the request can be proxied; otherwise reason is the
+// 503 body text and retry says whether a Retry-After helps (the load is in
+// flight). A model that is loaded but different is NOT switched on demand.
+func (s *Service) AutoLoad(modelID string) (string, bool) {
+	s.mu.RLock()
+	pm, st := s.pm, s.st
+	s.mu.RUnlock()
+	if pm == nil {
+		return "no engine configured", false
+	}
+	bare := strings.TrimPrefix(modelID, "local/")
+	switch pm.Status() {
+	case "ready", "starting":
+		if pm.Serving() == bare {
+			return "", false // this model: proxy as usual
+		}
+		return "another model is loaded (" + pm.Serving() + ")", false
+	}
+	if st == nil {
+		return "registry unavailable", false
+	}
+	found := false
+	if ms, err := st.Models(); err == nil {
+		for _, m := range ms {
+			if m.ID == bare {
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		return "unknown model", false
+	}
+	s.autoMu.Lock()
+	if s.autoID != "" {
+		s.autoMu.Unlock()
+		return "model loading", true // a load is already in flight
+	}
+	s.autoID = bare
+	s.autoMu.Unlock()
+	go func() {
+		defer func() {
+			s.autoMu.Lock()
+			s.autoID = ""
+			s.autoMu.Unlock()
+		}()
+		_ = pm.LoadModel(bare)
+		if s.logs != nil {
+			s.logs.Push("app", "auto-load "+bare+" ended: "+pm.Status())
+		}
+	}()
+	return "model loading", true
 }
 
 // syncServed writes which model Splash serves into the registry.

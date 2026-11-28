@@ -53,6 +53,7 @@ type ProcessManager struct {
 	warmM   int
 	cancel  context.CancelFunc
 	quit    chan struct{}
+	deadCh  chan struct{} // closed by run() when the process is reaped
 	logSink func(line string)
 }
 
@@ -186,6 +187,19 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	if err != nil {
 		log.Println("launch options:", err)
 	}
+	p.mu.Lock()
+	oldDead := p.deadCh
+	p.mu.Unlock()
+	p.stop() // any previous process first (stop sets "stopped")
+	if oldDead != nil {
+		// SIGKILL is async: wait for the reap so the engine has released
+		// its port, or the free-port probe below sees the dying socket as
+		// busy and drifts to the next one
+		select {
+		case <-oldDead:
+		case <-time.After(3 * time.Second):
+		}
+	}
 	port, err := p.enginePort()
 	if err != nil {
 		return err
@@ -194,9 +208,8 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	if err != nil {
 		return err
 	}
-	args := buildServeArgs(modelID, m.Path, ovr.Flags, gl, port)
+	args := buildServeArgs(modelID, m.Path, ovr.Flags, gl, port, persistentCacheTakesValue(launchBin, launchArgs))
 	args = append(launchArgs, args...)
-	p.stop() // any previous process first (stop sets "stopped")
 	p.mu.Lock()
 	p.loadID = modelID
 	p.status = "starting"
@@ -208,6 +221,7 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	p.mu.Lock()
 	p.cmd, p.cancel, p.quit = nil, cancel, make(chan struct{})
+	p.deadCh = make(chan struct{})
 	quit := p.quit
 	p.mu.Unlock()
 
@@ -256,6 +270,14 @@ func (p *ProcessManager) stop() {
 // restarts (1 s, 2 s, 4 s…), give up after 2 consecutive failures, status
 // transitions surfaced through Service state.
 func (p *ProcessManager) run(bin string, args []string, ctx context.Context, quit chan struct{}) {
+	defer func() {
+		p.mu.Lock()
+		if p.deadCh != nil {
+			close(p.deadCh)
+			p.deadCh = nil
+		}
+		p.mu.Unlock()
+	}()
 	backoff := time.Second
 	failures := 0
 	for {
@@ -335,11 +357,16 @@ func (p *ProcessManager) run(bin string, args []string, ctx context.Context, qui
 			log.Println("splash exited:", err)
 			p.logf("splash exited: %v", err)
 		}
-		failures++
 		p.mu.Lock()
+		// a crash after a successful load starts a new consecutive-failure
+		// cycle — the counter is for back-to-back launch failures
+		if p.status == "ready" {
+			failures = 0
+		}
 		p.status = "failed"
 		p.lastErr = out
 		p.mu.Unlock()
+		failures++
 		if failures >= 2 {
 			return
 		}
@@ -494,11 +521,45 @@ var serveFlags = map[string]string{
 	"kv_window_trim":          "--kv-window-trim",
 }
 
+var (
+	probeMu    sync.Mutex
+	probeCache = map[string]bool{}
+)
+
+// persistentCacheTakesValue asks the engine's own argparse whether
+// --persistent-cache takes a spelled value (older engines) or is a bare
+// flag (1.7.3+), by feeding it "on" and reading the complaint. Memoized per
+// launcher, so the probe runs once per engine install.
+func persistentCacheTakesValue(bin string, launchArgs []string) bool {
+	key := bin + " " + strings.Join(launchArgs, " ")
+	probeMu.Lock()
+	if v, ok := probeCache[key]; ok {
+		probeMu.Unlock()
+		return v
+	}
+	probeMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	// probe/probe passes --model's format check; /nonexistent makes the run
+	// fail validation before anything is loaded or bound. On a bare-flag
+	// engine argparse's "unrecognized arguments: on" report wins over every
+	// later validation.
+	cmd := exec.CommandContext(ctx, bin, append(append([]string{}, launchArgs...),
+		"serve", "--persistent-cache", "on", "--model", "probe/probe",
+		"--model-dir", "/nonexistent", "--port", "1")...)
+	out, _ := cmd.CombinedOutput()
+	takes := strings.TrimSpace(string(out)) != "" && !strings.Contains(string(out), "unrecognized arguments")
+	probeMu.Lock()
+	probeCache[key] = takes
+	probeMu.Unlock()
+	return takes
+}
+
 // buildServeArgs renders the `splash serve` argv for a model: source options
 // first (launcher prepares target/ + draft/), then general and per-model
 // flags in the serve options' vocabulary. modelID becomes the API model name
 // as local/<id>.
-func buildServeArgs(modelID, modelPath string, overrideFlags map[string]any, launchOpts map[string]string, port int) []string {
+func buildServeArgs(modelID, modelPath string, overrideFlags map[string]any, launchOpts map[string]string, port int, persistentTakesValue bool) []string {
 	args := []string{
 		"serve",
 		"--model", "local/" + modelID,
@@ -574,8 +635,15 @@ func buildServeArgs(modelID, modelPath string, overrideFlags map[string]any, lau
 		if v == "" {
 			continue
 		}
-		if k == "persistent_cache" && v != "on" {
-			continue // only "on" needs the flag
+		if k == "persistent_cache" {
+			if v != "on" {
+				continue // only "on" needs the flag
+			}
+			args = append(args, flag)
+			if persistentTakesValue {
+				args = append(args, "on") // older engines take the spelled value
+			}
+			continue
 		}
 		args = append(args, flag, v)
 	}

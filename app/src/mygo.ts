@@ -269,6 +269,12 @@ export const API = {
    * the UI shows it in the load-error modal.
    */
   processError: bind<[], string>("API.ProcessError", () => []),
+  /**
+   * ProcessServing returns the model id the process manager is (re)starting,
+   * "" when none. The UI drives load progress from it: the engine is offline
+   * until the load finishes, so its own served state is empty meanwhile.
+   */
+  processServing: bind<[], string>("API.ProcessServing", () => []),
   /** ProcessStatus returns stopped | starting | ready | failed. */
   processStatus: bind<[], string>("API.ProcessStatus", () => []),
   /** ProfileFieldSpecs exposes the editable profile field specs to the UI. */
@@ -343,4 +349,6 @@ export const events = {
   splashState: event<SplashState>("splashState"),
   /** LogLineEvent is sent to the page for every new log line. */
   logLine: event<Line>("logLine"),
+  /** NavigateEvent asks the page to switch to a view (tray menu items). */
+  navigate: event<string>("navigate"),
 } as const;

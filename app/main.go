@@ -21,6 +21,9 @@ var SplashStateEvent = mygo.NewEvent[splash.SplashState]("splashState")
 // LogLineEvent is sent to the page for every new log line.
 var LogLineEvent = mygo.NewEvent[logbuf.Line]("logLine")
 
+// NavigateEvent asks the page to switch to a view (tray menu items).
+var NavigateEvent = mygo.NewEvent[string]("navigate")
+
 func main() {
 	svc := splash.NewService("http://127.0.0.1:8000")
 	st, err := store.Open(store.DataDir())
@@ -53,6 +56,7 @@ func main() {
 	}
 	relay := apiserver.New(st, svc.RelayBase)
 	relay.SetLogSink(logs.Push)
+	relay.SetAutoLoad(svc.AutoLoad)
 	// The web UI (served at the relay's root) calls these same methods over
 	// the network bridge.
 	relay.RPC().Register("API", svc.API())
@@ -91,15 +95,68 @@ func main() {
 			StateKey:        "main",
 			URL:             "/",
 		})
-		_ = win
+		// X hides the window: the app lives in the menu bar. The Dock icon
+		// brings the window back.
+		win.OnClose(func(e *mygo.CloseEvent) {
+			e.PreventDefault()
+			win.Hide()
+		})
+		mygo.App.OnActivate(func(hasVisible bool) {
+			if !hasVisible {
+				win.Show()
+				win.Focus()
+			}
+		})
+
+		// Menu-bar icon with a live model status line.
+		var statusItem *mygo.MenuItem
+		if tray, err := mygo.NewTray(mygo.TrayOptions{ID: "splashmanager", Icon: trayIcon(), IconIsTemplate: true}); err == nil {
+			statusItem = &mygo.MenuItem{ID: "status", Label: "SplashManager", Subtitle: "no model", Disabled: true}
+			statusItem.SetBadgeShape(mygo.BadgeShapePill)
+			openView := func(view string) func(*mygo.MenuItem, *mygo.Window) {
+				return func(*mygo.MenuItem, *mygo.Window) {
+					if !win.IsVisible() {
+						win.Show()
+					}
+					win.Focus()
+					_ = NavigateEvent.Emit(win, view)
+				}
+			}
+			tray.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+				statusItem,
+				mygo.Separator(),
+				{ID: "models", Label: "Models", Click: openView("models")},
+				{ID: "settings", Label: "Settings", Click: openView("settings")},
+				mygo.Separator(),
+				{ID: "quit", Label: "Quit", Click: func(*mygo.MenuItem, *mygo.Window) {
+					mygo.App.Exit(0) // OnBeforeQuit unloads the model
+				}},
+			}))
+		} else {
+			log.Println("tray:", err)
+		}
 
 		tick := make(chan splash.SplashState, 1)
 		go svc.RunPollLoop(ctx, tick)
 		go func() {
 			for st := range tick {
 				relay.Publish("splashState", st) // web-UI clients
-				// an emit before the page finishes loading must not kill the
-				// poll loop — drop the tick and keep pumping
+				// menu-bar status line (in-memory calls, no network)
+				if statusItem != nil {
+					switch procStatus := svc.API().ProcessStatus(); {
+					case procStatus == "starting" && svc.API().ProcessServing() != "":
+						statusItem.SetSubtitle("loading " + svc.API().ProcessServing() + "…")
+						statusItem.SetBadge("")
+					case st.Model != "":
+						statusItem.SetSubtitle(st.Model)
+						statusItem.SetBadge("loaded")
+					default:
+						statusItem.SetSubtitle("no model")
+						statusItem.SetBadge("")
+					}
+				}
+				// an emit before the page finishes loading must not kill
+				// the poll loop — drop the tick and keep pumping
 				if SplashStateEvent.Emit(win, st) != nil {
 					continue
 				}
@@ -117,6 +174,15 @@ func main() {
 				}
 			}
 		}()
+	})
+	// The engine must not outlive the app: an orphaned engine keeps its port
+	// and weights, and the next load would start a second engine on a new
+	// port. stop() is a hard kill — synchronous and fast (a soft release is
+	// pointless right before the process goes).
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		if _, err := svc.API().UnloadModel(); err != nil {
+			log.Println("unload on quit:", err)
+		}
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

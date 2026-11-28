@@ -1,6 +1,7 @@
 package splash
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"splashmanager/store"
 )
@@ -26,7 +28,7 @@ func TestBuildServeArgs(t *testing.T) {
 		"activations":      "bf16", // serve accepts it on 1.7.3
 		"relaunch_context": "1024", // serve-native-only — must be dropped
 		"unknown_option":   "x",
-	}, 8000)
+	}, 8000, false)
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"serve --model local/gemma-test --model-dir /models/x --port 8000 --offline",
@@ -37,14 +39,14 @@ func TestBuildServeArgs(t *testing.T) {
 		"--max-cache-disk 17179869184",
 		"--activations bf16",
 		"--prefill-bound-ms 2000",
-		"--persistent-cache on",
+		"--persistent-cache",
 		"--cache-dir " + filepath.Join(store.DataDir(), "cache"),
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in %s", want, joined)
 		}
 	}
-	for _, banned := range []string{"--relaunch-context", "--unknown-option", "--max-image-patches"} {
+	for _, banned := range []string{"--relaunch-context", "--unknown-option", "--max-image-patches", "--persistent-cache on"} {
 		if strings.Contains(joined, banned) {
 			t.Errorf("unexpected %q in %s", banned, joined)
 		}
@@ -54,31 +56,50 @@ func TestBuildServeArgs(t *testing.T) {
 func TestBuildServeArgsDefaults(t *testing.T) {
 	// the app default keeps the SSD cache persistent under the app data dir
 	// (the engine has no flag to relocate its temporary cache)
-	args := buildServeArgs("m", "/models/y", nil, nil, 8123)
+	args := buildServeArgs("m", "/models/y", nil, nil, 8123, false)
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"serve --model local/m --model-dir /models/y --port 8123 --offline",
-		"--persistent-cache on",
+		"--persistent-cache",
 		"--cache-dir " + filepath.Join(store.DataDir(), "cache"),
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in %q", want, args)
 		}
 	}
+	// older engines take the spelled value
+	if v := strings.Join(buildServeArgs("m", "/models/y", nil, nil, 8123, true), " "); !strings.Contains(v, "--persistent-cache on") {
+		t.Errorf("value-form flag missing: %q", v)
+	}
 }
 
 func TestBuildServeArgsCacheDisabledByQuotaZero(t *testing.T) {
 	// the engine refuses --persistent-cache with the SSD cache turned off
-	joined := strings.Join(buildServeArgs("m", "/models/y", nil, map[string]string{"max_cache_disk": "0"}, 8000), " ")
+	joined := strings.Join(buildServeArgs("m", "/models/y", nil, map[string]string{"max_cache_disk": "0"}, 8000, false), " ")
 	if strings.Contains(joined, "--persistent-cache") || strings.Contains(joined, "--cache-dir") {
 		t.Errorf("persistent cache passed with max_cache_disk 0: %q", joined)
 	}
 }
 
 func TestBuildServeArgsCacheOff(t *testing.T) {
-	args := buildServeArgs("m", "/models/y", nil, map[string]string{"persistent_cache": "off"}, 8000)
+	args := buildServeArgs("m", "/models/y", nil, map[string]string{"persistent_cache": "off"}, 8000, false)
 	if strings.Contains(strings.Join(args, " "), "--cache-dir") {
 		t.Errorf("cache dir passed with persistent cache off: %q", args)
+	}
+}
+
+func TestPersistentCacheTakesValue(t *testing.T) {
+	// a store_true engine rejects the spelled value with argparse's complaint
+	bare := filepath.Join(t.TempDir(), "bare.sh")
+	os.WriteFile(bare, []byte("#!/bin/sh\necho 'splash: error: unrecognized arguments: on' >&2\nexit 2\n"), 0755)
+	if persistentCacheTakesValue(bare, nil) {
+		t.Error("bare-flag engine detected as value-flag")
+	}
+	// a value-flag engine accepts "on" and fails later validation instead
+	val := filepath.Join(t.TempDir(), "val.sh")
+	os.WriteFile(val, []byte("#!/bin/sh\necho 'error: model dir /nonexistent not found' >&2\nexit 2\n"), 0755)
+	if !persistentCacheTakesValue(val, nil) {
+		t.Error("value-flag engine detected as bare-flag")
 	}
 }
 
@@ -215,6 +236,103 @@ func TestTailBuf(t *testing.T) {
 	_, _ = tb.Write([]byte("0123456789abcdefx\n")) // overflows: trims to whole lines
 	if got = tb.String(); len(got) > 24 || got[len(got)-1] != '\n' {
 		t.Fatalf("tail not trimmed to whole lines: %q", got)
+	}
+}
+
+func TestMarkReadyStageFallback(t *testing.T) {
+	// the engine declared "Ready ·" in its log but /v1/models reports a
+	// different id — the stage fallback must still flip to ready
+	s := NewService("http://127.0.0.1:1")
+	pm := &ProcessManager{}
+	pm.mu.Lock()
+	pm.loadID, pm.status, pm.stage = "m", "starting", "starting"
+	pm.mu.Unlock()
+	s.mu.Lock()
+	s.pm, s.online, s.model = pm, true, "other-id"
+	s.mu.Unlock()
+	pm.noteProgress("Ready · local/m · context 8K · http://127.0.0.1:1")
+	s.markReady()
+	if got := pm.Status(); got != "ready" {
+		t.Fatalf("status = %q, want ready", got)
+	}
+}
+
+// A crash after a successful load must start a new failure cycle: the
+// supervisor keeps restarting (reaching a third run) instead of giving up
+// on the second crash overall.
+func TestRunResetsFailuresAfterReady(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "e.sh")
+	os.WriteFile(script, []byte("#!/bin/sh\nsleep 0.2\nexit 1\n"), 0755)
+	pm := &ProcessManager{svc: NewService("http://127.0.0.1:1"), status: "stopped"}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	quit := make(chan struct{})
+	go pm.run(script, nil, ctx, quit)
+	restarts, seenFailed := 0, false
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		pm.mu.Lock()
+		st := pm.status
+		pm.mu.Unlock()
+		switch st {
+		case "starting":
+			pm.SetReady()
+			if seenFailed {
+				restarts++
+				seenFailed = false
+			}
+			if restarts >= 2 {
+				return
+			}
+		case "failed":
+			seenFailed = true
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("supervisor gave up on crashes that each followed a ready state")
+}
+
+func TestAutoLoad(t *testing.T) {
+	s := NewService("http://127.0.0.1:1")
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetStore(st)
+	if err := st.UpsertModel(store.Model{ID: "m1", Path: "/m1"}); err != nil {
+		t.Fatal(err)
+	}
+	pm := s.pm
+
+	if reason, retry := s.AutoLoad("nope"); reason != "unknown model" || retry {
+		t.Fatalf("unknown: %q %v", reason, retry)
+	}
+	// stopped + known model: triggers a load (it fails fast here — no
+	// binary path — but the in-flight flag must clear)
+	if reason, retry := s.AutoLoad("m1"); reason != "model loading" || !retry {
+		t.Fatalf("stopped known: %q %v", reason, retry)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		s.autoMu.Lock()
+		busy := s.autoID != ""
+		s.autoMu.Unlock()
+		if !busy {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// serving this model: the request can be proxied
+	pm.mu.Lock()
+	pm.status, pm.loadID = "ready", "m1"
+	pm.mu.Unlock()
+	if reason, retry := s.AutoLoad("m1"); reason != "" || retry {
+		t.Fatalf("same model: %q %v", reason, retry)
+	}
+	// serving another model: no on-demand switch, and no retry (it would
+	// not help)
+	if reason, retry := s.AutoLoad("m2"); reason == "" || retry {
+		t.Fatalf("different model: %q %v", reason, retry)
 	}
 }
 

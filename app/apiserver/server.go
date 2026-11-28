@@ -1,7 +1,8 @@
 // Package apiserver is the embedded HTTP server that runs from app start:
 // OpenAI- and Anthropic-compatible endpoints relaying to the managed Splash
-// server, plus /models from the app's SQLite registry. Auth: Bearer key
-// from settings; empty key = auth off (Splash's behavior).
+// server, plus /models and /v1/models (both dialects) from the app's SQLite
+// registry. Auth: Bearer key from settings; empty key = auth off (Splash's
+// behavior).
 package apiserver
 
 import (
@@ -37,6 +38,7 @@ type Server struct {
 	st      *store.Store
 	implURL func() string // current Splash base URL
 	logs    func(source, line string) // request log sink, optional
+	autoLoad func(modelID string) (reason string, retry bool) // load-on-demand
 	rpc     *RPC // bridge calls for the web UI
 	hub     *Hub // web UI event fan-out
 
@@ -49,6 +51,9 @@ type Server struct {
 
 // SetLogSink registers the request-log sink.
 func (s *Server) SetLogSink(fn func(source, line string)) { s.logs = fn }
+
+// SetAutoLoad registers the load-on-demand hook (splash.Service.AutoLoad).
+func (s *Server) SetAutoLoad(fn func(modelID string) (string, bool)) { s.autoLoad = fn }
 
 // New builds the relay. implURL returns the live Splash base URL.
 func New(st *store.Store, implURL func() string) *Server {
@@ -92,6 +97,7 @@ func (s *Server) Start(cfg Config) error {
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("GET /ready", s.ready)
 	mux.HandleFunc("GET /models", s.appModels)
+	mux.HandleFunc("GET /v1/models", s.appModels)
 	mux.HandleFunc("POST /rpc", s.rpcCall)
 	mux.HandleFunc("/", s.proxy)
 	authedMux := s.authed(mux, cfg.APIKey)
@@ -220,7 +226,10 @@ func (s *Server) ready(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("ready"))
 }
 
-// appModels lists the registry in OpenAI's /v1/models shape.
+// appModels lists the registry in a shape that answers both dialects on the
+// same path: OpenAI's /v1/models (object/created/owned_by) and Anthropic's
+// /v1/models (type/display_name/created_at) — each client ignores the
+// other's fields.
 func (s *Server) appModels(w http.ResponseWriter, _ *http.Request) {
 	ms, err := s.st.Models()
 	if err != nil {
@@ -235,6 +244,7 @@ func (s *Server) appModels(w http.ResponseWriter, _ *http.Request) {
 			for _, m := range ms {
 				list = append(list, map[string]any{
 					"id": m.ID, "object": "model", "created": now, "owned_by": "splashmanager",
+					"type": "model", "display_name": m.ID, "created_at": time.Unix(now, 0).UTC().Format(time.RFC3339),
 					"served": m.Served, "family": m.Family, "quant": m.Quant, "format": m.Format,
 				})
 			}
@@ -258,12 +268,24 @@ var anthropicFields = map[string]bool{"temperature": true, "top_p": true, "top_k
 
 // proxy relays everything else to the managed Splash server, streaming
 // (SSE included). JSON bodies on the generation paths get the model's
-// profile fields injected first (client-set fields always win). If Splash is
-// down the relay answers 503 model_not_served.
+// profile fields injected first (client-set fields always win). A
+// generation request for an unloaded registry model triggers a load and
+// answers 503 model_not_served with Retry-After; if Splash is down the
+// relay answers 503 model_not_served.
 func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+	modelID := ""
 	if r.Method == http.MethodPost && genPaths[r.URL.Path] &&
 		strings.Contains(r.Header.Get("Content-Type"), "json") {
-		s.applyProfile(r)
+		modelID = s.applyProfile(r)
+	}
+	if modelID != "" && s.autoLoad != nil {
+		if reason, retry := s.autoLoad(modelID); reason != "" {
+			if retry {
+				w.Header().Set("Retry-After", "10")
+			}
+			writeErr(w, r, 503, "model_not_served: "+reason, "server_error")
+			return
+		}
 	}
 	target, err := url.Parse(s.implURL())
 	if err != nil {
@@ -284,10 +306,11 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
 	proxy.ServeHTTP(w, r)
 }
 
-// applyProfile buffers the request body, injects the model's profile fields
-// that the client omitted, and swaps the body. Any error or a missing
-// profile leaves the request untouched.
-func (s *Server) applyProfile(r *http.Request) {
+// applyProfile buffers the generation request body, rewrites the bare
+// registry model id to the engine's local/<id> name, injects the model's
+// profile fields that the client omitted, and swaps the body. Any error,
+// or nothing to change, leaves the request untouched.
+func (s *Server) applyProfile(r *http.Request) (modelID string) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
 	closeErr := r.Body.Close()
 	if err != nil || closeErr != nil {
@@ -301,29 +324,33 @@ func (s *Server) applyProfile(r *http.Request) {
 		restore()
 		return
 	}
-	modelID, _ := obj["model"].(string)
-	prof, err := s.st.ProfileForModel(modelID)
-	if err != nil || len(prof.Fields) == 0 {
-		restore()
-		return
+	modelID, _ = obj["model"].(string)
+	// the engine serves the app's models as local/<registry id>, but
+	// /v1/models advertises the bare id — map it back so the listed name
+	// works in generation
+	rewrote := modelID != "" && !strings.HasPrefix(modelID, "local/")
+	if rewrote {
+		obj["model"] = "local/" + modelID
 	}
-	anthropic := strings.HasPrefix(r.URL.Path, "/v1/messages")
 	injected := []string{}
-	for k, v := range prof.Fields {
-		if v == nil || v == "" {
-			continue
+	if prof, err := s.st.ProfileForModel(modelID); err == nil && len(prof.Fields) > 0 {
+		anthropic := strings.HasPrefix(r.URL.Path, "/v1/messages")
+		for k, v := range prof.Fields {
+			if v == nil || v == "" {
+				continue
+			}
+			if anthropic && !anthropicFields[k] {
+				continue
+			}
+			if _, exists := obj[k]; exists {
+				continue // client-set fields always win
+			}
+			obj[k] = v
+			injected = append(injected, k)
 		}
-		if anthropic && !anthropicFields[k] {
-			continue
-		}
-		if _, exists := obj[k]; exists {
-			continue // client-set fields always win
-		}
-		obj[k] = v
-		injected = append(injected, k)
 	}
-	if len(injected) == 0 {
-		restore()
+	if !rewrote && len(injected) == 0 {
+		restore() // body untouched — pass through
 		return
 	}
 	newBody, err := json.Marshal(obj)
@@ -335,6 +362,12 @@ func (s *Server) applyProfile(r *http.Request) {
 	r.ContentLength = int64(len(newBody))
 	r.Header.Set("Content-Length", strconv.Itoa(len(newBody)))
 	if s.logs != nil {
-		s.logs("api", fmt.Sprintf("profile %q → %s (%s)", prof.Name, modelID, strings.Join(injected, ", ")))
+		if rewrote {
+			s.logs("api", fmt.Sprintf("model %s → local/%s", modelID, modelID))
+		}
+		if len(injected) > 0 {
+			s.logs("api", fmt.Sprintf("profile → %s (%s)", modelID, strings.Join(injected, ", ")))
+		}
 	}
+	return modelID
 }

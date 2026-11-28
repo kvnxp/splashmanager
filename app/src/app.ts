@@ -1,4 +1,5 @@
 import { h } from "./ui";
+import { events } from "./mygo";
 import { state, onStateChange } from "./state";
 import { StatusDot } from "./components/status-dot";
 import { DashboardView } from "./views/dashboard";
@@ -112,6 +113,14 @@ export function App(root: HTMLElement) {
 
   onStateChange(() => {
     if (active === "dashboard") show(); // rebuild dashboard on state change
+  });
+
+  // tray menu items ask the page to switch views
+  events.navigate.on((view: string) => {
+    if (view !== "settings" && !GROUPS.some((g) => g.items.some((n) => n.id === view))) return;
+    active = view;
+    renderNav();
+    show();
   });
 
   renderNav();

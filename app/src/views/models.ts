@@ -1,5 +1,5 @@
 import { h } from "../ui";
-import { state, onStateChange, type SplashState } from "../state";
+import { state, onStateChange, refreshStateNow, type SplashState } from "../state";
 import { Badge } from "../components/badge";
 import { Modal, openModal } from "../components/modal";
 import { Toast } from "../components/toast";
@@ -10,6 +10,12 @@ import type { Model, ModelInfo } from "../mygo";
 import { API } from "../mygo";
 
 function servedBadge(m: Model) {
+  // the managed process owns this model: trust it — the engine's /v1/models
+  // id may not match the registry id, which would show a lying "not loaded"
+  if (state.procModel === m.id) {
+    if (state.procStatus === "ready") return Badge("loaded", "ok");
+    return null; // starting/failed: the starting/failed badge covers it
+  }
   // Splash offline: the served flag in SQLite is stale — hide the badge
   // instead of showing a wrong/stale "loaded" or an uninformative "unknown".
   if (!state.online) return null;
@@ -18,8 +24,14 @@ function servedBadge(m: Model) {
   return Badge("not loaded", "neutral");
 }
 
+// serving includes the process's target model: while the engine is starting
+// it is offline, so state.model (the engine's served state) is empty.
+function servingOrLoading(m: Model): boolean {
+  return state.model === m.id || state.procModel === m.id;
+}
+
 function procBadge(m: Model) {
-  const serving = state.model === m.id;
+  const serving = servingOrLoading(m);
   if (!serving) return null;
   switch (state.procStatus) {
     case "starting": return Badge("starting", "warn");
@@ -40,6 +52,7 @@ function errorModal(title: string, detail: string, hint?: string) {
 async function doLoad(m: Model) {
   try {
     await API.loadModel(m.id);
+    void refreshStateNow(); // don't wait up to 2 s for the next poll tick
     Toast(`Loading ${m.id}…`);
     // watch the process directly: the poll events can miss a short-lived
     // "failed" state, and a launch error must always surface as a modal
@@ -62,6 +75,7 @@ async function doLoad(m: Model) {
 async function doUnload() {
   try {
     await API.unloadModel();
+    void refreshStateNow(); // don't wait up to 2 s for the next poll tick
     Toast("Unloaded");
   } catch (e) {
     Toast(`Unload failed: ${e}`);
@@ -80,7 +94,7 @@ function stageLabel(stage: string): string {
 // Load/Unload action for the row — sits next to the served badge.
 function rowActions(m: Model): HTMLElement {
   const served = state.online && (state.models?.find((x: ModelInfo) => x.id === m.id)?.served ?? m.served);
-  const serving = state.model === m.id;
+  const serving = servingOrLoading(m);
   const actions = h("div", { class: "model-actions" });
   // Disabling and failures: keep the button clickable so the user can retry.
   const starting = serving && state.procStatus === "starting";
@@ -96,7 +110,9 @@ function rowActions(m: Model): HTMLElement {
     actions.append(h("button", { class: "btn btn-danger", "aria-label": "Cancel load", onclick: (e: MouseEvent) => { e.stopPropagation(); void doUnload(); } }, "Cancel"));
     return actions;
   }
-  if (served) {
+  // Unload while the managed process serves it too: the engine's served
+  // flag in /v1/models may not match the registry id.
+  if (served || (serving && state.procStatus === "ready")) {
     actions.append(h("button", { class: "btn btn-danger", "aria-label": `Unload ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void doUnload(); } }, "Unload"));
     return actions;
   }
