@@ -1,9 +1,10 @@
 import { h } from "../ui";
 import { state, onStateChange, type SplashState } from "../state";
+import type { ActiveRequest, GapCause } from "../mygo";
 import { Card } from "../components/card";
-import { Badge } from "../components/badge";
+import { Badge, type BadgeTone } from "../components/badge";
 import { StatusDot } from "../components/status-dot";
-import { bytes, num, ms } from "../format";
+import { bytes, num, ms, pct, uptime } from "../format";
 
 function header(s: SplashState) {
   const right = h("div", { class: "view-header-right" }, StatusDot(s.online), s.online ? Badge("online", "ok") : Badge("offline", "error"));
@@ -11,42 +12,141 @@ function header(s: SplashState) {
   return h("header", { class: "view-header" }, h("h1", {}, "Dashboard"), right);
 }
 
-function thermalTone(t: string): "ok" | "warn" | "error" | "neutral" {
-  switch (t) {
-    case "nominal": return "ok";
-    case "fair": return "warn";
-    case "serious":
-    case "critical": return "error";
-    default: return "neutral";
-  }
+const p50 = (d: { p50?: number | null } | undefined | null): number | null => d?.p50 ?? null;
+const p95 = (d: { p95?: number | null } | undefined | null): number | null => d?.p95 ?? null;
+const tok = (n: number | undefined | null) => (n != null ? `${n.toFixed(1)} tok/s` : "—");
+
+const PHASE_TONE: Record<string, BadgeTone> = { decode: "ok", prefill: "neutral" };
+
+function requestRow(r: ActiveRequest) {
+  let done: number, total: number | null;
+  if (r.phase === "prefill") { done = r.prompt_processed; total = r.prompt_tokens; }
+  else if (r.phase === "decode") { done = r.generated_tokens; total = r.max_new_tokens ?? null; }
+  else { done = 0; total = null; }
+  const pctV = total && total > 0 ? Math.min(100, Math.round((done / total) * 100)) : null;
+  const bar = h("div", { class: "progress live-progress", "aria-label": `${r.phase} progress` },
+    h("div", { class: `progress-bar${pctV === null ? " indeterminate" : ""}`, style: pctV !== null ? `width:${pctV}%` : undefined }));
+  const stats = total !== null
+    ? [`${num(done)} / ${num(total)} tok`, `${num(total - done)} left`, `${(r.age_ms / 1000).toFixed(1)} s`]
+    : [`${num(done)} tok`, `${(r.age_ms / 1000).toFixed(1)} s`];
+  return h("div", { class: "live-row" },
+    Badge(`${r.phase} #${r.id}`, PHASE_TONE[r.phase] ?? "warn"),
+    bar,
+    h("span", { class: "live-stats" }, stats.join(" · ")));
 }
 
-function cards(s: SplashState) {
+// Full-width banner: the served model and what the engine is doing with it
+// right now (one row per active request, stacked).
+function liveBanner(s: SplashState) {
+  const st = s.status;
+  const model = s.model || st?.instance?.model?.replace(/^local\//, "") || "—";
+  const rows = (st?.active_requests ?? []).map(requestRow);
+  if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, st ? "no active requests" : "waiting for /status…"));
+  return h("div", { class: "live-banner" }, h("div", { class: "live-model" }, model), ...rows);
+}
+
+function Section(title: string, cards: (HTMLElement | null)[]) {
+  return h("section", { class: "metric-section" },
+    h("h2", { class: "section-title" }, title),
+    h("div", { class: "metric-grid" }, ...cards.filter(Boolean)));
+}
+
+function TableCard(title: string, rows: [string, string][]) {
+  return h("div", { class: "card metric-card" },
+    h("div", { class: "card-title" }, title),
+    h("div", { class: "kv-table" },
+      ...rows.map(([k, v]) => h("div", { class: "kv-table-row" },
+        h("span", { class: "kv-table-key" }, k),
+        h("span", { class: "kv-table-val" }, v)))));
+}
+
+function sections(s: SplashState) {
   const st = s.status;
   if (!st) return [h("div", { class: "placeholder" }, s.online ? "Waiting for /status…" : "Splash server offline.")];
-  const active = st.active_requests.length;
-  const gap = st.metrics.decode_gap_ms;
-  const ttft = st.latency?.http_ttft;
+  const m = st.metrics;
+  const gap = m.decode_gap_ms;
+  const active = st.active_requests ?? [];
+  const phases = active.length ? active.map((r) => r.phase).join(" · ") : "idle";
+  const causeRows: [string, GapCause][] = [
+    ["prefill", m.decode_gap_causes?.prefill_unit],
+    ["claim", m.decode_gap_causes?.claim_wait],
+    ["ssd", m.decode_gap_causes?.ssd_read],
+    ["pool", m.decode_gap_causes?.pool_release],
+    ["replan", m.decode_gap_causes?.replan],
+    ["other", m.decode_gap_causes?.other],
+  ];
+  const causes = causeRows.filter(([, c]) => c?.ms > 0);
+  const causesText = causes.length ? causes.map(([k, c]) => `${k} ${c.ms.toFixed(1)} ms`).join(" · ") : "all clear";
+  const accounts = (st.memory_governor.accounts ?? [])
+    .filter((a) => a.current_bytes > 0)
+    .map((a) => [a.name, bytes(a.current_bytes)] as [string, string]);
+  const cd = m.current_decode_batch;
+  const cp = m.current_prefill_batch;
+  const dtype = st.identity?.cache?.dtype ?? "";
   return [
-    Card("Model", s.model || "—", "currently served"),
-    Card("Throughput", st.metrics.decode_tokens_per_second != null ? `${st.metrics.decode_tokens_per_second.toFixed(1)} tok/s` : "—", "aggregate decode"),
-    Card("Active requests", num(active), `submitted ${num(st.requests.submitted)} · done ${num(st.requests.completed)} · failed ${num(st.requests.failed)}`),
-    Card("Metal memory", bytes(st.memory_actual.current_bytes), `peak ${bytes(st.memory_actual.peak_bytes)}`),
-    Card("Context", num(st.capabilities.max_context_tokens), `max ${num(st.maximum_context_tokens)}`),
-    Card("Decode gap p50", gap?.p50 != null ? ms(gap.p50) : "—", gap?.p95 != null ? `p95 ${ms(gap.p95)}` : ""),
-    Card("HTTP TTFT p50", ttft?.p50 != null ? ms(ttft.p50) : "—", ttft?.p95 != null ? `p95 ${ms(ttft.p95)}` : ""),
-    Card("Thermal", st.thermal_state || "—", "macOS thermal state"),
-    Card("Weights", st.weights.released ? "released" : st.weights.restoring ? "restoring" : "resident",
-      st.weights.restores ? `${num(st.weights.restores)} restores` : ""),
-    Card("SSD cache read", bytes(st.disk.read_bytes), `written 1h ${bytes(st.disk.written_last_hour_bytes)}`),
+    Section("Performance", [
+      Card("Decode", tok(m.decode_tokens_per_second),
+        m.draft_acceptance_rate != null ? `draft ${pct(m.draft_acceptance_rate)} · ${num(m.accepted_draft_tokens)} / ${num(m.drafted_tokens)} tok` : "aggregate"),
+      Card("Prefill", tok(m.prefill_tokens_per_second),
+        st.model_timing?.prefill?.last_wall_ms ? `last batch ${ms(st.model_timing.prefill.last_wall_ms)}` : "prompt processing"),
+      Card("Batches now", cd ? `${cd.width} wide · ${ms(cd.wall_ms)}` : "—",
+        cp ? `prefill ${ms(cp.wall_ms)} · ${cp.tokens_per_second.toFixed(0)} tok/s` : "decode idle"),
+      Card("TTFT p50", ms(p50(m.ttft_ms)), p95(m.ttft_ms) != null ? `p95 ${ms(p95(m.ttft_ms))}` : ""),
+      Card("ITL p50", ms(p50(m.itl_ms)),
+        [p95(m.itl_ms) != null ? `p95 ${ms(p95(m.itl_ms))}` : "", gap?.p50 != null ? `gap ${ms(gap.p50)}` : ""].filter(Boolean).join(" · ")),
+      Card("Decode gaps", causesText, gap ? `p50 ${ms(gap.p50)} · p95 ${ms(gap.p95)}` : ""),
+      Card("Loop tick", st.loop.tick_host_ms?.p99 != null ? ms(st.loop.tick_host_ms.p99) : "—",
+        st.loop.tick_host_ms?.max != null ? `max ${ms(st.loop.tick_host_ms.max)}` : ""),
+    ]),
+    Section("Requests", [
+      Card("Active requests", num(active.length),
+        `${phases} — in ${num(st.requests.submitted)} · done ${num(st.requests.completed)} · failed ${num(st.requests.failed)}`),
+      Card("Queue", num((st.scheduler.queued ?? 0) + (st.admission.waiting ?? 0)),
+        `sched ${num(st.scheduler.queued)} · prefill ${num(st.scheduler.prefilling)} · decode ${num(st.scheduler.decoding)} · pending ${num(st.transport.pending)}`),
+    ]),
+    Section("KV cache", [
+      Card("Pages", `${num(st.kv.pages_active)} / ${num(st.kv.pages_allocated)}`,
+        `${bytes(st.kv.active_bytes)} / ${bytes(st.kv.allocated_bytes)}`),
+      Card("Hit rate", pct(st.cache.hit_rate), `reused ${num(st.cache.reused_tokens)} tok`),
+      Card("Window", `${num(st.kv.window.full_pages)} full · ${num(st.kv.window.slim_pages)} slim`,
+        `slim ${bytes(st.kv.window.slim_bytes)}`),
+    ]),
+    Section("Memory", [
+      Card("Metal", bytes(st.memory_actual.current_bytes),
+        `peak ${bytes(st.memory_actual.peak_bytes)} · headroom ${bytes(st.memory_governor.headroom_bytes)}`),
+      accounts.length ? TableCard("Accounts", accounts) : null,
+    ]),
+    Section("Model", [
+      Card("Context", num(st.maximum_context_tokens),
+        `window ${num(st.memory_plan.model.maximum_context_tokens)} · bound ${st.memory_plan.budget.context_bounds.bound || "—"}`),
+      Card("Weights", st.weights.released ? "released" : st.weights.restoring ? "restoring" : "resident",
+        st.weights.restores ? `${num(st.weights.restores)} restores` : ""),
+      h("div", { class: "card metric-card" },
+        h("div", { class: "card-title" }, "Quantization"),
+        h("div", { class: "card-value ellipsis", title: dtype }, dtype || "—"),
+        st.identity?.kv?.format ? h("div", { class: "card-subtitle muted" }, `KV ${st.identity.kv.format}`) : null),
+      Card("Modalities", (st.input_modalities ?? []).join(" · ") || "—", ""),
+    ]),
+    Section("System", [
+      Card("Health", st.ready ? "ready" : "not ready",
+        `${st.memory_pressure || "—"} · thermal ${st.thermal_state || "—"}`),
+      Card("Uptime", uptime(st.instance?.started_at), st.instance.model?.replace(/^local\//, "") || ""),
+      Card("Device", st.memory_plan.device.device_name || "—",
+        `${num(st.memory_plan.device.gpu_core_count)} GPU cores · ${bytes(st.memory_plan.device.physical_memory_bytes)}`),
+      Card("SSD cache read", bytes(st.disk.read_bytes), `written 1h ${bytes(st.disk.written_last_hour_bytes)}`),
+    ]),
   ];
 }
 
 export function DashboardView(): HTMLElement {
-  const grid = h("div", { class: "metric-grid" }, ...cards(state));
-  const root = h("section", { class: "view" }, header(state), grid);
+  let banner = liveBanner(state);
+  const body = h("div", { class: "dashboard-body" }, ...sections(state));
+  const root = h("section", { class: "view" }, header(state), banner, body);
   const render = () => {
-    grid.replaceChildren(...cards(state));
+    const b = liveBanner(state);
+    root.replaceChild(b, banner);
+    banner = b;
+    body.replaceChildren(...sections(state));
     root.replaceChild(header(state), root.querySelector(".view-header")!);
   };
   onStateChange(render);

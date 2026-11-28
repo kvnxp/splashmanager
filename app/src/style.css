@@ -562,6 +562,38 @@ body {
   100% { margin-left: 100%; }
 }
 
+/* Live request banner (dashboard top) */
+.live-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  border-radius: 0.625rem;
+  padding: 0.75rem 0.875rem;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.live-model { font-size: 0.9375rem; font-weight: 600; }
+.live-row { display: flex; align-items: center; gap: 0.75rem; }
+.live-row .progress { flex: 1; height: 8px; }
+.live-stats { font-size: 0.75rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* Dashboard categories */
+.dashboard-body { display: flex; flex-direction: column; gap: 1.25rem; }
+.section-title {
+  font-size: 0.6875rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-bottom: 0.5rem;
+}
+.card-value.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kv-table { display: flex; flex-direction: column; gap: 0.125rem; margin-top: 0.25rem; }
+.kv-table-row { display: flex; justify-content: space-between; gap: 0.75rem; font-size: 0.75rem; }
+.kv-table-key { color: var(--muted); }
+.kv-table-val { font-variant-numeric: tabular-nums; }
+
 .choice-field { display: flex; flex-direction: column; gap: 0.25rem; align-items: stretch; }
 .choice-field .select { width: 100%; }
 .choice-field .input { width: 100%; }

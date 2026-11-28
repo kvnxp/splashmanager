@@ -15,7 +15,8 @@ export interface ActiveRequest {
   id: number;
   /** queued | waiting_resources | waiting_prefix | prefill | decode | waiting_mask */
   phase: string;
-  priority: number;
+  /** the engine sends "normal"/"high"/... as text */
+  priority: string;
   prompt_tokens: number;
   prompt_processed: number;
   generated_tokens: number;
@@ -25,13 +26,13 @@ export interface ActiveRequest {
   age_ms: number;
 }
 
-/** Distribution matches metrics.decode_gap_ms and friends. */
+/** Distribution matches metrics.ttft_ms, itl_ms, decode_gap_ms and friends. */
 export interface Distribution {
   p50: number | null;
   p95: number | null;
   p99: number | null;
   max: number | null;
-  total_ms: number;
+  total: number;
   samples: number;
 }
 
@@ -54,6 +55,19 @@ export interface Folder {
   default: boolean;
 }
 
+/** GapCause is one entry of metrics.decode_gap_causes. */
+export interface GapCause {
+  gaps: number;
+  ms: number;
+}
+
+/** Histogram is one latency.* entry: bucket counts plus count/sum. */
+export interface Histogram {
+  buckets: Record<string, number>;
+  count: number;
+  sum: number;
+}
+
 /** Iface is one network interface's address. */
 export interface Iface {
   name: string;
@@ -71,6 +85,15 @@ export interface Line {
   source: string;
   at: string;
   text: string;
+}
+
+/** LiveBatch is one of metrics.current_{decode,prefill}_batch. */
+export interface LiveBatch {
+  width: number;
+  wall_ms: number;
+  tokens_per_second: number;
+  input_tokens: number;
+  output_tokens: number;
 }
 
 /** LoadProgress is the engine load's progress, parsed from its log lines. */
@@ -140,20 +163,33 @@ export interface SplashState {
 }
 
 export interface Status {
-  requests: { submitted: number; completed: number; cancelled: number; failed: number };
-  active_requests: ActiveRequest[];
-  memory_actual: { current_bytes: number; peak_bytes: number };
-  weights: { idle_release_seconds: number | null; released: boolean; restoring: boolean; restores: number; restore_failures: number };
-  metrics: { decode_tokens_per_second: number | null; decode_gap_ms: Distribution | null; ttft_parts_ms: Record<string, Distribution | null> };
-  latency: { http_ttft: Distribution | null };
-  scheduler: { decode_gap_target_ms: number | null };
-  memory_governor: { accounts: MemoryAccount[]; owed: { bytes: number; to_claims_bytes: number; oldest_ms: number }; claims: { waiting: number; bytes: number; oldest_ms: number } };
-  disk: { read_bytes: number; spilled_kv_read_bytes: number; weights_read_bytes: number; written_last_hour_bytes: number; written_last_day_bytes: number };
+  ready: boolean;
+  memory_pressure: string;
   maximum_context_tokens: number;
   thermal_state: string;
   vision: boolean;
+  admission: { waiting: number };
+  loop: { tick_host_ms: Distribution | null };
+  instance: { model: string; started_at: number };
+  requests: { submitted: number; completed: number; cancelled: number; failed: number };
+  active_requests: ActiveRequest[];
+  scheduler: { queued: number; waiting_resources: number; prefilling: number; decoding: number; decode_gap_target_ms: number | null };
+  memory_actual: { current_bytes: number; peak_bytes: number };
+  memory_governor: { charged_bytes: number; headroom_bytes: number; accounts: MemoryAccount[]; owed: { bytes: number; to_claims_bytes: number; oldest_ms: number }; claims: { waiting: number; bytes: number; oldest_ms: number } };
+  kv: { pages_allocated: number; pages_active: number; allocated_bytes: number; active_bytes: number; window: { full_pages: number; slim_pages: number; slim_bytes: number } };
+  cache: { hit_rate: number | null; reused_tokens: number };
+  weights: { idle_release_seconds: number | null; released: boolean; restoring: boolean; restores: number; restore_failures: number };
+  metrics: { decode_tokens_per_second: number | null; prefill_tokens_per_second: number | null; ttft_ms: Distribution | null; itl_ms: Distribution | null; decode_gap_ms: Distribution | null; draft_acceptance_rate: number | null; drafted_tokens: number; accepted_draft_tokens: number; current_decode_batch: LiveBatch | null; current_prefill_batch: LiveBatch | null; decode_gap_causes: { prefill_unit: GapCause; claim_wait: GapCause; ssd_read: GapCause; pool_release: GapCause; replan: GapCause; other: GapCause }; ttft_parts_ms: Record<string, Distribution | null> };
+  model_timing: { prefill: { last_wall_ms: number }; decode: { last_wall_ms: number } };
+  memory_plan: { device: { device_name: string; gpu_core_count: number; physical_memory_bytes: number }; model: { maximum_context_tokens: number }; budget: { context_bounds: { window: number; resident: number; spilled: number; bound: string } } };
+  identity: { cache: { dtype: string }; kv: { format: string } };
+  input_modalities: string[];
+  http: { connections: { active: number; capacity: number }; requests: { active: number; capacity: number } };
+  disk: { read_bytes: number; spilled_kv_read_bytes: number; weights_read_bytes: number; written_last_hour_bytes: number; written_last_day_bytes: number };
   capabilities: { max_context_tokens: number };
-  transport: { recovering: boolean; stopped: boolean; error: string };
+  transport: { pending: number; recovering: boolean; stopped: boolean; error: string };
+  /** Latency.* are histograms (buckets/count/sum), not distributions. */
+  latency: { http_ttft: Histogram | null };
   console: { dropped_lines: number };
 }
 

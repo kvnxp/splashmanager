@@ -1,0 +1,49 @@
+{
+  "schema_version": 8,
+  "ready": true,
+  "maximum_context_tokens": 427025,
+  "memory_pressure": "normal",
+  "thermal_state": "nominal",
+  "admission": { "waiting": 1 },
+  "loop": { "tick_host_ms": { "p50": 0.032, "p95": 8.192, "p99": 16.384, "max": 26.18, "total": 101.14, "samples": 107 } },
+  "instance": { "id": "abc", "pid": 18165, "model": "local/demo-model", "host": "127.0.0.1", "port": 8005, "started_at": 1795894103.77 },
+  "requests": { "submitted": 4, "completed": 4, "cancelled": 0, "failed": 0 },
+  "active_requests": [
+    { "id": 7, "phase": "decode", "priority": "normal", "prompt_tokens": 9, "prompt_processed": 9, "generated_tokens": 6, "max_new_tokens": 32000, "age_ms": 120 },
+    { "id": 21, "phase": "prefill", "priority": "normal", "prompt_tokens": 34745, "prompt_processed": 32224, "generated_tokens": 0, "max_new_tokens": 32000, "age_ms": 2470.69 }
+  ],
+  "scheduler": { "queued": 1, "waiting_resources": 0, "prefilling": 0, "decoding": 1, "decode_gap_target_ms": 500 },
+  "memory_actual": { "current_bytes": 21576990720, "peak_bytes": 21576990720 },
+  "memory_governor": { "charged_bytes": 22376137216, "headroom_bytes": 6614892032, "accounts": [{ "name": "kv", "current_bytes": 968884224 }], "owed": { "bytes": 0 }, "claims": { "waiting": 0 } },
+  "kv": { "pages_allocated": 1152, "pages_active": 12, "allocated_bytes": 968884224, "active_bytes": 1349517312, "window": { "full_pages": 499, "slim_pages": 1621, "slim_bytes": 934281216 } },
+  "cache": { "hit_rate": 0.5, "reused_tokens": 61728 },
+  "weights": { "idle_release_seconds": 600, "released": false, "restoring": false, "restores": 0 },
+  "metrics": {
+    "decode_tokens_per_second": 49.48,
+    "prefill_tokens_per_second": 523.62,
+    "ttft_ms": { "p50": 372.16, "p95": 58733.43, "samples": 4 },
+    "itl_ms": { "p50": 21.47, "p95": 58.14, "samples": 85 },
+    "decode_gap_ms": { "p50": 65.54, "p95": 131.07, "p99": 131.07, "max": 106.5, "total": 5376.18, "samples": 85 },
+    "draft_acceptance_rate": 0.398,
+    "drafted_tokens": 13229,
+    "accepted_draft_tokens": 7199,
+    "current_decode_batch": { "valid": true, "width": 1, "input_tokens": 0, "output_tokens": 6, "drafted_tokens": 7, "accepted_draft_tokens": 4, "wall_ms": 76.18, "tokens_per_second": 78.76 },
+    "current_prefill_batch": { "valid": true, "width": 1, "input_tokens": 8, "output_tokens": 0, "drafted_tokens": 0, "accepted_draft_tokens": 0, "wall_ms": 66.63, "tokens_per_second": 120.06 },
+    "decode_gap_causes": { "prefill_unit": { "gaps": 0, "ms": 0 }, "claim_wait": { "gaps": 0, "ms": 0 }, "ssd_read": { "gaps": 3, "ms": 12.5 }, "pool_release": { "gaps": 0, "ms": 0 }, "replan": { "gaps": 0, "ms": 0 }, "other": { "gaps": 2, "ms": 4 }, "prefill_ms": 0 },
+    "ttft_parts_ms": { "own_prefill": { "p50": 524.29, "samples": 4 } }
+  },
+  "model_timing": { "prefill": { "last_wall_ms": 66.63 }, "decode": { "last_wall_ms": 70.99 } },
+  "memory_plan": {
+    "device": { "device_name": "Apple M1 Max", "gpu_core_count": 32, "physical_memory_bytes": 34359738368 },
+    "model": { "maximum_context_tokens": 1010000 },
+    "budget": { "context_bounds": { "window": 1010000, "resident": 427025, "spilled": 0, "bound": "memory" } }
+  },
+  "identity": { "cache": { "dtype": "q8s8_f32_scale_per_token_head_k_token_major_v_dimension_major" }, "kv": { "format": "int8" } },
+  "input_modalities": ["text", "image", "pdf"],
+  "http": { "connections": { "active": 2, "capacity": 96 }, "requests": { "active": 1, "capacity": 32 } },
+  "disk": { "read_bytes": 0, "written_last_hour_bytes": 737132544 },
+  "capabilities": { "max_context_tokens": 427025 },
+  "transport": { "pending": 2, "recovering": false, "stopped": false },
+  "latency": { "http_ttft": { "buckets": { "0.5": 2, "+Inf": 4 }, "count": 4, "sum": 61.85 } },
+  "console": { "dropped_lines": 0 }
+}
