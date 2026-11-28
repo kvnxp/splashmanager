@@ -26,6 +26,16 @@ export function pct(r: number | undefined | null): string {
   return `${Math.round(r * 100)}%`;
 }
 
+// stageLabel maps the engine load stage to its UI label.
+export function stageLabel(stage: string): string {
+  switch (stage) {
+    case "loading": return "Loading weights";
+    case "warming": return "Warming up";
+    case "ready": return "Ready";
+    default: return "Starting";
+  }
+}
+
 // uptime formats seconds since started_at as 12m / 3h 4m / 2d 3h.
 export function uptime(startedAt: number | undefined | null, now = Date.now() / 1000): string {
   if (!startedAt) return "—";

@@ -5,7 +5,7 @@ import { Modal, openModal } from "../components/modal";
 import { Toast } from "../components/toast";
 import { editorModal } from "./profiles";
 import type { Profile } from "../mygo";
-import { bytes } from "../format";
+import { bytes, stageLabel } from "../format";
 import type { Model, ModelInfo } from "../mygo";
 import { API } from "../mygo";
 
@@ -82,14 +82,6 @@ async function doUnload() {
   }
 }
 
-function stageLabel(stage: string): string {
-  switch (stage) {
-    case "loading": return "Loading weights";
-    case "warming": return "Warming up";
-    case "ready": return "Ready";
-    default: return "Starting";
-  }
-}
 
 // Load/Unload action for the row — sits next to the served badge.
 function rowActions(m: Model): HTMLElement {

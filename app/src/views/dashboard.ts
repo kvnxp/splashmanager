@@ -1,10 +1,12 @@
 import { h } from "../ui";
 import { state, onStateChange, type SplashState } from "../state";
-import type { ActiveRequest, GapCause } from "../mygo";
+import type { ActiveRequest, GapCause, LoadProgress } from "../mygo";
 import { Card } from "../components/card";
 import { Badge, type BadgeTone } from "../components/badge";
 import { StatusDot } from "../components/status-dot";
-import { bytes, num, ms, pct, uptime } from "../format";
+import { bytes, num, ms, pct, uptime, stageLabel } from "../format";
+
+type DashState = SplashState & { procStatus?: string; procModel?: string; loadProgress?: LoadProgress };
 
 function header(s: SplashState) {
   const right = h("div", { class: "view-header-right" }, StatusDot(s.online), s.online ? Badge("online", "ok") : Badge("offline", "error"));
@@ -18,6 +20,20 @@ const tok = (n: number | undefined | null) => (n != null ? `${n.toFixed(1)} tok/
 
 const PHASE_TONE: Record<string, BadgeTone> = { decode: "ok", prefill: "neutral" };
 
+// Per-request throughput, from consecutive /status samples (the poll is
+// the "second to second" clock): Δ processed tokens / Δ request age.
+const lastSample = new Map<number, { done: number; ageMs: number }>();
+
+function requestRate(r: ActiveRequest, done: number): number | null {
+  const prev = lastSample.get(r.id);
+  lastSample.set(r.id, { done, ageMs: r.age_ms });
+  if (!prev) return null;
+  const dt = (r.age_ms - prev.ageMs) / 1000;
+  if (dt <= 0.05) return null;
+  const rate = (done - prev.done) / dt;
+  return rate > 0 ? rate : null;
+}
+
 function requestRow(r: ActiveRequest) {
   let done: number, total: number | null;
   if (r.phase === "prefill") { done = r.prompt_processed; total = r.prompt_tokens; }
@@ -26,22 +42,40 @@ function requestRow(r: ActiveRequest) {
   const pctV = total && total > 0 ? Math.min(100, Math.round((done / total) * 100)) : null;
   const bar = h("div", { class: "progress live-progress", "aria-label": `${r.phase} progress` },
     h("div", { class: `progress-bar${pctV === null ? " indeterminate" : ""}`, style: pctV !== null ? `width:${pctV}%` : undefined }));
-  const stats = total !== null
-    ? [`${num(done)} / ${num(total)} tok`, `${num(total - done)} left`, `${(r.age_ms / 1000).toFixed(1)} s`]
-    : [`${num(done)} tok`, `${(r.age_ms / 1000).toFixed(1)} s`];
+  const rate = r.phase === "prefill" || r.phase === "decode" ? requestRate(r, done) : null;
+  const stats = [
+    rate != null ? `${rate.toFixed(1)} tok/s` : "",
+    total !== null ? `${num(done)} / ${num(total)} tok · ${num(total - done)} left` : `${num(done)} tok`,
+    `${(r.age_ms / 1000).toFixed(1)} s`,
+  ].filter(Boolean);
   return h("div", { class: "live-row" },
     Badge(`${r.phase} #${r.id}`, PHASE_TONE[r.phase] ?? "warn"),
     bar,
     h("span", { class: "live-stats" }, stats.join(" · ")));
 }
 
-// Full-width banner: the served model and what the engine is doing with it
-// right now (one row per active request, stacked).
-function liveBanner(s: SplashState) {
+// Full-width banner: the model (served, or the one loading) and what the
+// engine is doing with it right now (load progress, then one row per
+// active request, stacked).
+function liveBanner(s: DashState) {
   const st = s.status;
-  const model = s.model || st?.instance?.model?.replace(/^local\//, "") || "—";
-  const rows = (st?.active_requests ?? []).map(requestRow);
-  if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, st ? "no active requests" : "waiting for /status…"));
+  const loading = s.procStatus === "starting" && !!s.procModel;
+  const model = loading ? s.procModel! : s.model || st?.instance?.model?.replace(/^local\//, "") || "—";
+  const rows: HTMLElement[] = [];
+  if (loading) {
+    const p = s.loadProgress;
+    const pctV = p && p.steps > 0 ? Math.min(100, Math.round((p.step / p.steps) * 100)) : null;
+    rows.push(h("div", { class: "live-row" },
+      Badge("loading", "warn"),
+      h("div", { class: "progress live-progress", "aria-label": "load progress" },
+        h("div", { class: `progress-bar${pctV === null ? " indeterminate" : ""}`, style: pctV !== null ? `width:${pctV}%` : undefined })),
+      h("span", { class: "live-stats" }, `${stageLabel(p?.stage ?? "starting")}${pctV !== null ? ` · ${pctV}%` : ""}`)));
+  } else {
+    for (const id of lastSample.keys())
+      if (!(st?.active_requests ?? []).some((r) => r.id === id)) lastSample.delete(id);
+    rows.push(...(st?.active_requests ?? []).map(requestRow));
+    if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, st ? "no active requests" : "waiting for /status…"));
+  }
   return h("div", { class: "live-banner" }, h("div", { class: "live-model" }, model), ...rows);
 }
 
