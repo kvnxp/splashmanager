@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -46,18 +47,22 @@ func TestRunStreamsEngineOutput(t *testing.T) {
 		mu.Lock()
 		n := len(lines)
 		mu.Unlock()
-		if n >= 4 {
+		if n >= 6 {
 			break
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(lines) < 4 {
-		t.Fatalf("want 4 streamed lines (2 runs x 2), got %d: %v", len(lines), lines)
+	// each run logs its command line, then the engine's two output lines
+	if len(lines) < 6 {
+		t.Fatalf("want 6 lines (2 runs x [cmd line + 2]), got %d: %v", len(lines), lines)
 	}
-	if lines[0] != "error: cannot prepare X" || lines[1] != "second line" {
-		t.Fatalf("unexpected first lines: %q, %q", lines[0], lines[1])
+	if !strings.HasPrefix(lines[0], "$ ") || !contains(lines[0], script) {
+		t.Fatalf("first line should be the launch command line: %q", lines[0])
+	}
+	if lines[1] != "error: cannot prepare X" || lines[2] != "second line" {
+		t.Fatalf("unexpected first run lines: %q, %q", lines[1], lines[2])
 	}
 	if got := pm.LastError(); got == "" || !contains(got, "cannot prepare X") {
 		t.Fatalf("LastError missing the failure output: %q", got)

@@ -45,6 +45,12 @@ func main() {
 	svc.SetLogs(logs)
 
 	logs.Push("app", "SplashManager started — app/engine/api lines stream here live")
+	// First run: the app installs the engine it runs itself (progress in
+	// Settings → Engine; on success splash_path already points at it).
+	if sp, _ := st.GetSetting("splash_path"); sp == "" {
+		logs.Push("app", "First run: installing the latest engine — Settings → Engine")
+		_ = svc.API().InstallEngineWeb("")
+	}
 	relay := apiserver.New(st, svc.RelayBase)
 	relay.SetLogSink(logs.Push)
 	if err := svc.SetRelay(relay); err != nil {

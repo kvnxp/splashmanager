@@ -1,0 +1,259 @@
+package splash
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"splashmanager/store"
+)
+
+// TestEngineInstallE2E downloads and installs the real latest release,
+// resolves the installed engine and smokes it. Runs only with SPLASH_E2E=1
+// (it pulls the ~100 MB archive).
+func TestEngineInstallE2E(t *testing.T) {
+	if os.Getenv("SPLASH_E2E") == "" {
+		t.Skip("set SPLASH_E2E=1 to run the real release install")
+	}
+	withEnginesRoot(t)
+	api := newEngineTestService(t)
+	if err := api.InstallEngineWeb(""); err != nil {
+		t.Fatal(err)
+	}
+	if s := waitInstallStatusIn(t, api, "installed", 10*time.Minute); !strings.HasPrefix(s, "installed ") {
+		t.Fatalf("status: %q", s)
+	}
+	bin := filepath.Join(enginesRoot(), "current", "engine", "splash")
+	resBin, resArgs, err := launchCmd(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("resolved: %s %v", resBin, resArgs)
+	full := append(append([]string{}, resArgs...), "serve", "--help")
+	out, err := exec.Command(resBin, full...).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "usage: splash serve") {
+		t.Fatalf("resolved engine failed serve --help: %v\n%s", err, out)
+	}
+}
+
+// makeArchive writes a fake release archive: a top folder wrapping the
+// engine, its metallib and a release.json, gzipped as the release names it.
+func makeArchive(t *testing.T, version string) string {
+	t.Helper()
+	top := "splash-" + version + "-arm64-macos26"
+	p := filepath.Join(t.TempDir(), top+".tar.gz")
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	entry := func(name, body string, mode int64) {
+		t.Helper()
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: mode, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entry(top+"/", "", 0o755)
+	entry(top+"/release.json", fmt.Sprintf(`{"version": %q}`+"\n", version), 0o644)
+	entry(top+"/engine/splash", "\xcf\xfa\xed\xfe" + strings.Repeat("x", 16), 0o755)
+	entry(top+"/install/launcher.py", "#\n", 0o644)
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func newEngineTestService(t *testing.T) API {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	svc := NewService("http://127.0.0.1:8000")
+	svc.SetStore(st)
+	return svc.API()
+}
+
+func withEnginesRoot(t *testing.T) {
+	t.Helper()
+	old := enginesRoot
+	root := t.TempDir()
+	enginesRoot = func() string { return root }
+	t.Cleanup(func() { enginesRoot = old })
+}
+
+func TestEngineInstallSwitchRemove(t *testing.T) {
+	withEnginesRoot(t)
+	api := newEngineTestService(t)
+
+	v, err := api.InstallEngineFromArchive(makeArchive(t, "9.9.9-m1"))
+	if err != nil || v != "9.9.9-m1" {
+		t.Fatalf("install: %q %v", v, err)
+	}
+	root := enginesRoot()
+	if _, err := os.Stat(filepath.Join(root, "9.9.9-m1", "engine", "splash")); err != nil {
+		t.Fatalf("engine not extracted: %v", err)
+	}
+	if got := currentEngineVersion(); got != "9.9.9-m1" {
+		t.Fatalf("current: %q", got)
+	}
+	api.svc.mu.RLock()
+	st := api.svc.st
+	api.svc.mu.RUnlock()
+	saved, _ := st.GetSetting("splash_path")
+	if !strings.HasSuffix(saved, filepath.Join("current", "engine", "splash")) {
+		t.Fatalf("splash_path not repointed: %q", saved)
+	}
+
+	// a second install becomes current, the list shows both newest first
+	if v, err := api.InstallEngineFromArchive(makeArchive(t, "8.8.8")); err != nil || v != "8.8.8" {
+		t.Fatalf("second install: %q %v", v, err)
+	}
+	engines := api.InstalledEngines()
+	if len(engines) != 2 || engines[0].Version != "9.9.9-m1" || !engines[1].Current {
+		t.Fatalf("list: %+v", engines)
+	}
+	if engines[1].Size <= 0 {
+		t.Fatalf("size not counted: %+v", engines[1])
+	}
+
+	// removing the current one switches the app to the newest remaining
+	if got, err := api.RemoveEngine("8.8.8"); err != nil || got != "9.9.9-m1" {
+		t.Fatalf("remove current: switched to %q, %v", got, err)
+	}
+	if got := currentEngineVersion(); got != "9.9.9-m1" {
+		t.Fatalf("not switched: %q", got)
+	}
+	// removing the last one unsets the engine (no engine configured)
+	if got, err := api.RemoveEngine("9.9.9-m1"); err != nil || got != "" {
+		t.Fatalf("remove last: %q %v", got, err)
+	}
+	if got := currentEngineVersion(); got != "" {
+		t.Fatalf("current not cleared: %q", got)
+	}
+	if saved, _ := st.GetSetting("splash_path"); saved != "" {
+		t.Fatalf("splash_path not cleared: %q", saved)
+	}
+}
+
+func TestLatestEngineVersion(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"tag_name":"1.2.3-m1"}`))
+	}))
+	defer srv.Close()
+	old := githubLatestURL
+	githubLatestURL = srv.URL
+	defer func() { githubLatestURL = old }()
+
+	v, err := newEngineTestService(t).LatestEngineVersion()
+	if err != nil || v != "1.2.3-m1" {
+		t.Fatalf("latest: %q %v", v, err)
+	}
+}
+
+func waitInstallStatus(t *testing.T, api API, prefix string) string {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	return waitInstallStatusIn(t, api, prefix, time.Until(deadline))
+}
+
+func waitInstallStatusIn(t *testing.T, api API, prefix string, d time.Duration) string {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if s := api.EngineInstallStatus(); strings.HasPrefix(s, prefix) {
+			return s
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("install never reached %q: %q", prefix, api.EngineInstallStatus())
+	return ""
+}
+
+func TestInstallEngineWeb(t *testing.T) {
+	withEnginesRoot(t)
+	api := newEngineTestService(t)
+
+	archive := makeArchive(t, "1.2.3-m1")
+	data, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	name := filepath.Base(archive)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/latest":
+			w.Write([]byte(`{"tag_name":"1.2.3-m1"}`))
+		case "/releases/download/1.2.3-m1/" + name:
+			w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+			w.Write(data)
+		case "/releases/download/1.2.3-m1/" + name + ".sha256":
+			w.Write([]byte(hex.EncodeToString(sum[:]) + "  " + name + "\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	oldArchive, oldLatest := archiveURLFor, githubLatestURL
+	archiveURLFor = func(v string) string { return srv.URL + "/releases/download/" + v + "/" + name }
+	githubLatestURL = srv.URL + "/releases/latest"
+	defer func() { archiveURLFor, githubLatestURL = oldArchive, oldLatest }()
+
+	if err := api.InstallEngineWeb(""); err != nil { // "" = latest
+		t.Fatal(err)
+	}
+	if s := waitInstallStatus(t, api, "installed"); !strings.HasSuffix(s, "1.2.3-m1") {
+		t.Fatalf("status: %q", s)
+	}
+	if got := currentEngineVersion(); got != "1.2.3-m1" {
+		t.Fatalf("current: %q", got)
+	}
+
+	// a wrong checksum must fail the install
+	badSum := sum
+	badSum[0] ^= 0xff
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/download/1.2.3-m1/" + name:
+			w.Write(data)
+		case "/releases/download/1.2.3-m1/" + name + ".sha256":
+			w.Write([]byte(hex.EncodeToString(badSum[:]) + "\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv2.Close()
+	archiveURLFor = func(v string) string { return srv2.URL + "/releases/download/" + v + "/" + name }
+	githubLatestURL = srv.URL + "/releases/latest"
+
+	if err := api.InstallEngineWeb("1.2.3-m1"); err != nil {
+		t.Fatal(err)
+	}
+	if s := waitInstallStatus(t, api, "failed:"); !strings.Contains(s, "checksum mismatch") {
+		t.Fatalf("expected a checksum failure, got %q", s)
+	}
+}

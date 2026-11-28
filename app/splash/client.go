@@ -138,6 +138,10 @@ type Service struct {
 	status *Status
 	models []ModelInfo
 	errStr string
+
+	engMu   sync.Mutex
+	engBusy bool
+	engMsg  string
 }
 
 func NewService(base string) *Service {
@@ -162,7 +166,7 @@ func (s *Service) SetStore(st *store.Store) {
 	s.mu.Lock()
 	s.st = st
 	s.pm = NewProcessManager(s, st)
-	s.pm.SetLogSink(func(text string) { s.logs.Push("engine", text) })
+	s.pm.SetLogSink(func(text string) { s.pushLog("engine", text) })
 	s.mu.Unlock()
 }
 
@@ -333,6 +337,12 @@ func (a API) RecentLogs(n int) []logbuf.Line {
 		return nil
 	}
 	return b.Recent(n)
+}
+// SplashBase returns the current Splash server URL.
+func (a API) SplashBase() string {
+	a.svc.mu.RLock()
+	defer a.svc.mu.RUnlock()
+	return a.svc.client.base
 }
 
 // SetSplashBase points the client (poller and relay upstream) at a new

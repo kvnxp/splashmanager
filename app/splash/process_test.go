@@ -1,10 +1,12 @@
 package splash
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -133,6 +135,59 @@ func TestLaunchCmd(t *testing.T) {
 	if _, _, err = launchCmd(filepath.Join(co, "missing")); err == nil {
 		t.Fatal("expected error for missing path")
 	}
+}
+
+func TestEnginePort(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// free port: used as-is, nothing repointed
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, free, _ := net.SplitHostPort(ln.Addr().String())
+	ln.Close()
+	svc := NewService("http://127.0.0.1:" + free)
+	svc.SetStore(st)
+	if got, err := svc.pm.enginePort(); err != nil || got != mustAtoi(free) {
+		t.Fatalf("free port changed: %d %v", got, err)
+	}
+
+	// occupied port: next free one wins, base repointed and persisted
+	ln, err = net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, busy, _ := net.SplitHostPort(ln.Addr().String())
+	svc.SetBase("http://127.0.0.1:" + busy)
+	got, err := svc.pm.enginePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strconv.Itoa(got)
+	if got <= mustAtoi(busy) || !portFree("127.0.0.1", got) {
+		t.Fatalf("occupied port %s not avoided: %d", busy, got)
+	}
+	if base := svc.RelayBase(); !strings.HasSuffix(base, "127.0.0.1:"+want) {
+		t.Fatalf("client not repointed: %s", base)
+	}
+	if saved, _ := st.GetSetting("splash_base"); !strings.HasSuffix(saved, "127.0.0.1:"+want) {
+		t.Fatalf("splash_base not persisted: %q", saved)
+	}
+}
+
+func mustAtoi(s string) int {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		panic(err)
+	}
+	return n
 }
 
 func TestTailBuf(t *testing.T) {

@@ -60,6 +60,13 @@ export interface Iface {
   ip: string;
 }
 
+/** InstalledEngine is one engine version under the engines root. */
+export interface InstalledEngine {
+  version: string;
+  size: number;
+  current: boolean;
+}
+
 export interface Line {
   source: string;
   at: string;
@@ -168,6 +175,11 @@ export const API = {
    */
   addedInterfaces: bind<[], Iface[]>("API.AddedInterfaces", () => []),
   /**
+   * BrowseArchive opens the native file picker for a release archive and
+   * installs the picked one, returning its version.
+   */
+  browseArchive: bind<[], string>("API.BrowseArchive", () => []),
+  /**
    * BrowseEngine opens the native file picker for the splash executable and
    * saves the choice.
    */
@@ -178,6 +190,11 @@ export const API = {
   defaultProfile: bind<[], string>("API.DefaultProfile", () => []),
   /** DeleteProfile removes a profile and its assignments. */
   deleteProfile: bind<[string], void>("API.DeleteProfile", (id: string) => [id]),
+  /**
+   * EngineInstallStatus returns "" when idle, else the current or last install
+   * phase.
+   */
+  engineInstallStatus: bind<[], string>("API.EngineInstallStatus", () => []),
   /** EnginePath returns the configured splash binary ("" when unset). */
   enginePath: bind<[], string>("API.EnginePath", () => []),
   /** Folders returns the configured model folders. */
@@ -191,8 +208,26 @@ export const API = {
   getOverride: bind<[string], Override>("API.GetOverride", (modelID: string) => [modelID]),
   /** GetState returns the latest polled snapshot (no network call). */
   getState: bind<[], SplashState>("API.GetState", () => []),
+  /**
+   * InstallEngineFromArchive installs a local release archive and makes it
+   * current.
+   */
+  installEngineFromArchive: bind<[string], string>("API.InstallEngineFromArchive", (archive: string) => [archive]),
+  /**
+   * InstallEngineWeb starts the download-and-install of version ("" = latest)
+   * in the background, reporting progress through the log. EngineInstallStatus
+   * carries the phase; it ends in "installed …" or "failed …".
+   */
+  installEngineWeb: bind<[string], void>("API.InstallEngineWeb", (version: string) => [version]),
+  /** InstalledEngines lists the managed engine versions, newest first. */
+  installedEngines: bind<[], InstalledEngine[]>("API.InstalledEngines", () => []),
   /** KnownModels returns the model registry (SQLite) with served state. */
   knownModels: bind<[], Model[]>("API.KnownModels", () => []),
+  /**
+   * LatestEngineVersion asks the release source for the newest tag (5 s
+   * budget, as the install script). Offline yields "" and an error.
+   */
+  latestEngineVersion: bind<[], string>("API.LatestEngineVersion", () => []),
   /** LaunchOptions returns the general launch options (Settings → General). */
   launchOptions: bind<[], Record<string, string>>("API.LaunchOptions", () => []),
   /**
@@ -235,6 +270,14 @@ export const API = {
   readEngineInfo: bind<[], EngineInfo>("API.ReadEngineInfo", () => []),
   /** RecentLogs returns the last n lines of the app log buffer. */
   recentLogs: bind<[number], Line[]>("API.RecentLogs", (n: number) => [n]),
+  /**
+   * RemoveEngine deletes a managed engine version. Removing the current one
+   * switches the app to the newest remaining version, or unsets the engine
+   * ("no engine configured"; the next first run auto-installs) when it was
+   * the last one. It returns what the app runs after the remove ("" = nothing
+   * managed) — or "" silently when the removed one was not current.
+   */
+  removeEngine: bind<[string], string>("API.RemoveEngine", (version: string) => [version]),
   /** RemoveFolder deletes a folder from the config (models on disk untouched). */
   removeFolder: bind<[number], void>("API.RemoveFolder", (id: number) => [id]),
   /** RemoveInterface drops an added interface and restarts the listeners. */
@@ -256,6 +299,8 @@ export const API = {
   setAPIPort: bind<[number], void>("API.SetAPIPort", (port: number) => [port]),
   /** SetBase points the client at another Splash server URL. */
   setBase: bind<[string], void>("API.SetBase", (base: string) => [base]),
+  /** SetCurrentEngine makes version current and points the app at it. */
+  setCurrentEngine: bind<[string], void>("API.SetCurrentEngine", (version: string) => [version]),
   /** SetDefaultFolder marks one folder default. */
   setDefaultFolder: bind<[number], void>("API.SetDefaultFolder", (id: number) => [id]),
   /** SetDefaultProfile sets the general default profile id ("" = none). */
@@ -271,6 +316,8 @@ export const API = {
   setSplashBase: bind<[string], void>("API.SetSplashBase", (base: string) => [base]),
   /** SetSplashPath configures the splash binary to run. */
   setSplashPath: bind<[string], void>("API.SetSplashPath", (path: string) => [path]),
+  /** SplashBase returns the current Splash server URL. */
+  splashBase: bind<[], string>("API.SplashBase", () => []),
   /** UnloadModel stops the Splash server process (soft release first). */
   unloadModel: bind<[], string>("API.UnloadModel", () => []),
 } as const;

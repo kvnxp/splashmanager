@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -117,14 +118,9 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	if err != nil {
 		log.Println("launch options:", err)
 	}
-	port := 8000
-	p.svc.mu.RLock()
-	base := p.svc.client.base
-	p.svc.mu.RUnlock()
-	if parsed, err := url.Parse(base); err == nil && parsed.Port() != "" {
-		if n, err := strconv.Atoi(parsed.Port()); err == nil {
-			port = n
-		}
+	port, err := p.enginePort()
+	if err != nil {
+		return err
 	}
 	launchBin, launchArgs, err := launchCmd(p.binPath)
 	if err != nil {
@@ -233,6 +229,8 @@ func (p *ProcessManager) run(bin string, args []string, ctx context.Context, qui
 		p.status = "starting"
 		p.mu.Unlock()
 
+		// the exact argv a failed load ran with (draft, context, … flags)
+		p.logf("$ %s %s", bin, strings.Join(args, " "))
 		startErr := cmd.Start()
 		if startErr != nil {
 			log.Println("splash start:", startErr)
@@ -338,6 +336,54 @@ func (t *tailBuf) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return string(t.buf)
+}
+
+// enginePort returns the port to serve on: the Splash URL's port when it is
+// free on its host, else the next free one up to 49 ports higher. A switch
+// repoints the app's connection (poller and relay) and persists splash_base,
+// so the UI, the relay and the running server agree on the port.
+func (p *ProcessManager) enginePort() (int, error) {
+	p.svc.mu.RLock()
+	base := p.svc.client.base
+	p.svc.mu.RUnlock()
+	port, host := 8000, "127.0.0.1"
+	if parsed, err := url.Parse(base); err == nil {
+		if h := parsed.Hostname(); h != "" {
+			host = h
+		}
+		if parsed.Port() != "" {
+			if n, err := strconv.Atoi(parsed.Port()); err == nil {
+				port = n
+			}
+		}
+	}
+	if portFree(host, port) {
+		return port, nil
+	}
+	for n := port + 1; n < port+50; n++ {
+		if portFree(host, n) {
+			scheme := "http"
+			if parsed, err := url.Parse(base); err == nil && parsed.Scheme != "" {
+				scheme = parsed.Scheme
+			}
+			p.svc.SetBase(scheme + "://" + net.JoinHostPort(host, strconv.Itoa(n)))
+			_ = p.st.SetSetting("splash_base", scheme+"://"+net.JoinHostPort(host, strconv.Itoa(n)))
+			p.logf("port %d in use — using %d", port, n)
+			return n, nil
+		}
+	}
+	return 0, fmt.Errorf("port %d and the next 49 are all in use", port)
+}
+
+// portFree probes whether the port can be bound. shortcut: a process that
+// grabs it between the probe and the engine's bind fails loudly in the log.
+func portFree(host string, port int) bool {
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
 }
 
 // serveFlags maps a launch_options / override key to its `splash serve`
