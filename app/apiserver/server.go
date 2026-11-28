@@ -37,6 +37,8 @@ type Server struct {
 	st      *store.Store
 	implURL func() string // current Splash base URL
 	logs    func(source, line string) // request log sink, optional
+	rpc     *RPC // bridge calls for the web UI
+	hub     *Hub // web UI event fan-out
 
 	mu       sync.Mutex
 	srv      *http.Server
@@ -50,8 +52,14 @@ func (s *Server) SetLogSink(fn func(source, line string)) { s.logs = fn }
 
 // New builds the relay. implURL returns the live Splash base URL.
 func New(st *store.Store, implURL func() string) *Server {
-	return &Server{st: st, implURL: implURL}
+	return &Server{st: st, implURL: implURL, rpc: NewRPC(), hub: NewHub()}
 }
+
+// RPC exposes the call dispatcher (main registers the bound API on it).
+func (s *Server) RPC() *RPC { return s.rpc }
+
+// Publish fans an event to web-UI clients (splashState, logLine, ...).
+func (s *Server) Publish(name string, payload any) { s.hub.Publish(name, payload) }
 
 // Config reads the settings table.
 func (s *Server) Config() Config {
@@ -84,7 +92,24 @@ func (s *Server) Start(cfg Config) error {
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("GET /ready", s.ready)
 	mux.HandleFunc("GET /models", s.appModels)
+	mux.HandleFunc("POST /rpc", s.rpcCall)
 	mux.HandleFunc("/", s.proxy)
+	authedMux := s.authed(mux, cfg.APIKey)
+
+	// Outer mux: the web-UI shell is public (no secrets in the page); all
+	// data paths (/rpc, /events, /v1, proxy) stay behind the key.
+	outer := http.NewServeMux()
+	outer.HandleFunc("GET /auth", s.authStatus)
+	outer.HandleFunc("GET /events", s.events)
+	outer.HandleFunc("GET /shim.js", webStatic)
+	outer.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		s.webRoot(w, r, authedMux)
+	})
+	if assets, err := uiAssets(); err == nil {
+		// FileServerFS doesn't know the mux prefix — strip it first.
+		outer.Handle("GET /assets/", http.StripPrefix("/assets/", http.FileServerFS(assets)))
+	}
+	outer.Handle("/", authedMux)
 
 	addrs := append([]string{fmt.Sprintf("127.0.0.1:%d", cfg.Port)},
 		mapSlice(cfg.Addrs, func(ip string) string { return fmt.Sprintf("%s:%d", ip, cfg.Port) })...)
@@ -94,7 +119,7 @@ func (s *Server) Start(cfg Config) error {
 	s.servers = nil
 	s.port = cfg.Port
 	for _, addr := range addrs {
-		srv := &http.Server{Addr: addr, Handler: s.authed(mux, cfg.APIKey)}
+		srv := &http.Server{Addr: addr, Handler: outer}
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
 			log.Println("api server listen", addr, ":", err)
@@ -151,7 +176,8 @@ func (s *Server) authed(next http.Handler, key string) http.Handler {
 			return
 		}
 		next.ServeHTTP(w, r)
-		if s.logs != nil && !strings.HasPrefix(r.URL.Path, "/health") && !strings.HasPrefix(r.URL.Path, "/ready") {
+		if s.logs != nil && !strings.HasPrefix(r.URL.Path, "/health") && !strings.HasPrefix(r.URL.Path, "/ready") &&
+			!strings.HasPrefix(r.URL.Path, "/rpc") {
 			s.logs("api", fmt.Sprintf("%s %s → handled", r.Method, r.URL.Path))
 		}
 	})

@@ -10,17 +10,19 @@ App(document.getElementById("app")!);
 // the update: if it rejects, the state change is still applied (procStatus
 // unchanged) — otherwise one failed call freezes every view.
 events.splashState.on((s) => {
-  void API.processStatus()
-    .catch((e) => {
+  void Promise.all([
+    API.processStatus().catch((e) => {
       console.error("processStatus:", e);
       return undefined;
-    })
-    .then((procStatus) => {
-      setState({
-        online: s.online,
-        model: s.model ?? "",
-        status: s.status ?? undefined,
-        ...(procStatus !== undefined ? { procStatus } : {}),
-      });
+    }),
+    API.loadProgress().catch(() => undefined),
+  ]).then(([procStatus, loadProgress]) => {
+    setState({
+      online: s.online,
+      model: s.model ?? "",
+      status: s.status ?? undefined,
+      ...(procStatus !== undefined ? { procStatus } : {}),
+      ...(loadProgress !== undefined ? { loadProgress } : {}),
     });
+  });
 });

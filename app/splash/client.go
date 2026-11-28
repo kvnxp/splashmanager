@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -529,6 +530,18 @@ func (a API) ProcessStatus() string {
 	return pm.Status()
 }
 
+// LoadProgress returns the stage of the current load, parsed from the
+// engine's log lines (starting | loading | warming + step/steps | ready).
+func (a API) LoadProgress() LoadProgress {
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return LoadProgress{Stage: "stopped"}
+	}
+	return pm.LoadProgress()
+}
+
 // ProcessError returns the last failure's engine output tail ("" when none) —
 // the UI shows it in the load-error modal.
 func (a API) ProcessError() string {
@@ -810,6 +823,11 @@ func (s *Service) poll(ctx context.Context) {
 		s.status = nil
 	}
 	if modelsErr == nil {
+		for i := range models {
+			// the engine names served models "local/<id>" (the --model value);
+			// the registry and the UI join on the bare id
+			models[i].ID = strings.TrimPrefix(models[i].ID, "local/")
+		}
 		s.models = models
 		for _, m := range models {
 			if m.Served {
@@ -829,6 +847,7 @@ func (s *Service) RunPollLoop(ctx context.Context, tick chan<- SplashState) {
 	t := time.NewTicker(2 * time.Second)
 	defer t.Stop()
 	s.poll(ctx)
+	s.markReady()
 	tick <- s.snapshot()
 	for {
 		select {
@@ -837,12 +856,25 @@ func (s *Service) RunPollLoop(ctx context.Context, tick chan<- SplashState) {
 		case <-t.C:
 			s.poll(ctx)
 			s.syncServed()
+			s.markReady()
 			select {
 			case tick <- s.snapshot():
 			case <-ctx.Done():
 				return
 			}
 		}
+	}
+}
+
+// markReady flips the managed process to "ready" once the engine reports
+// the requested model as served (the process itself never knows when the
+// engine finished loading).
+func (s *Service) markReady() {
+	s.mu.RLock()
+	online, model, pm := s.online, s.model, s.pm
+	s.mu.RUnlock()
+	if online && model != "" && pm != nil && pm.Serving() == model {
+		pm.SetReady()
 	}
 }
 

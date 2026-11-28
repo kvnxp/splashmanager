@@ -1,0 +1,1 @@
+# placeholder so `go:embed all:ui` always compiles; `bun run build:web` fills this with the built frontend

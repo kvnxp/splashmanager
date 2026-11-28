@@ -553,6 +553,15 @@ body {
 .model-actions { display: flex; align-items: center; gap: 0.375rem; flex-shrink: 0; }
 .model-actions .btn { padding: 0.25rem 0.625rem; font-size: 0.75rem; }
 
+/* Load progress bar (model row) */
+.progress { display: inline-block; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--fg) 15%, transparent); overflow: hidden; }
+.progress-bar { height: 100%; border-radius: 3px; background: var(--accent); transition: width 0.4s; }
+.progress-bar.indeterminate { width: 35%; animation: progress-slide 1.2s ease-in-out infinite; }
+@keyframes progress-slide {
+  0% { margin-left: -35%; }
+  100% { margin-left: 100%; }
+}
+
 .choice-field { display: flex; flex-direction: column; gap: 0.25rem; align-items: stretch; }
 .choice-field .select { width: 100%; }
 .choice-field .input { width: 100%; }

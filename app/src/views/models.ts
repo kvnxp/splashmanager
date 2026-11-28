@@ -68,6 +68,15 @@ async function doUnload() {
   }
 }
 
+function stageLabel(stage: string): string {
+  switch (stage) {
+    case "loading": return "Loading weights";
+    case "warming": return "Warming up";
+    case "ready": return "Ready";
+    default: return "Starting";
+  }
+}
+
 // Load/Unload action for the row — sits next to the served badge.
 function rowActions(m: Model): HTMLElement {
   const served = state.online && (state.models?.find((x: ModelInfo) => x.id === m.id)?.served ?? m.served);
@@ -76,7 +85,15 @@ function rowActions(m: Model): HTMLElement {
   // Disabling and failures: keep the button clickable so the user can retry.
   const starting = serving && state.procStatus === "starting";
   if (starting) {
-    actions.append(h("button", { class: "btn", disabled: true, "aria-label": "Loading model" }, "Starting…"));
+    // live progress from the engine's own log lines
+    const p = state.loadProgress;
+    const pct = p && p.steps > 0 ? Math.round((p.step / p.steps) * 100) : null;
+    const bar = h("div", { class: "progress", style: "width:120px", "aria-label": "Load progress" },
+      h("div", { class: `progress-bar${pct === null ? " indeterminate" : ""}`, style: pct !== null ? `width:${pct}%` : undefined }));
+    const pctLabel = pct !== null ? ` ${pct}%` : "";
+    actions.append(h("span", { class: "muted", style: "font-size:0.75rem" }, `${stageLabel(p?.stage ?? "starting")}…${pctLabel}`));
+    actions.append(bar);
+    actions.append(h("button", { class: "btn btn-danger", "aria-label": "Cancel load", onclick: (e: MouseEvent) => { e.stopPropagation(); void doUnload(); } }, "Cancel"));
     return actions;
   }
   if (served) {

@@ -67,7 +67,7 @@ async function apiSection() {
   };
 
   return settingsCard(
-    settingRow("Port", "The embedded relay listens here while the app is open. OpenAI clients: http://127.0.0.1:<port>/v1 — Anthropic clients: http://127.0.0.1:<port>.", portInput),
+    settingRow("Port", "The app's API (the router in front of the engine) listens here while the app is open. OpenAI clients: http://127.0.0.1:<port>/v1 — Anthropic clients: http://127.0.0.1:<port>. For network access, add an interface in the Network section.", portInput),
     settingRow("API key", "Required as a Bearer token by API clients. Empty turns authentication off (only safe on 127.0.0.1).",
       [keyInput, h("button", { class: "btn", onclick: () => { keyInput.value = crypto.randomUUID().replace(/-/g, "").slice(0, 32); } }, "Generate")]),
     settingRow("Apply", "Port and key changes take effect immediately after saving.", h("button", { class: "btn btn-primary", onclick: apply }, "Save")),
@@ -250,9 +250,10 @@ async function engineSection() {
   };
   void renderEngines();
 
-  // Port: the server binds here on load (== the Splash URL's port in the
-  // Network section). A load that finds it busy picks the next free port
-  // and saves that one.
+  // Port: the engine binds to 127.0.0.1 here on load (local only — the app
+  // polls it and the relay proxies requests to it). A load that finds it
+  // busy picks the next free port and saves that one. This row is the only
+  // place the engine's URL is edited.
   const base = await (async () => { try { return await API.splashBase(); } catch { return "http://127.0.0.1:8000"; } })();
   let port = 8000;
   try { port = Number(new URL(base).port) || 8000; } catch { /* default */ }
@@ -267,7 +268,16 @@ async function engineSection() {
       Toast(`Engine port: ${p}`);
     } catch (e) { alert(String(e)); }
   };
-  const portRow = settingRow("Port", "The port the Splash server binds to when a model loads. If it is in use, the next free port is picked and saved automatically.", portInput);
+  const testResult = h("span", {});
+  const testBtn = h("button", { class: "btn", onclick: async () => {
+    try {
+      await API.pingSplash((await API.splashBase()) || "http://127.0.0.1:8000");
+      testResult.replaceChildren(Badge("reachable", "ok"));
+    } catch {
+      testResult.replaceChildren(Badge("unreachable", "error"));
+    }
+  } }, "Test");
+  const portRow = settingRow("Port", "The port the Splash engine binds to when a model loads — local only (127.0.0.1); the app polls it and the API relay forwards requests here. If it is in use, the next free port is picked and saved automatically.", [portInput, testBtn, testResult]);
 
   // Allow downloads: when on, launches omit --offline so the first start can
   // fetch the model and its family's DFlash2 draft from the Hub.
@@ -302,39 +312,27 @@ async function engineSection() {
 }
 
 async function networkSection() {
-  let savedBase = "http://127.0.0.1:8000";
-  try {
-    const b = await API.splashBase();
-    if (b) savedBase = b;
-  } catch { /* not ready */ }
-  const urlInput = h("input", { class: "input input-wide", type: "text", value: savedBase, placeholder: "http://127.0.0.1:8000" }) as HTMLInputElement;
-  const result = h("span", {});
-
-  const test = async () => {
-    const saved = urlInput.value.trim() || "http://127.0.0.1:8000";
-    try {
-      await API.pingSplash(saved);
-      result.replaceChildren(Badge("reachable", "ok"));
-    } catch {
-      result.replaceChildren(Badge("unreachable", "error"));
-    }
-  };
+  // Where clients connect to the APP's API — derived from the API port
+  // (API section) and the listeners below; read-only. The engine's own
+  // local URL is edited in the Engine section.
+  let port = 8080;
+  try { port = (await API.apiConfig())?.port ?? 8080; } catch { /* default */ }
 
   const listeners = h("div", { class: "settings-card" });
   const renderListeners = async () => {
     const added = (await API.addedInterfaces()) ?? [];
     listeners.replaceChildren(
-      settingRow("127.0.0.1", "Loopback — always listening, only this Mac can connect.", Badge("listening", "ok")),
+      settingRow(`http://127.0.0.1:${port}`, "Loopback — always listening, only this Mac can connect.", Badge("listening", "ok")),
       ...added.map((ifc) =>
-        settingRow(ifc.ip, `${ifc.name} — the API is reachable from the network here. Set an API key in the API section first.`,
+        settingRow(`http://${ifc.ip}:${port}`, `${ifc.name} — the API is reachable from the network here. Set an API key in the API section first.`,
           [Badge("listening", "ok"),
-           h("button", { class: "btn btn-danger", onclick: async () => {
-             try {
-               await API.removeInterface(ifc.ip);
-               Toast(`Removed ${ifc.ip}`);
-               void renderListeners();
-             } catch (e) { alert(String(e)); }
-           } }, "Remove")])),
+            h("button", { class: "btn btn-danger", onclick: async () => {
+              try {
+                await API.removeInterface(ifc.ip);
+                Toast(`Removed ${ifc.ip}`);
+                void renderListeners();
+              } catch (e) { alert(String(e)); }
+            } }, "Remove")])),
       settingRow("Add interface", "Serve the API on one of this Mac's network interfaces.",
         h("button", { class: "btn", onclick: () => { void addInterfaceModal(renderListeners).then(openModal); } }, "Browse…")),
     );
@@ -342,15 +340,8 @@ async function networkSection() {
   void renderListeners();
 
   return h("div", {},
-    settingsCard(
-      settingRow("Splash URL", "Where Splash's HTTP surface lives. SplashManager polls it (health, status, metrics) and the embedded relay forwards requests here.",
-        [urlInput, h("button", { class: "btn", onclick: test }, "Test"), result]),
-      settingRow("Apply", "Saves the URL; the poller and relay pick it up within 2 seconds.",
-        h("button", { class: "btn btn-primary", onclick: async () => {
-          try { await API.setSplashBase(urlInput.value.trim() || "http://127.0.0.1:8000"); Toast("Splash URL saved"); } catch (e) { alert(String(e)); }
-        } }, "Save")),
-    ),
-    h("div", { class: "sidebar-section", style: "padding-left:0" }, "API LISTENERS"),
+    h("p", { class: "muted" }, "The app's router: clients connect to these URLs (OpenAI: URL/v1, Anthropic: URL). The engine's own URL is local-only and configured in the Engine section."),
+    h("div", { class: "sidebar-section", style: "padding-left:0" }, "API URLS"),
     listeners,
   );
 }
@@ -411,8 +402,8 @@ const GENERAL_CARDS: { title: string; rows: RowSpec[] }[] = [
         { value: "107374182400", label: "100 GB" },
         { value: "214748364800", label: "200 GB" },
       ], defaultLabel: "No limit · Default (0)" },
-      { key: "persistent_cache", label: "Persistent cache", desc: "Keep the SSD prefix cache across restarts. Off by default — the cache dir only applies when this is on.", kind: "select", choices: [{ value: "on", label: "On" }, { value: "off", label: "Off" }], defaultLabel: "Off · Default" },
-      { key: "cache_dir", label: "Cache dir", desc: "Where the SSD prefix cache lives. Empty = ~/splashmanager/cache (the app data dir, next to the database).", kind: "text", placeholder: "/path/to/cache" },
+      { key: "persistent_cache", label: "Persistent cache", desc: "Keep the SSD prefix cache across restarts, under the app data dir. On by default — off moves the cache to the system temp dir, where the engine has no flag to relocate it.", kind: "select", choices: [{ value: "on", label: "On" }, { value: "off", label: "Off (system temp)" }], defaultLabel: "On · App default" },
+      { key: "cache_dir", label: "Cache dir", desc: "Where the SSD prefix cache lives (applies with Persistent cache on; with it off the engine uses its system temp). Empty = ~/splashmanager/cache (the app data dir, next to the database).", kind: "text", placeholder: "/path/to/cache" },
     ],
   },
 ];

@@ -73,6 +73,14 @@ export interface Line {
   text: string;
 }
 
+/** LoadProgress is the engine load's progress, parsed from its log lines. */
+export interface LoadProgress {
+  /** starting | loading | warming | ready */
+  stage: string;
+  step: number;
+  steps: number;
+}
+
 /** MemoryAccount is one account of the engine's memory ledger. */
 export interface MemoryAccount {
   name: string;
@@ -237,6 +245,11 @@ export const API = {
   listInterfaces: bind<[], Iface[]>("API.ListInterfaces", () => []),
   /** LoadModel starts (or restarts) the Splash server process with a model. */
   loadModel: bind<[string], string>("API.LoadModel", (modelID: string) => [modelID]),
+  /**
+   * LoadProgress returns the stage of the current load, parsed from the
+   * engine's log lines (starting | loading | warming + step/steps | ready).
+   */
+  loadProgress: bind<[], LoadProgress>("API.LoadProgress", () => []),
   /**
    * MachineMemory returns the machine's total RAM in bytes (sysctl
    * hw.memsize), 0 when it cannot be read — used for the Memory-limit presets.

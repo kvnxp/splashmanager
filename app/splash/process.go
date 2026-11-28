@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"splashmanager/store"
@@ -47,9 +48,19 @@ type ProcessManager struct {
 	loadID  string // model id being served, "" when none
 	status  string // stopped | starting | ready | failed
 	lastErr string // last failure's engine output tail (for the UI error modal)
+	stage   string // load stage from the engine's log lines: starting | loading | warming | ready
+	warmN   int    // "Warming up · N of M steps"
+	warmM   int
 	cancel  context.CancelFunc
 	quit    chan struct{}
 	logSink func(line string)
+}
+
+// LoadProgress is the engine load's progress, parsed from its log lines.
+type LoadProgress struct {
+	Stage string `json:"stage"` // starting | loading | warming | ready
+	Step  int    `json:"step"`
+	Steps int    `json:"steps"`
 }
 
 func NewProcessManager(svc *Service, st *store.Store) *ProcessManager {
@@ -99,6 +110,63 @@ func (p *ProcessManager) Serving() string {
 	return p.loadID
 }
 
+// LoadProgress returns the stage parsed from the engine's log lines.
+func (p *ProcessManager) LoadProgress() LoadProgress {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return LoadProgress{Stage: p.stage, Step: p.warmN, Steps: p.warmM}
+}
+
+// SetReady flips the process to "ready" (the poll loop calls it once the
+// engine reports the requested model served).
+func (p *ProcessManager) SetReady() {
+	p.mu.Lock()
+	if p.status == "starting" {
+		p.status = "ready"
+		p.stage = "ready"
+	}
+	p.mu.Unlock()
+}
+
+// noteProgress tracks the load stage from the engine's own log lines.
+// Lines may carry the launcher's "HH:MM:SS " prefix — strip it first.
+func (p *ProcessManager) noteProgress(raw string) {
+	line := raw
+	if i := strings.IndexByte(raw, ' '); i >= 0 && len(raw[:i]) == 8 {
+		line = raw[i+1:]
+	}
+	switch {
+	case strings.HasPrefix(line, "Loading ·"):
+		p.setStage("loading", 0, 0)
+	case strings.HasPrefix(line, "Weights loaded in"):
+		p.setStage("warming", 0, 0)
+	case strings.HasPrefix(line, "Ready ·"):
+		p.setStage("ready", 0, 0)
+	case strings.HasPrefix(line, "Warming up ·"):
+		if n, m, ok := parseWarmSteps(line); ok {
+			p.setStage("warming", n, m)
+		}
+	}
+}
+
+func (p *ProcessManager) setStage(stage string, n, m int) {
+	p.mu.Lock()
+	p.stage, p.warmN, p.warmM = stage, n, m
+	p.mu.Unlock()
+}
+
+// parseWarmSteps reads "Warming up · N of M steps".
+func parseWarmSteps(line string) (int, int, bool) {
+	rest := strings.TrimPrefix(line, "Warming up · ")
+	nStr, mStr, ok := strings.Cut(rest, " of ")
+	if !ok {
+		return 0, 0, false
+	}
+	n, err1 := strconv.Atoi(nStr)
+	m, err2 := strconv.Atoi(strings.TrimSuffix(mStr, " steps"))
+	return n, m, err1 == nil && err2 == nil
+}
+
 // LoadModel (re)starts the server with the model id from the registry.
 // Restart-on-failure with backoff, up to 2 consecutive failures before
 // giving up (the docs' quarantine pattern, simplified).
@@ -128,14 +196,14 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	}
 	args := buildServeArgs(modelID, m.Path, ovr.Flags, gl, port)
 	args = append(launchArgs, args...)
+	p.stop() // any previous process first (stop sets "stopped")
 	p.mu.Lock()
 	p.loadID = modelID
 	p.status = "starting"
 	p.lastErr = ""
+	p.stage, p.warmN, p.warmM = "starting", 0, 0
 	bin := launchBin
 	p.mu.Unlock()
-
-	p.stop()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	p.mu.Lock()
@@ -163,11 +231,15 @@ func (p *ProcessManager) UnloadModel() error {
 	return nil
 }
 
-// stop kills any current process.
+// stop kills the current process group — the launcher AND the engine child
+// it spawned (killing only the launcher orphaned the engine, which kept
+// holding the port and the next load silently got a different one).
+// run()'s cmd.Wait reaps the launcher; stop itself never waits on I/O.
 func (p *ProcessManager) stop() {
 	p.mu.Lock()
 	cmd, cancel, quit := p.cmd, p.cancel, p.quit
 	p.cmd, p.cancel = nil, nil
+	p.status = "stopped"
 	p.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -176,8 +248,7 @@ func (p *ProcessManager) stop() {
 		close(quit)
 	}
 	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 }
 
@@ -201,6 +272,8 @@ func (p *ProcessManager) run(bin string, args []string, ctx context.Context, qui
 		}
 
 		cmd := exec.CommandContext(ctx, bin, args...)
+		// own process group, so stop() can kill launcher + engine child
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		// ensure the cache dir exists (the engine may expect it)
 		for i, a := range args {
 			if a == "--cache-dir" && i+1 < len(args) {
@@ -299,8 +372,10 @@ func (p *ProcessManager) streamLogs(r io.Reader, quit chan struct{}, done chan s
 			return
 		default:
 		}
+		line := sc.Text()
+		p.noteProgress(line)
 		if p.logSink != nil {
-			p.logSink(sc.Text())
+			p.logSink(line)
 		}
 	}
 }
@@ -461,6 +536,18 @@ func buildServeArgs(modelID, modelPath string, overrideFlags map[string]any, lau
 		args = append(args, "--max-context", v)
 	}
 
+	// SSD cache: the engine has no flag to relocate its temporary cache
+	// (system temp), and it refuses --cache-dir without --persistent-cache.
+	// App default: persistent, under the app data dir — the only way to keep
+	// the cache out of /var/folders. An explicit "off" still means no flags.
+	appPersistent := get("persistent_cache")
+	if appPersistent == "" {
+		appPersistent = "on"
+	}
+	if appPersistent == "on" && get("max_cache_disk") == "0" {
+		appPersistent = "off" // the engine refuses persistent without the SSD cache
+	}
+
 	// everything else by name, sorted for deterministic argv
 	keys := make([]string, 0, len(serveFlags))
 	for k := range serveFlags {
@@ -474,18 +561,21 @@ func buildServeArgs(modelID, modelPath string, overrideFlags map[string]any, lau
 		}
 		v := get(k)
 		if k == "cache_dir" {
-			if get("persistent_cache") != "on" {
-				continue // --cache-dir requires --persistent-cache on
+			if appPersistent != "on" {
+				continue
 			}
 			if v == "" {
 				v = filepath.Join(store.DataDir(), "cache") // next to the database
 			}
 		}
+		if k == "persistent_cache" && v == "" {
+			v = appPersistent // app default
+		}
 		if v == "" {
 			continue
 		}
 		if k == "persistent_cache" && v != "on" {
-			continue // serve's default is off; only "on" needs the flag
+			continue // only "on" needs the flag
 		}
 		args = append(args, flag, v)
 	}

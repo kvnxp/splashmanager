@@ -53,6 +53,9 @@ func main() {
 	}
 	relay := apiserver.New(st, svc.RelayBase)
 	relay.SetLogSink(logs.Push)
+	// The web UI (served at the relay's root) calls these same methods over
+	// the network bridge.
+	relay.RPC().Register("API", svc.API())
 	if err := svc.SetRelay(relay); err != nil {
 		log.Println("api relay:", err) // app still runs; UI shows the error
 	}
@@ -61,6 +64,21 @@ func main() {
 	// First scan of the configured folders (models upsert into the registry
 	// the relay's /models serves).
 	go func() { _, _ = svc.API().ScanAll() }()
+
+	// The WhenReady callback runs on the main thread and returns right away,
+	// so anything it defers (ctx cancel, unsubscribe) dies with it: the poll
+	// loop and the window log stream must live in the main scope instead.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	logCh := logs.Subscribe()
+	defer logs.Unsubscribe(logCh)
+	webLogCh := logs.Subscribe()
+	defer logs.Unsubscribe(webLogCh)
+	go func() {
+		for l := range webLogCh {
+			relay.Publish("logLine", l) // web-UI clients
+		}
+	}()
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
@@ -75,12 +93,11 @@ func main() {
 		})
 		_ = win
 
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
 		tick := make(chan splash.SplashState, 1)
 		go svc.RunPollLoop(ctx, tick)
 		go func() {
 			for st := range tick {
+				relay.Publish("splashState", st) // web-UI clients
 				// an emit before the page finishes loading must not kill the
 				// poll loop — drop the tick and keep pumping
 				if SplashStateEvent.Emit(win, st) != nil {
@@ -88,8 +105,6 @@ func main() {
 				}
 			}
 		}()
-		logCh := logs.Subscribe()
-		defer logs.Unsubscribe(logCh)
 		go func() {
 			var lastFail time.Time
 			for l := range logCh {

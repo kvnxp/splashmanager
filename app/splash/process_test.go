@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -53,10 +52,26 @@ func TestBuildServeArgs(t *testing.T) {
 }
 
 func TestBuildServeArgsDefaults(t *testing.T) {
+	// the app default keeps the SSD cache persistent under the app data dir
+	// (the engine has no flag to relocate its temporary cache)
 	args := buildServeArgs("m", "/models/y", nil, nil, 8123)
-	want := []string{"serve", "--model", "local/m", "--model-dir", "/models/y", "--port", "8123", "--offline"}
-	if !slices.Equal(args, want) {
-		t.Errorf("args mismatch\n got: %q\nwant: %q", args, want)
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"serve --model local/m --model-dir /models/y --port 8123 --offline",
+		"--persistent-cache on",
+		"--cache-dir " + filepath.Join(store.DataDir(), "cache"),
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in %q", want, args)
+		}
+	}
+}
+
+func TestBuildServeArgsCacheDisabledByQuotaZero(t *testing.T) {
+	// the engine refuses --persistent-cache with the SSD cache turned off
+	joined := strings.Join(buildServeArgs("m", "/models/y", nil, map[string]string{"max_cache_disk": "0"}, 8000), " ")
+	if strings.Contains(joined, "--persistent-cache") || strings.Contains(joined, "--cache-dir") {
+		t.Errorf("persistent cache passed with max_cache_disk 0: %q", joined)
 	}
 }
 
@@ -200,5 +215,43 @@ func TestTailBuf(t *testing.T) {
 	_, _ = tb.Write([]byte("0123456789abcdefx\n")) // overflows: trims to whole lines
 	if got = tb.String(); len(got) > 24 || got[len(got)-1] != '\n' {
 		t.Fatalf("tail not trimmed to whole lines: %q", got)
+	}
+}
+
+func TestParseWarmSteps(t *testing.T) {
+	if n, m, ok := parseWarmSteps("Warming up · 3 of 12 steps"); !ok || n != 3 || m != 12 {
+		t.Fatalf("got %d %d %v", n, m, ok)
+	}
+	// the launcher's time prefix is stripped by noteProgress, not here
+	if _, _, ok := parseWarmSteps("13:17:23 Warming up · 11 of 12 steps"); ok {
+		t.Fatal("expected no parse on prefixed line")
+	}
+	if _, _, ok := parseWarmSteps("Warming up · x of y steps"); ok {
+		t.Fatal("expected no parse")
+	}
+}
+
+func TestNoteProgress(t *testing.T) {
+	p := &ProcessManager{stage: "starting"}
+	p.noteProgress("Loading · local/x")
+	if got := p.LoadProgress().Stage; got != "loading" {
+		t.Fatalf("stage = %q", got)
+	}
+	p.noteProgress("13:17:21 Weights loaded in 6.56 s.")
+	if got := p.LoadProgress().Stage; got != "warming" {
+		t.Fatalf("stage = %q", got)
+	}
+	p.noteProgress("13:17:23 Warming up · 5 of 12 steps")
+	if lp := p.LoadProgress(); lp.Stage != "warming" || lp.Step != 5 || lp.Steps != 12 {
+		t.Fatalf("got %+v", lp)
+	}
+	p.noteProgress("Ready · local/x · context 256K · http://127.0.0.1:8005")
+	if got := p.LoadProgress().Stage; got != "ready" {
+		t.Fatalf("stage = %q", got)
+	}
+	// unrelated lines must not change the stage
+	p.noteProgress("Decode step costs of 1 lane ...")
+	if got := p.LoadProgress().Stage; got != "ready" {
+		t.Fatalf("stage changed to %q", got)
 	}
 }
