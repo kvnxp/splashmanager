@@ -4,6 +4,7 @@ import { state, onStateChange } from "./state";
 import { StatusDot } from "./components/status-dot";
 import { DashboardView } from "./views/dashboard";
 import { ModelsView } from "./views/models";
+import { DownloadView } from "./views/downloads";
 import { ProfilesView } from "./views/profiles";
 import { LogsView } from "./views/logs";
 import { IntegrationsView } from "./views/integrations";
@@ -12,6 +13,7 @@ import { SettingsView, type SettingsSection } from "./views/settings";
 const ICONS: Record<string, string> = {
   dashboard: '<circle cx="8" cy="8" r="6.2"/><path d="M8 4.8v3.2l2 1.6"/>',
   models: '<path d="M8 1.8 13.8 5v6L8 14.2 2.2 11V5Z"/><path d="M2.2 5 8 8.2 13.8 5M8 8.2v6"/>',
+  downloads: '<path d="M8 2.2v7"/><path d="M5.2 6.6 8 9.4l2.8-2.8"/><path d="M3.2 13.6h9.6"/>',
   profiles: '<path d="M2.5 5h7M12.5 5h1M2.5 11h1M6.5 11h7"/><circle cx="10.7" cy="5" r="1.7"/><circle cx="4.7" cy="11" r="1.7"/>',
   logs: '<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5 6h6M5 8.5h6M5 11h3.5"/>',
   integrations: '<path d="M6.5 9.5 3 6.5a2.2 2.2 0 0 1 3-3l3 3.2M9.5 6.5 13 9.5a2.2 2.2 0 0 1-3 3l-3-3.2"/>',
@@ -20,7 +22,7 @@ const ICONS: Record<string, string> = {
 
 const GROUPS: { label: string; items: { id: string; label: string; view: () => HTMLElement }[] }[] = [
   { label: "Server", items: [{ id: "dashboard", label: "Dashboard", view: () => DashboardView() }] },
-  { label: "Models", items: [{ id: "models", label: "Models", view: () => ModelsView() }, { id: "profiles", label: "Profiles", view: () => ProfilesView() }] },
+  { label: "Models", items: [{ id: "models", label: "Models", view: () => ModelsView() }, { id: "downloads", label: "Download", view: () => DownloadView() }, { id: "profiles", label: "Profiles", view: () => ProfilesView() }] },
   {
     label: "App",
     items: [

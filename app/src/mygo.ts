@@ -36,6 +36,15 @@ export interface Distribution {
   samples: number;
 }
 
+/**
+ * DownloadKeys are the provider tokens (empty = unset). Public models list
+ * without a token; a token adds private repos and higher rate limits.
+ */
+export interface DownloadKeys {
+  hf: string;
+  modelscope: string;
+}
+
 /** EngineInfo describes the configured splash binary. */
 export interface EngineInfo {
   path: string;
@@ -124,6 +133,19 @@ export interface Model {
   format: string;
   scanned_ms: number;
   served: boolean;
+}
+
+/**
+ * ModelEntry is one model from a download provider's list (HuggingFace or
+ * ModelScope); the Download view renders it.
+ */
+export interface ModelEntry {
+  id: string;
+  /** secondary line (task/pipeline, license) */
+  sub: string;
+  /** bytes, 0 when the provider does not report it */
+  size: number;
+  downloads: number;
 }
 
 /** ModelInfo is one entry of GET /v1/models. */
@@ -234,6 +256,8 @@ export const API = {
   defaultProfile: bind<[], string>("API.DefaultProfile", () => []),
   /** DeleteProfile removes a profile and its assignments. */
   deleteProfile: bind<[string], void>("API.DeleteProfile", (id: string) => [id]),
+  /** DownloadKeys returns the stored provider tokens (empty when unset). */
+  downloadKeys: bind<[], DownloadKeys>("API.DownloadKeys", () => []),
   /**
    * EngineInstallStatus returns "" when idle, else the current or last install
    * phase.
@@ -274,11 +298,15 @@ export const API = {
   latestEngineVersion: bind<[], string>("API.LatestEngineVersion", () => []),
   /** LaunchOptions returns the general launch options (Settings → General). */
   launchOptions: bind<[], Record<string, string>>("API.LaunchOptions", () => []),
+  /** ListHFModels returns one page of HuggingFace models, most-downloaded first. */
+  listHFModels: bind<[], ModelEntry[]>("API.ListHFModels", () => []),
   /**
    * ListInterfaces returns the machine's interfaces with their IPs (for the
    * Network settings: pick where the relay listens).
    */
   listInterfaces: bind<[], Iface[]>("API.ListInterfaces", () => []),
+  /** ListModelScopeModels returns one page of ModelScope models, most-downloaded first. */
+  listModelScopeModels: bind<[], ModelEntry[]>("API.ListModelScopeModels", () => []),
   /** LoadModel starts (or restarts) the Splash server process with a model. */
   loadModel: bind<[string], string>("API.LoadModel", (modelID: string) => [modelID]),
   /**
@@ -360,6 +388,8 @@ export const API = {
   setDefaultFolder: bind<[number], void>("API.SetDefaultFolder", (id: number) => [id]),
   /** SetDefaultProfile sets the general default profile id ("" = none). */
   setDefaultProfile: bind<[string], void>("API.SetDefaultProfile", (id: string) => [id]),
+  /** SetDownloadKeys persists the provider tokens (empty clears one). */
+  setDownloadKeys: bind<[string, string], void>("API.SetDownloadKeys", (hf: string, modelscope: string) => [hf, modelscope]),
   /** SetModelProfile assigns (or clears, with ""/"general") a model's profile. */
   setModelProfile: bind<[string, string], void>("API.SetModelProfile", (modelID: string, profileID: string) => [modelID, profileID]),
   /** SetOverride persists the per-model serve-option overrides. */
