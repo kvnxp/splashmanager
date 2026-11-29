@@ -264,13 +264,67 @@ func (p *ProcessManager) stop() {
 	if cmd != nil && cmd.Process != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
+	// the persisted PID kills a process run() has not exposed in p.cmd yet
+	// (mid-start) and is the last resort when the in-memory cmd is gone;
+	// the setting is cleared either way so the next start sees no orphan
+	if p.st != nil {
+		if pidStr, _ := p.st.GetSetting("engine_pid"); pidStr != "" {
+			if pid, err := strconv.Atoi(pidStr); err == nil {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+			}
+			_ = p.st.SetSetting("engine_pid", "")
+		}
+	}
+}
+
+// killOrphanEngine reclaims an engine that outlived a previous session of
+// this app (a crash or a forced kill skips the quit handlers) — called at
+// startup, before the next load would find the engine's port taken.
+func (p *ProcessManager) killOrphanEngine() {
+	if p.st == nil {
+		return
+	}
+	pidStr, _ := p.st.GetSetting("engine_pid")
+	if pidStr == "" {
+		return
+	}
+	pid, err := strconv.Atoi(pidStr)
+	if err != nil || !isSplashProcess(pid) {
+		// gone, or a recycled PID belonging to another program:
+		// drop the stale reference without killing anything
+		_ = p.st.SetSetting("engine_pid", "")
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	_ = p.st.SetSetting("engine_pid", "")
+	log.Printf("killed engine left by a previous session (pid %s)", pidStr)
+	p.logf("killed engine left by a previous session (pid %s)", pidStr)
+}
+
+// isSplashProcess reports whether pid is a splash launcher or engine — the
+// guard against SIGKILLing an unrelated program that recycled the PID.
+func isSplashProcess(pid int) bool {
+	out, err := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return false // no such process
+	}
+	cmd := strings.ToLower(string(out))
+	return strings.Contains(cmd, "splash") || strings.Contains(cmd, "launcher.py")
 }
 
 // run starts `splash serve --model <dir>` and supervises it: backoff
 // restarts (1 s, 2 s, 4 s…), give up after 2 consecutive failures, status
 // transitions surfaced through Service state.
 func (p *ProcessManager) run(bin string, args []string, ctx context.Context, quit chan struct{}) {
+	pid := 0
 	defer func() {
+		if pid != 0 && p.st != nil {
+			// only clear if still ours — a restart has already written a
+			// newer PID by the time this deferred run exits
+			if saved, _ := p.st.GetSetting("engine_pid"); saved == strconv.Itoa(pid) {
+				_ = p.st.SetSetting("engine_pid", "")
+			}
+		}
 		p.mu.Lock()
 		if p.deadCh != nil {
 			close(p.deadCh)
@@ -327,6 +381,13 @@ func (p *ProcessManager) run(bin string, args []string, ctx context.Context, qui
 		// the exact argv a failed load ran with (draft, context, … flags)
 		p.logf("$ %s %s", bin, strings.Join(args, " "))
 		startErr := cmd.Start()
+		if startErr == nil && p.st != nil {
+			// the PID (= the process-group id, Setpgid) lets the app's exit
+			// — and the next start, after a crash or forced kill — find and
+			// kill the engine even when no in-memory cmd remains
+			pid = cmd.Process.Pid
+			_ = p.st.SetSetting("engine_pid", strconv.Itoa(pid))
+		}
 		if startErr != nil {
 			log.Println("splash start:", startErr)
 			p.logf("failed to start splash: %v", startErr)

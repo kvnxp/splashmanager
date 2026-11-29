@@ -96,8 +96,14 @@ func main() {
 			URL:             "/",
 		})
 		// X hides the window: the app lives in the menu bar. The Dock icon
-		// brings the window back.
+		// brings the window back. Only a real quit may close the window —
+		// prepareQuit closes the windows through OnClose, so an
+		// unconditional PreventDefault would cancel the quit itself.
+		quitting := false
 		win.OnClose(func(e *mygo.CloseEvent) {
+			if quitting {
+				return
+			}
 			e.PreventDefault()
 			win.Hide()
 		})
@@ -129,7 +135,11 @@ func main() {
 				{ID: "settings", Label: "Settings", Click: openView("settings")},
 				mygo.Separator(),
 				{ID: "quit", Label: "Quit", Click: func(*mygo.MenuItem, *mygo.Window) {
-					mygo.App.Exit(0) // OnBeforeQuit unloads the model
+					// Quit() runs the quit sequence — OnBeforeQuit unloads
+					// the model; Exit() would terminate the process without
+					// any quit events and orphan the engine
+					quitting = true
+					mygo.App.Quit()
 				}},
 			}))
 		} else {

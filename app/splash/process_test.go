@@ -4,10 +4,12 @@ import (
 	"context"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -346,6 +348,112 @@ func TestParseWarmSteps(t *testing.T) {
 	}
 	if _, _, ok := parseWarmSteps("Warming up · x of y steps"); ok {
 		t.Fatal("expected no parse")
+	}
+}
+
+func TestRunPersistsEnginePID(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	pm := &ProcessManager{svc: NewService("http://127.0.0.1:1"), st: st, status: "stopped"}
+	script := filepath.Join(t.TempDir(), "e.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 30\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go pm.run(script, nil, ctx, make(chan struct{}))
+
+	var pidStr string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		pidStr, _ = st.GetSetting("engine_pid")
+		if pidStr != "" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if pidStr == "" {
+		t.Fatal("engine_pid not persisted after the launcher started")
+	}
+	pm.stop()
+	pid, _ := strconv.Atoi(pidStr)
+	// the process dies, and the reference is cleared (stop clears it; the
+	// supervisor's defer must not clobber a PID a newer run wrote)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && syscall.Kill(pid, 0) == nil {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := syscall.Kill(pid, 0); err == nil {
+		t.Fatal("process still alive after stop")
+	}
+	if saved, _ := st.GetSetting("engine_pid"); saved != "" {
+		t.Fatalf("engine_pid not cleared after stop: %q", saved)
+	}
+}
+
+func TestKillOrphanEngine(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	pm := &ProcessManager{st: st}
+
+	// a live process that looks like the splash launcher: killed
+	script := filepath.Join(dir, "splash")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 30\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	orphan := exec.Command(script)
+	orphan.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := orphan.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSetting("engine_pid", strconv.Itoa(orphan.Process.Pid)); err != nil {
+		t.Fatal(err)
+	}
+	// Wait reaps the orphan; it returns as soon as the SIGKILL lands (and
+	// blocks for the full sleep if the kill was missed)
+	reaped := make(chan struct{})
+	go func() { _ = orphan.Wait(); close(reaped) }()
+	pm.killOrphanEngine()
+	select {
+	case <-reaped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("orphan still alive after killOrphanEngine")
+	}
+	if saved, _ := st.GetSetting("engine_pid"); saved != "" {
+		t.Fatalf("engine_pid not cleared: %q", saved)
+	}
+
+	// an unrelated process holding the recycled PID: never killed
+	other := exec.Command("sleep", "30")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer other.Process.Kill()
+	if err := st.SetSetting("engine_pid", strconv.Itoa(other.Process.Pid)); err != nil {
+		t.Fatal(err)
+	}
+	pm.killOrphanEngine()
+	if err := syscall.Kill(other.Process.Pid, 0); err != nil {
+		t.Fatal("killOrphanEngine killed an unrelated process")
+	}
+	if saved, _ := st.GetSetting("engine_pid"); saved != "" {
+		t.Fatalf("stale pid not cleared: %q", saved)
+	}
+
+	// a dead pid: the reference is only cleared
+	if err := st.SetSetting("engine_pid", "999999"); err != nil {
+		t.Fatal(err)
+	}
+	pm.killOrphanEngine()
+	if saved, _ := st.GetSetting("engine_pid"); saved != "" {
+		t.Fatalf("dead pid not cleared: %q", saved)
 	}
 }
 

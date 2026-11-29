@@ -172,6 +172,9 @@ func (s *Service) SetStore(st *store.Store) {
 	s.pm = NewProcessManager(s, st)
 	s.pm.SetLogSink(func(text string) { s.pushLog("engine", text) })
 	s.mu.Unlock()
+	// an engine that outlived the previous app session (crash, forced
+	// kill) must not keep its port or weights: reclaim it by persisted PID
+	s.pm.killOrphanEngine()
 }
 
 // SetRelay attaches the embedded API relay and starts it.
