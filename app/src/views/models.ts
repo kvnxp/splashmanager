@@ -9,6 +9,20 @@ import { bytes, stageLabel } from "../format";
 import type { Model, ModelInfo } from "../mygo";
 import { API } from "../mygo";
 
+// isDraft marks a DFlash2 draft (the same pattern the detail modal uses
+// for draft candidates).
+function isDraft(m: Model): boolean {
+  return /dflash2|draft/i.test(m.id + " " + m.path);
+}
+
+// formatBadge: the model kind at a glance — DFlash2 draft, MLX or GGUF.
+function formatBadge(m: Model) {
+  if (isDraft(m)) return Badge("draft", "neutral");
+  if (m.format === "mlx") return Badge("MLX", "neutral");
+  if (m.format === "gguf") return Badge("GGUF", "neutral");
+  return null;
+}
+
 function servedBadge(m: Model) {
   // the managed process owns this model: trust it — the engine's /v1/models
   // id may not match the registry id, which would show a lying "not loaded"
@@ -113,8 +127,46 @@ function rowActions(m: Model): HTMLElement {
   return actions;
 }
 
+const KINDS = [
+  { id: "all", label: "All" },
+  { id: "mlx", label: "MLX" },
+  { id: "gguf", label: "GGUF" },
+  { id: "draft", label: "DRAFT" },
+] as const;
+type KindID = (typeof KINDS)[number]["id"];
+
+// kindOf buckets a model for the filter chips; a draft is its own category
+// (a draft is usually also MLX, but the MLX chip should exclude it).
+function kindOf(m: Model): KindID {
+  if (isDraft(m)) return "draft";
+  if (m.format === "gguf") return "gguf";
+  if (m.format === "mlx") return "mlx";
+  return "all";
+}
+
 export function ModelsView(): HTMLElement {
   const list = h("div", { class: "model-list" });
+  let kind: KindID = "all";
+
+  const search = h("input", { class: "input", type: "search", placeholder: "Search models…", "aria-label": "Search models" }) as HTMLInputElement;
+  const kindBtns = KINDS.map((k) =>
+    h("button", { class: "tab", role: "tab", "aria-selected": "false", onclick: () => { kind = k.id; setKinds(); void render(); } }, k.label));
+  const setKinds = () => {
+    KINDS.forEach((k, i) => {
+      const b = kindBtns[i];
+      if (!b) return; // parallel arrays: same length
+      b.classList.toggle("tab-active", k.id === kind);
+      b.setAttribute("aria-selected", String(k.id === kind));
+    });
+  };
+
+  const matches = (m: Model) => {
+    if (kind !== "all" && kindOf(m) !== kind) return false;
+    const q = search.value.trim().toLowerCase();
+    if (!q) return true;
+    return `${m.id} ${m.family ?? ""} ${m.quant ?? ""}`.toLowerCase().includes(q);
+  };
+
   const root = h(
     "section",
     { class: "view" },
@@ -137,13 +189,22 @@ export function ModelsView(): HTMLElement {
         ),
       ),
     ),
+    h("div", { class: "model-toolbar" },
+      search,
+      h("div", { class: "tabs", role: "tablist" }, ...kindBtns),
+    ),
     list,
   );
 
   const render = async () => {
-    const models = (await API.knownModels()) ?? [];
-    if (models.length === 0) {
+    const all = (await API.knownModels()) ?? [];
+    if (all.length === 0) {
       list.replaceChildren(h("div", { class: "placeholder" }, "No models. Click the folder button (top right) to add a folder of models, then Rescan."));
+      return;
+    }
+    const models = all.filter(matches);
+    if (models.length === 0) {
+      list.replaceChildren(h("div", { class: "placeholder" }, "No models match the current filter or search."));
       return;
     }
     list.replaceChildren(
@@ -157,7 +218,8 @@ export function ModelsView(): HTMLElement {
               if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void detailModal(m).then(openModal); }
             },
           },
-          h("div", { class: "model-main" }, h("div", { class: "model-name" }, m.id), h("div", { class: "model-sub muted" }, `${m.format || "?"} · ${m.family || "unknown family"} · ${m.quant || "—"}`)),
+          h("div", { class: "model-main" }, h("div", { class: "model-name" }, m.id), h("div", { class: "model-sub muted" }, `${m.family || "unknown family"} · ${m.quant || "—"}`)),
+          formatBadge(m),
           h("div", { class: "model-side muted" }, bytes(m.size)),
           servedBadge(m),
           procBadge(m),
@@ -168,6 +230,8 @@ export function ModelsView(): HTMLElement {
   };
 
   const refresh = () => { void render(); };
+  search.oninput = refresh;
+  setKinds();
   onStateChange(refresh);
   void render();
   return root;
