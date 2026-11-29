@@ -98,7 +98,15 @@ async function doUnload() {
 
 
 // Load/Unload action for the row — sits next to the served badge.
-function rowActions(m: Model): HTMLElement {
+function trashIcon() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("class", "btn-svg");
+  svg.innerHTML = '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8a1 1 0 0 0 1 .9h4a1 1 0 0 0 1-.9l.5-8"/><path d="M6.8 7v3.5M9.2 7v3.5"/>';
+  return svg;
+}
+
+function rowActions(m: Model, refresh: () => void): HTMLElement {
   const served = state.online && (state.models?.find((x: ModelInfo) => x.id === m.id)?.served ?? m.served);
   const serving = servingOrLoading(m);
   const actions = h("div", { class: "model-actions" });
@@ -124,7 +132,30 @@ function rowActions(m: Model): HTMLElement {
   }
   const failed = serving && state.procStatus === "failed";
   actions.append(h("button", { class: "btn btn-primary", "aria-label": `Load ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void doLoad(m); } }, failed ? "Retry" : "Load"));
+  actions.append(h("button", { class: "btn", title: `Delete ${m.id}`, "aria-label": `Delete ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void confirmDelete(m, refresh); } }, trashIcon()));
   return actions;
+}
+
+// confirmDelete shows the delete confirmation; on confirm it calls the API
+// and refreshes the list (the registry refresh drops the row once deleted).
+async function confirmDelete(m: Model, refresh: () => void) {
+  const body = h("div", {},
+    h("p", { style: "margin:0 0 8px" }, `Delete "${m.id}" permanently?`),
+    h("p", { class: "muted", style: "margin:0 0 10px" }, `Files: ${m.path} · ${bytes(m.size)}`),
+    h("div", { class: "row", style: "justify-content:flex-end" },
+      h("button", { class: "btn", onclick: () => { void m2.close(); } }, "Cancel"),
+      h("button", { class: "btn btn-danger", onclick: async () => {
+        try {
+          await API.deleteModel(m.id);
+          Toast("Deleted");
+          m2.close();
+          refresh();
+        } catch (e) { alert(String(e)); }
+      } }, "Delete"),
+    ),
+  );
+  const m2 = Modal(`Delete ${m.id}`, body);
+  void openModal(m2);
 }
 
 const KINDS = [
@@ -223,7 +254,7 @@ export function ModelsView(): HTMLElement {
           h("div", { class: "model-side muted" }, bytes(m.size)),
           servedBadge(m),
           procBadge(m),
-          rowActions(m),
+          rowActions(m, refresh),
         ),
       ),
     );

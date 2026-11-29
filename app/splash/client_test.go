@@ -1,0 +1,79 @@
+package splash
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"splashmanager/store"
+)
+
+func TestDeleteModelGuardsAndDeletes(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := NewService("http://127.0.0.1:1")
+	svc.SetStore(st)
+	api := svc.API()
+
+	modelDir := filepath.Join(dir, "mymodel")
+	if err := os.MkdirAll(modelDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelDir, "config.json"), []byte(`{"model_type":"test","quantization":{"bits":4}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddFolder(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertModel(store.Model{ID: "mymodel", Path: modelDir, Format: "mlx", Family: "test", Quant: "4-bit", Size: 10}); err != nil {
+		t.Fatal(err)
+	}
+
+	// a model the managed engine is serving: refused
+	pm := svc.pm
+	pm.mu.Lock()
+	pm.status, pm.loadID = "ready", "mymodel"
+	pm.mu.Unlock()
+	if err := api.DeleteModel("mymodel"); err == nil {
+		t.Fatal("delete refused for a serving model")
+	}
+
+	// idle: the directory is removed and the registry row + override go
+	pm.mu.Lock()
+	pm.status, pm.loadID = "stopped", ""
+	pm.mu.Unlock()
+	if err := api.DeleteModel("mymodel"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(modelDir); !os.IsNotExist(err) {
+		t.Fatalf("model directory not removed: %v", err)
+	}
+	ms, err := st.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 0 {
+		t.Fatalf("registry not cleaned: %+v", ms)
+	}
+
+	// the configured folder itself is refused
+	if err := st.UpsertModel(store.Model{ID: "other", Path: dir, Format: "mlx"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.DeleteModel("other"); err == nil {
+		t.Fatal("delete refused for the folder itself")
+	}
+
+	// a path outside every configured folder is refused
+	otherRoot := t.TempDir()
+	if err := st.UpsertModel(store.Model{ID: "outside", Path: otherRoot, Format: "mlx"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.DeleteModel("outside"); err == nil {
+		t.Fatal("delete refused for a path outside the folders")
+	}
+}

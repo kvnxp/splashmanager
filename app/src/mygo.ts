@@ -254,6 +254,13 @@ export const API = {
   dataDir: bind<[], string>("API.DataDir", () => []),
   /** DefaultProfile returns the general default profile id ("" = none). */
   defaultProfile: bind<[], string>("API.DefaultProfile", () => []),
+  /**
+   * DeleteModel removes a model: its files on disk (only a model directory
+   * strictly inside a configured folder) plus the registry row and any serve
+   * options for it. Refuses a model the managed engine is serving, a folder
+   * itself, or a path outside every configured folder.
+   */
+  deleteModel: bind<[string], void>("API.DeleteModel", (id: string) => [id]),
   /** DeleteProfile removes a profile and its assignments. */
   deleteProfile: bind<[string], void>("API.DeleteProfile", (id: string) => [id]),
   /** DownloadKeys returns the stored provider tokens (empty when unset). */

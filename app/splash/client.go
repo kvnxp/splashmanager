@@ -335,6 +335,77 @@ func (a API) KnownModels() []store.Model {
 	return ms
 }
 
+// DeleteModel removes a model: its files on disk (only a model directory
+// strictly inside a configured folder) plus the registry row and any serve
+// options for it. Refuses a model the managed engine is serving, a folder
+// itself, or a path outside every configured folder.
+func (a API) DeleteModel(id string) error {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return fmt.Errorf("store not ready")
+	}
+	if pm != nil && pm.Serving() == id {
+		return fmt.Errorf("model %s is being served — unload it before deleting", id)
+	}
+	var m store.Model
+	ms, err := st.Models()
+	if err != nil {
+		return err
+	}
+	for _, x := range ms {
+		if x.ID == id {
+			m = x
+			break
+		}
+	}
+	if m.ID == "" {
+		return fmt.Errorf("unknown model: %s", id)
+	}
+	abs, err := filepath.Abs(m.Path)
+	if err != nil {
+		return err
+	}
+	folders, err := st.Folders()
+	if err != nil {
+		return err
+	}
+	inside := false
+	for _, f := range folders {
+		fabs, ferr := filepath.Abs(f.Path)
+		if ferr != nil {
+			continue
+		}
+		if abs == fabs {
+			continue // the folder itself: never delete
+		}
+		rel, rerr := filepath.Rel(fabs, abs)
+		if rerr != nil {
+			continue
+		}
+		if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		inside = true
+		break
+	}
+	if !inside {
+		return fmt.Errorf("refusing to delete %s: not inside a configured model folder", m.Path)
+	}
+	if err := os.RemoveAll(abs); err != nil {
+		return err
+	}
+	if err := st.DeleteModel(id); err != nil {
+		return err
+	}
+	if err := st.DeleteOverride(id); err != nil {
+		return err
+	}
+	return nil
+}
+
 // RecentLogs returns the last n lines of the app log buffer.
 func (a API) RecentLogs(n int) []logbuf.Line {
 	a.svc.mu.RLock()

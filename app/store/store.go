@@ -341,3 +341,16 @@ func (s *Store) SetOverride(o Override) error {
 	_, err = s.db.Exec("insert into overrides (model_id, flags) values (?, ?) on conflict(model_id) do update set flags = excluded.flags", o.ModelID, string(raw))
 	return err
 }
+
+// DeleteModel removes a model from the registry (its files are usually
+// removed separately by the API layer before this runs).
+func (s *Store) DeleteModel(id string) error {
+	_, err := s.db.Exec("delete from models where id = ?", id)
+	return err
+}
+
+// DeleteOverride removes a model's serve-option set.
+func (s *Store) DeleteOverride(modelID string) error {
+	_, err := s.db.Exec("delete from overrides where model_id = ?", modelID)
+	return err
+}
