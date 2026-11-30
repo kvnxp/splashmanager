@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -30,6 +33,8 @@ var (
 	// test-overridable, as githubLatestURL
 	hfModelURL = "https://huggingface.co/api/models"
 	msModelURL = "https://modelscope.cn/openapi/v1/models"
+	hfFileURL  = "https://huggingface.co"
+	msFileURL  = "https://modelscope.cn"
 )
 
 const providerLimit = 50
@@ -164,4 +169,121 @@ func (a API) ListModelScopeModels() ([]ModelEntry, error) {
 		out = append(out, ModelEntry{ID: m.ID, Sub: sub, Size: m.FileSize, Downloads: m.Downloads})
 	}
 	return out, nil
+}
+
+// ProviderFile is one file inside a provider model repo.
+type ProviderFile struct {
+	Path string `json:"Path"`
+	Size int64  `json:"Size"`
+}
+
+// ListProviderFiles returns the files of one provider model repo (only
+// files; directories are skipped).
+func (a API) ListProviderFiles(provider string, repo string) ([]ProviderFile, error) {
+	switch provider {
+	case "huggingface":
+		var raw []struct {
+			Type string `json:"type"`
+			Size int64  `json:"size"`
+			Path string `json:"path"`
+		}
+		url := fmt.Sprintf("%s/models/%s/tree/main?recursive=true", hfModelURL, repo)
+		if err := providerGet(context.Background(), url, a.downloadKeys().HF, &raw); err != nil {
+			return nil, err
+		}
+		out := []ProviderFile{}
+		for _, f := range raw {
+			if f.Type != "file" {
+				continue
+			}
+			out = append(out, ProviderFile{Path: f.Path, Size: f.Size})
+		}
+		return out, nil
+	case "modelscope":
+		var raw struct {
+			Code int `json:"Code"`
+			Data struct {
+				Files []struct {
+					Type string `json:"Type"`
+					Path string `json:"Path"`
+					Size int64  `json:"Size"`
+				} `json:"Files"`
+			} `json:"Data"`
+		}
+		url := fmt.Sprintf("%s/models/%s/repo/files?Revision=master&Recursive=true", msModelURL, repo)
+		if err := providerGet(context.Background(), url, a.downloadKeys().ModelScope, &raw); err != nil {
+			return nil, err
+		}
+		if raw.Code != 200 {
+			return nil, fmt.Errorf("modelscope: request failed with code %d", raw.Code)
+		}
+		out := []ProviderFile{}
+		for _, f := range raw.Data.Files {
+			if f.Type != "file" {
+				continue
+			}
+			out = append(out, ProviderFile{Path: f.Path, Size: f.Size})
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("unknown provider: %s", provider)
+	}
+}
+
+// DownloadModel downloads every file of a provider model repo into destDir.
+func (a API) DownloadModel(provider string, repo string, destDir string) error {
+	files, err := a.ListProviderFiles(provider, repo)
+	if err != nil {
+		return err
+	}
+	token := a.downloadKeys().HF
+	for _, f := range files {
+		fileURL := hfFileURL + "/" + repo + "/resolve/main/" + f.Path
+		if provider == "modelscope" {
+			fileURL = msFileURL + "/api/v1/models/" + repo + "/repo?Revision=master&FilePath=" + url.QueryEscape(f.Path)
+		}
+		target := filepath.Join(destDir, filepath.FromSlash(f.Path))
+		if err := downloadFileTo(context.Background(), token, fileURL, target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// downloadFileTo fetches one provider file (token-gated) and writes it to target.
+func downloadFileTo(ctx context.Context, token string, fileURL string, target string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
+	if err != nil {
+		return err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := providerHTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("provider file: HTTP %d", resp.StatusCode)
+	}
+	return copyToFile(resp.Body, target)
+}
+
+// copyToFile streams the response body into target (creating parent dirs).
+func copyToFile(r io.Reader, target string) error {
+	if dir := filepath.Dir(target); dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	f, err := os.Create(target)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := io.Copy(f, r); err != nil {
+		return err
+	}
+	return f.Close()
 }
