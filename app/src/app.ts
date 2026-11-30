@@ -113,9 +113,10 @@ export function App(root: HTMLElement) {
     content,
   );
 
-  onStateChange(() => {
-    if (active === "dashboard") show(); // rebuild dashboard on state change
-  });
+  // The dashboard view registers its own in-place onStateChange listener
+  // (dashboard.ts) and updates live; rebuild it here and a new listener is
+  // added on every tick without ever being removed, so the set grows until
+  // setState runs a synchronous chain that starves the main thread.
 
   // tray menu items ask the page to switch views
   events.navigate.on((view: string) => {
