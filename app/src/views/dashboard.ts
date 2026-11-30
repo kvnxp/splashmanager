@@ -24,16 +24,19 @@ const PHASE_TONE: Record<string, BadgeTone> = { decode: "ok", prefill: "neutral"
 
 // Per-request throughput, from consecutive /status samples (the poll is
 // the "second to second" clock): Δ processed tokens / Δ request age.
-const lastSample = new Map<number, { done: number; ageMs: number }>();
+const lastSample = new Map<number, { done: number; ageMs: number; rate: number }>();
 
 function requestRate(r: ActiveRequest, done: number): number | null {
   const prev = lastSample.get(r.id);
-  lastSample.set(r.id, { done, ageMs: r.age_ms });
-  if (!prev) return null;
-  const dt = (r.age_ms - prev.ageMs) / 1000;
-  if (dt <= 0.05) return null;
+  const ageMs = prev?.ageMs ?? r.age_ms;
+  const dt = (r.age_ms - ageMs) / 1000;
+  const baseRate = prev?.rate ?? 0;
+  lastSample.set(r.id, { done, ageMs: r.age_ms, rate: baseRate });
+  if (!prev || dt <= 0.05) return baseRate || null;
   const rate = (done - prev.done) / dt;
-  return rate > 0 ? rate : null;
+  if (rate <= 0) return baseRate || null;
+  lastSample.get(r.id)!.rate = rate;
+  return rate;
 }
 
 function requestRow(r: ActiveRequest) {

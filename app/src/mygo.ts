@@ -175,6 +175,12 @@ export interface ProfileFieldSpec {
   options?: string[];
 }
 
+/** ProviderFile is one file inside a provider model repo. */
+export interface ProviderFile {
+  Path: string;
+  Size: number;
+}
+
 /** SplashState is the snapshot pushed to the frontend every poll tick. */
 export interface SplashState {
   online: boolean;
@@ -265,6 +271,8 @@ export const API = {
   deleteProfile: bind<[string], void>("API.DeleteProfile", (id: string) => [id]),
   /** DownloadKeys returns the stored provider tokens (empty when unset). */
   downloadKeys: bind<[], DownloadKeys>("API.DownloadKeys", () => []),
+  /** DownloadModel downloads every file of a provider model repo into destDir. */
+  downloadModel: bind<[string, string, string], void>("API.DownloadModel", (provider: string, repo: string, destDir: string) => [provider, repo, destDir]),
   /**
    * EngineInstallStatus returns "" when idle, else the current or last install
    * phase.
@@ -314,6 +322,11 @@ export const API = {
   listInterfaces: bind<[], Iface[]>("API.ListInterfaces", () => []),
   /** ListModelScopeModels returns one page of ModelScope models, most-downloaded first. */
   listModelScopeModels: bind<[], ModelEntry[]>("API.ListModelScopeModels", () => []),
+  /**
+   * ListProviderFiles returns the files of one provider model repo (only
+   * files; directories are skipped).
+   */
+  listProviderFiles: bind<[string, string], ProviderFile[]>("API.ListProviderFiles", (provider: string, repo: string) => [provider, repo]),
   /** LoadModel starts (or restarts) the Splash server process with a model. */
   loadModel: bind<[string], string>("API.LoadModel", (modelID: string) => [modelID]),
   /**

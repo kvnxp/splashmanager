@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -116,6 +117,77 @@ func TestProviderListErrors(t *testing.T) {
 	defer func() { msModelURL = oldMS }()
 	if _, err := api.ListModelScopeModels(); err == nil || !strings.Contains(err.Error(), "not successful") {
 		t.Fatalf("want an envelope-failure error, got %v", err)
+	}
+}
+
+func TestListProviderFiles(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/"):
+			w.Write([]byte(`[{"type":"directory","path":"sub"},{"type":"file","size":7,"path":"config.json"},{"type":"file","size":99,"path":"model.bin"}]`))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	oldHF, oldMS := hfModelURL, msModelURL
+	hfModelURL, msModelURL = srv.URL, srv.URL
+	defer func() { hfModelURL, msModelURL = oldHF, oldMS }()
+	api := newEngineTestService(t)
+	files, err := api.ListProviderFiles("huggingface", "owner/repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 2 || files[0].Path != "config.json" || files[0].Size != 7 || files[1].Path != "model.bin" || files[1].Size != 99 {
+		t.Fatalf("files: %+v", files)
+	}
+
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"Code":200,"Data":{"Files":[{"Type":"tree","Path":"sub","Size":0},{"Type":"file","Path":"model.gguf","Size":1234}]}}`))
+	}))
+	defer srv2.Close()
+	oldMS2, oldHF2 := msModelURL, hfModelURL
+	msModelURL, hfModelURL = srv2.URL, srv2.URL
+	defer func() { msModelURL, hfModelURL = oldMS2, oldHF2 }()
+	files2, err := api.ListProviderFiles("modelscope", "iic/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files2) != 1 || files2[0].Path != "model.gguf" || files2[0].Size != 1234 {
+		t.Fatalf("files2: %+v", files2)
+	}
+	if _, err := api.ListProviderFiles("nope", "x"); err == nil {
+		t.Fatal("unknown provider must error")
+	}
+}
+
+func TestDownloadModel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/"):
+			w.Write([]byte(`[{"type":"file","size":6,"path":"a.txt"}]`))
+		case r.URL.Path == "/owner/repo/resolve/main/a.txt":
+			w.Write([]byte("hello"))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	oldHF, oldMS := hfModelURL, msModelURL
+	oldFileHF, oldFileMS := hfFileURL, msFileURL
+	hfModelURL, msModelURL, hfFileURL, msFileURL = srv.URL, srv.URL, srv.URL, srv.URL
+	defer func() { hfModelURL, msModelURL, hfFileURL, msFileURL = oldHF, oldMS, oldFileHF, oldFileMS }()
+	api := newEngineTestService(t)
+	dest := t.TempDir()
+	if err := api.DownloadModel("huggingface", "owner/repo", dest); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dest, "a.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "hello" {
+		t.Fatalf("content: %q", b)
 	}
 }
 
