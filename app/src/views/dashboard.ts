@@ -116,7 +116,10 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcpp: LlamaMetrics 
     rows.push(...(st?.active_requests ?? []).map(requestRow));
     if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, st ? "no active requests" : "waiting for /status…"));
   }
-  return h("div", { class: "live-banner" }, h("div", { class: "live-model" }, model), ...rows);
+  const title = h("div", { class: "live-model", style: "display:flex;justify-content:space-between;align-items:center" },
+    h("span", {}, model),
+    h("span", { class: "badge neutral", title: "running engine" }, ENGINE_BADGE[state.engineKind ?? "splash"] ?? "engine"));
+  return h("div", { class: "live-banner" }, title, ...rows);
 }
 
 // Panel header icons (16x16, same style as the sidebar set).
@@ -139,6 +142,13 @@ function panelIcon(id: string) {
 }
 
 const right = (text: string) => h("span", { class: "section-title-right muted" }, text);
+
+// ENGINE_BADGE is the banner's title-row label for the running engine kind.
+const ENGINE_BADGE: Record<string, string> = {
+  "splash": "Splash",
+  "mlx-serve": "MLX-serve",
+  "llama-cpp": "llama.cpp",
+};
 
 function Section(title: string, cards: (HTMLElement | null)[], icon: string, headRight?: HTMLElement | null) {
   return h("section", { class: "metric-section" },

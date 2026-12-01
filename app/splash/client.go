@@ -152,16 +152,35 @@ func (c *SplashClient) Status(ctx context.Context) (*Status, error) {
 	return &s, nil
 }
 
-// Models returns GET /v1/models.
+// Models returns GET /v1/models. Two shapes exist in the wild: Splash's
+// {"data":[{"id","served"}]} and llama-server's Ollama-style
+// {"models":[{"name",…}]} (no served flag — list presence means served).
 func (c *SplashClient) Models(ctx context.Context) ([]ModelInfo, error) {
 	var r struct {
 		Data []struct {
 			ID     string `json:"id"`
 			Served bool   `json:"served"`
 		} `json:"data"`
+		Models []struct {
+			Name  string `json:"name"`
+			Model string `json:"model"`
+		} `json:"models"`
 	}
 	if err := c.do(ctx, "/v1/models", &r); err != nil {
 		return nil, err
+	}
+	if len(r.Data) == 0 && len(r.Models) > 0 {
+		out := make([]ModelInfo, 0, len(r.Models))
+		for _, m := range r.Models {
+			id := m.Name
+			if id == "" {
+				id = m.Model
+			}
+			if id != "" {
+				out = append(out, ModelInfo{ID: id, Served: true})
+			}
+		}
+		return out, nil
 	}
 	out := make([]ModelInfo, 0, len(r.Data))
 	for _, m := range r.Data {
@@ -216,11 +235,11 @@ type Service struct {
 	models []ModelInfo
 	errStr string
 
-	engMu     sync.Mutex
-	engBusy   map[EngineKind]bool
-	engMsg    map[EngineKind]string
+	engMu       sync.Mutex
+	engBusy     map[EngineKind]bool
+	engMsg      map[EngineKind]string
 	engProgress map[EngineKind]int
-	engCancel map[EngineKind]bool
+	engCancel   map[EngineKind]bool
 
 	autoMu sync.Mutex
 	autoID string // model id whose on-demand load is in flight, "" when idle
@@ -524,6 +543,7 @@ func (a API) RecentLogs(n int) []logbuf.Line {
 	}
 	return b.Recent(n)
 }
+
 // SplashBase returns the current Splash server URL.
 func (a API) SplashBase() string {
 	a.svc.mu.RLock()
@@ -954,7 +974,7 @@ type EngineInfo struct {
 	ModTime string `json:"mod_time"`
 	MinOS   string `json:"min_os"`  // from the Mach-O's LC_BUILD_VERSION
 	Version string `json:"version"` // release.json ("1.5.0-m1") or embedded "Splash X.Y"
-	Kind    string `json:"kind"` // engine kind: splash | mlx-serve
+	Kind    string `json:"kind"`    // engine kind: splash | mlx-serve
 }
 
 // EngineDef is one selectable engine: its kind plus how the UI describes it.
