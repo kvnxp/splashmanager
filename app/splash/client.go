@@ -44,6 +44,24 @@ func (c *SplashClient) do(ctx context.Context, path string, out any) error {
 	return c.doMethod(ctx, http.MethodGet, path, nil, out)
 }
 
+// doRaw fetches a path and returns the raw body — llama.cpp's /metrics is
+// Prometheus text, not JSON.
+func (c *SplashClient) doRaw(ctx context.Context, path string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GET %s: HTTP %d", path, resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+}
+
 func (c *SplashClient) doMethod(ctx context.Context, method, path string, payload any, out any) error {
 	var rd io.Reader
 	if payload != nil {

@@ -133,6 +133,26 @@ export interface LiveBatch {
   output_tokens: number;
 }
 
+/**
+ * LlamaMetrics is the subset of llama-server's /metrics the dashboard
+ * shows. Values stay float64 — Prometheus counters and gauges are floats.
+ */
+export interface LlamaMetrics {
+  prompt_tokens_total: number;
+  prompt_tokens_cached_total: number;
+  prompt_seconds_total: number;
+  predicted_tokens_total: number;
+  predicted_seconds_total: number;
+  decode_steps_total: number;
+  tokens_max: number;
+  requests_processing: number;
+  requests_deferred: number;
+  busy_slots_per_decode: number;
+  spec_draft_tokens_total: number;
+  spec_accepted_tokens_total: number;
+  resident_mb: number;
+}
+
 /** LoadProgress is the engine load's progress, parsed from its log lines. */
 export interface LoadProgress {
   /** starting | loading | warming | ready */
@@ -444,6 +464,13 @@ export const API = {
    * files; directories are skipped).
    */
   listProviderFiles: bind<[string, string], ProviderFile[]>("API.ListProviderFiles", (provider: string, repo: string) => [provider, repo]),
+  /**
+   * LlamaMetrics fetches llama-server's /metrics (Prometheus text) and maps
+   * it to LlamaMetrics — meaningful for llama.cpp only (always enabled via
+   * --metrics). Errors when nothing runs or the engine is not llama.cpp; the
+   * frontend only polls this view for llama-cpp.
+   */
+  llamaMetrics: bind<[], LlamaMetrics>("API.LlamaMetrics", () => []),
   /** LoadModel starts (or restarts) the Splash server process with a model. */
   loadModel: bind<[string], string>("API.LoadModel", (modelID: string) => [modelID]),
   /**
