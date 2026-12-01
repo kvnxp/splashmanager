@@ -294,11 +294,11 @@ async function engineSection() {
           [offline ? Badge("offline", "warn") : Badge(`Splash ${latest}`, "ok"), downloadBtn]),
         settingRow("Install from archive", "Pick a local splash-<version>-arm64-macos26.tar.gz release archive.", browseBtn),
         ...(installStatus ? [settingRow("Install status", "Progress streams to the Logs view.",
-          Badge(installStatus.replace(/^.*: /, ""), busy ? "warn" : installStatus.startsWith("installed") ? "ok" : "error")),
-          ...(busy ? [h("div", { class: "setting-row" },
+          [Badge(installStatus.replace(/^.*: /, ""), busy ? "warn" : installStatus.startsWith("installed") ? "ok" : "error"), ...(busy ? [h("div", { class: "setting-row" },
             h("div", { class: "setting-text" }, h("div", { class: "setting-desc" }, `Downloading… ${progressSplash}%`)),
             h("div", { class: "setting-control" },
-              h("progress", { class: "progress-bar", value: progressSplash, max: 100 })))] : []),
+              h("progress", { class: "progress-bar", value: progressSplash, max: 100 })))] : [])],
+        ...(busy ? [{ warn: "warn" }] : [])),
         ] : []),
         settingRow("Auto-update", "Check for a new Splash engine on startup and install it automatically. You will be notified when a new version is available.", [autoUpdateToggle]),
         h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED ENGINES"),
@@ -335,18 +335,18 @@ async function engineSection() {
       settingRow("Auto-update", "Check for a new Splash engine on startup and install it automatically. You will be notified when a new version is available.", [autoUpdateToggle]),
       ...(installStatus ? [
         settingRow("Install status", "Progress streams to the Logs view.",
-          Badge(installStatus.replace(/^.*: /, ""), busy ? "warn" : installStatus.startsWith("installed") ? "ok" : "error")),
-        ...(busy ? [h("div", { class: "setting-row" },
-          h("div", { class: "setting-text" }, h("div", { class: "setting-desc" }, `Downloading… ${progressSplash}%`)),
-          h("div", { class: "setting-control" },
-            h("progress", { class: "progress-bar", value: progressSplash, max: 100 }),
-            h("button", { class: "btn btn-danger", onclick: async () => {
-              try {
-                await API.cancelEngineInstallFor("splash");
-                Toast("Install cancelled");
-                void renderSplash();
-              } catch (e) { alert(String(e)); }
-            } }, "Cancel")))] : []),
+          [Badge(installStatus.replace(/^.*: /, ""), busy ? "warn" : installStatus.startsWith("installed") ? "ok" : "error"), ...(busy ? [h("div", { class: "setting-row" },
+            h("div", { class: "setting-text" }, h("div", { class: "setting-desc" }, `Downloading… ${progressSplash}%`)),
+            h("div", { class: "setting-control" },
+              h("progress", { class: "progress-bar", value: progressSplash, max: 100 }),
+              h("button", { class: "btn btn-danger", onclick: async () => {
+                try {
+                  await API.cancelEngineInstallFor("splash");
+                  Toast("Install cancelled");
+                  void renderSplash();
+                } catch (e) { alert(String(e)); }
+              } }, "Cancel")))] : [])],
+        ...(busy ? [{ warn: "warn" }] : [])),
       ] : []),
       // installed engines
       h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED ENGINES"),
@@ -480,11 +480,11 @@ async function engineSection() {
           ]
         : []),
       ...(status ? [settingRow("Install status", "Progress streams to the Logs view.",
-        Badge(status.replace(/^.*: /, ""), busyMlx ? "warn" : status.startsWith("installed") ? "ok" : "error")),
-        ...(busyMlx ? [h("div", { class: "setting-row" },
+        [Badge(status.replace(/^.*: /, ""), busyMlx ? "warn" : status.startsWith("installed") ? "ok" : "error"), ...(busyMlx ? [h("div", { class: "setting-row" },
           h("div", { class: "setting-text" }, h("div", { class: "setting-desc" }, `Downloading… ${progressMlx}%`)),
           h("div", { class: "setting-control" },
-            h("progress", { class: "progress-bar", value: progressMlx, max: 100 })))] : []),
+            h("progress", { class: "progress-bar", value: progressMlx, max: 100 })))] : [])],
+        ...(busyMlx ? [{ warn: "warn" }] : [])),
       ] : []),
     );
   };
