@@ -92,6 +92,7 @@ const PANEL_ICONS: Record<string, string> = {
   diamond: '<path d="M8 2.2 13.8 8 8 13.8 2.2 8Z"/>',
   chip: '<rect x="3.75" y="3.75" width="8.5" height="8.5" rx="1.5"/><rect x="6.25" y="6.25" width="3.5" height="3.5"/><path d="M6 1.8v2M10 1.8v2M6 12.2v2M10 12.2v2M1.8 6h2M1.8 10h2M12.2 6h2M12.2 10h2"/>',
   monitor: '<rect x="2" y="3" width="12" height="8.5" rx="1.5"/><path d="M8 11.5v2.3M5.5 13.8h5"/>',
+  layers: '<path d="M8 2.2 14 5.4 8 8.6 2 5.4Z"/><path d="M2 8.6 8 11.8 14 8.6"/><path d="M2 11.8 8 15 14 11.8"/>',
 };
 
 function panelIcon(id: string) {
@@ -143,6 +144,8 @@ function sections(s: SplashState) {
   const cd = m.current_decode_batch;
   const cp = m.current_prefill_batch;
   const dtype = st.identity?.cache?.dtype ?? "";
+  // canonical order for every engine: Performance → Requests → Memory →
+  // Cache → Model → System; sections the engine does not report are omitted
   return [
     Section("Performance", [
       Card("Decode", tok(m.decode_tokens_per_second),
@@ -155,10 +158,14 @@ function sections(s: SplashState) {
       Card("ITL p50", ms(p50(m.itl_ms)),
         [p95(m.itl_ms) != null ? `p95 ${ms(p95(m.itl_ms))}` : "", gap?.p50 != null ? `gap ${ms(gap.p50)}` : ""].filter(Boolean).join(" · ")),
       Card("Decode gaps", causesText, gap ? `p50 ${ms(gap.p50)} · p95 ${ms(gap.p95)}` : ""),
-      Card("Loop tick", st.loop.tick_host_ms?.p99 != null ? ms(st.loop.tick_host_ms.p99) : "—",
-        st.loop.tick_host_ms?.max != null ? `max ${ms(st.loop.tick_host_ms.max)}` : ""),
     ], "bolt", right(tok(m.decode_tokens_per_second))),
-    Section("Memory & KV", [
+    Section("Requests", [
+      Card("Active requests", num(active.length),
+        `${phases} — in ${num(st.requests.submitted)} · done ${num(st.requests.completed)} · failed ${num(st.requests.failed)}`),
+      Card("Queue", num((st.scheduler.queued ?? 0) + (st.admission.waiting ?? 0)),
+        `sched ${num(st.scheduler.queued)} · prefill ${num(st.scheduler.prefilling)} · decode ${num(st.scheduler.decoding)} · pending ${num(st.transport.pending)}`),
+    ], "list", right(`${num(active.length)} active`)),
+    Section("Memory", [
       Card("Metal", bytes(st.memory_actual.current_bytes),
         `peak ${bytes(st.memory_actual.peak_bytes)} · headroom ${bytes(st.memory_governor.headroom_bytes)}`),
       Card("KV pages", `${num(st.kv.pages_active)} / ${num(st.kv.pages_allocated)}`,
@@ -166,15 +173,11 @@ function sections(s: SplashState) {
       Card("KV on disk", bytes(st.kv.window.slim_bytes),
         `${num(st.kv.window.slim_pages)} slim pages`),
       Card("Window", `${num(st.kv.window.full_pages)} full · ${num(st.kv.window.slim_pages)} slim`, ""),
-      Card("Hit rate", pct(st.cache.hit_rate), `reused ${num(st.cache.reused_tokens)} tok`),
       accounts.length ? TableCard("Accounts", accounts) : null,
-    ], "diamond", Badge(st.memory_pressure || "ok", "ok")),
-    Section("Requests", [
-      Card("Active requests", num(active.length),
-        `${phases} — in ${num(st.requests.submitted)} · done ${num(st.requests.completed)} · failed ${num(st.requests.failed)}`),
-      Card("Queue", num((st.scheduler.queued ?? 0) + (st.admission.waiting ?? 0)),
-        `sched ${num(st.scheduler.queued)} · prefill ${num(st.scheduler.prefilling)} · decode ${num(st.scheduler.decoding)} · pending ${num(st.transport.pending)}`),
-    ], "list", right(`${num(active.length)} active`)),
+    ], "chip", Badge(st.memory_pressure || "ok", "ok")),
+    Section("Cache", [
+      Card("Hit rate", pct(st.cache.hit_rate), `reused ${num(st.cache.reused_tokens)} tok`),
+    ], "diamond"),
     Section("Model", [
       Card("Context", num(st.maximum_context_tokens),
         `window ${num(st.memory_plan.model.maximum_context_tokens)} · bound ${st.memory_plan.budget.context_bounds.bound || "—"}`),
@@ -185,7 +188,7 @@ function sections(s: SplashState) {
         h("div", { class: "card-value ellipsis", title: dtype }, dtype || "—"),
         st.identity?.kv?.format ? h("div", { class: "card-subtitle muted" }, `KV ${st.identity.kv.format}`) : null),
       Card("Modalities", (st.input_modalities ?? []).join(" · ") || "—", ""),
-    ], "chip"),
+    ], "layers"),
     Section("System", [
       Card("Health", st.ready ? "ready" : "not ready",
         `${st.memory_pressure || "—"} · thermal ${st.thermal_state || "—"}`),
@@ -193,6 +196,8 @@ function sections(s: SplashState) {
       Card("Device", st.memory_plan.device.device_name || "—",
         `${num(st.memory_plan.device.gpu_core_count)} GPU cores · ${bytes(st.memory_plan.device.physical_memory_bytes)}`),
       Card("SSD cache read", bytes(st.disk.read_bytes), `written 1h ${bytes(st.disk.written_last_hour_bytes)}`),
+      Card("Loop tick", st.loop.tick_host_ms?.p99 != null ? ms(st.loop.tick_host_ms.p99) : "—",
+        st.loop.tick_host_ms?.max != null ? `max ${ms(st.loop.tick_host_ms.max)}` : ""),
     ], "monitor", right(`up ${uptime(st.instance?.started_at)}`)),
   ];
 }
@@ -236,7 +241,7 @@ function mlxSections(m: EngineMetrics | null, loading: boolean): HTMLElement[] {
       Card("KV live", bytes(g.live_kv_bytes), `hot cache ${bytes(g.hot_cache_bytes)}`),
       Card("MLX cache", bytes(g.mlx_cache_bytes), ""),
     ], "chip"),
-    Section("Prefix cache", [
+    Section("Cache", [
       Card("Hit rate", hitRate, `${num(c.prefix_cache_hits_total)} / ${num(c.prefix_cache_queries_total)} queries`),
       Card("Cached tokens", num(c.prefix_cache_tokens_total), "tokens kept warm"),
     ], "diamond"),
@@ -276,22 +281,20 @@ function llamaSections(m: LlamaMetrics | null, loading: boolean, llamaReq: Llama
       Card("Decode", tok(decAvg), `${num(m.predicted_tokens_total)} tok total`),
       Card("Decode (live)", tok(live), `${num(m.decode_steps_total)} decode steps`),
       Card("Prefill", tok(preAvg), `${num(m.prompt_tokens_total)} prompt tok processed`),
+      ...(specRate != null ? [Card("Spec decode", pct(specRate), `${num(m.spec_accepted_tokens_total)} / ${num(m.spec_draft_tokens_total)} drafted tok accepted`)] : []),
     ], "bolt", right(tok(decAvg))),
-    ...(liveCards.length ? [Section("Request", liveCards, "list", right(req.phase === "prefill" ? "prefilling" : "last request"))] : []),
     Section("Requests", [
+      ...liveCards,
       Card("Processing", num(m.requests_processing),
         `deferred ${num(m.requests_deferred)} · busy slots ${num(m.busy_slots_per_decode)}`),
-    ], "list", right(`${num(m.requests_processing)} active`)),
-    Section("Prompt cache", [
-      Card("Cached share", cacheHit != null ? pct(cacheHit) : "—",
-        `${num(m.prompt_tokens_cached_total)} / ${num(cacheTotal)} tokens`),
-    ], "diamond"),
-    ...(specRate != null ? [Section("Speculative decoding", [
-      Card("Acceptance", pct(specRate), `${num(m.spec_accepted_tokens_total)} / ${num(m.spec_draft_tokens_total)} drafted tokens accepted`),
-    ], "bolt")] : []),
+    ], "list", right(req.phase === "prefill" ? "prefilling" : `${num(m.requests_processing)} active`)),
     Section("Memory", [
       Card("Resident", m.resident_mb > 0 ? `${num(m.resident_mb)} MB` : "—", "engine process RSS"),
     ], "chip"),
+    Section("Cache", [
+      Card("Hit rate", cacheHit != null ? pct(cacheHit) : "—",
+        `${num(m.prompt_tokens_cached_total)} / ${num(cacheTotal)} tokens`),
+    ], "diamond"),
   ];
 }
 
