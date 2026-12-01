@@ -204,18 +204,22 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	if err != nil {
 		return err
 	}
-	launchBin, launchArgs, err := launchCmd(p.binPath)
+	kind := EngineKindFrom(p.st.EngineKind())
+	if e := stringDefault(ovr.Flags[store.OverrideEngine], ""); e != "" {
+		kind = EngineKindFrom(e)
+	}
+	plan, err := launchEngine(kind, p.binPath, modelID, m.Path, ovr.Flags, gl, port, true)
 	if err != nil {
 		return err
 	}
-	args := buildServeArgs(modelID, m.Path, ovr.Flags, gl, port, persistentCacheTakesValue(launchBin, launchArgs))
-	args = append(launchArgs, args...)
 	p.mu.Lock()
 	p.loadID = modelID
 	p.status = "starting"
 	p.lastErr = ""
 	p.stage, p.warmN, p.warmM = "starting", 0, 0
-	bin := launchBin
+	bin := plan.Bin
+	args := plan.Args
+	env := plan.Env
 	p.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -225,7 +229,7 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	quit := p.quit
 	p.mu.Unlock()
 
-	go p.run(bin, args, ctx, quit)
+	go p.run(bin, args, env, ctx, quit)
 	return nil
 }
 
@@ -312,10 +316,12 @@ func isSplashProcess(pid int) bool {
 	return strings.Contains(cmd, "splash") || strings.Contains(cmd, "launcher.py")
 }
 
-// run starts `splash serve --model <dir>` and supervises it: backoff
+// run starts the engine (`splash serve --model <dir>` for the Splash kind,
+// `mlx-serve serve …` for the native one) and supervises it: backoff
 // restarts (1 s, 2 s, 4 s…), give up after 2 consecutive failures, status
-// transitions surfaced through Service state.
-func (p *ProcessManager) run(bin string, args []string, ctx context.Context, quit chan struct{}) {
+// transitions surfaced through Service state. env carries the engine's extra
+// requirements (DYLD_LIBRARY_PATH for the native mlx-serve binary).
+func (p *ProcessManager) run(bin string, args []string, env []string, ctx context.Context, quit chan struct{}) {
 	pid := 0
 	defer func() {
 		if pid != 0 && p.st != nil {
@@ -350,6 +356,7 @@ func (p *ProcessManager) run(bin string, args []string, ctx context.Context, qui
 		cmd := exec.CommandContext(ctx, bin, args...)
 		// own process group, so stop() can kill launcher + engine child
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Env = append(os.Environ(), env...)
 		// ensure the cache dir exists (the engine may expect it)
 		for i, a := range args {
 			if a == "--cache-dir" && i+1 < len(args) {

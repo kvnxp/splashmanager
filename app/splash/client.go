@@ -655,7 +655,7 @@ func (a API) EnginePath() string {
 	return pm.BinaryPath()
 }
 
-// EngineInfo describes the configured splash binary.
+// EngineInfo describes the configured engine binary.
 type EngineInfo struct {
 	Path    string `json:"path"`
 	Real    string `json:"real,omitempty"` // resolved engine binary behind a wrapper
@@ -663,6 +663,72 @@ type EngineInfo struct {
 	ModTime string `json:"mod_time"`
 	MinOS   string `json:"min_os"`  // from the Mach-O's LC_BUILD_VERSION
 	Version string `json:"version"` // release.json ("1.5.0-m1") or embedded "Splash X.Y"
+	Kind    string `json:"kind"` // engine kind: splash | mlx-serve
+}
+
+// EngineDef is one selectable engine: its kind plus how the UI describes it.
+type EngineDef struct {
+	Kind        string `json:"kind"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+}
+
+// Engines lists the engines the app can run, in display order.
+func (a API) Engines() []EngineDef {
+	return []EngineDef{
+		{Kind: string(EngineSplash), Label: "Splash", Description: "The Splash runtime: launcher → native engine → HTTP server."},
+		{Kind: string(EngineMLXServe), Label: "MLX-serve", Description: "The standalone native MLX server (engine/mlx-serve) with its own OpenAI/Anthropic/Ollama surface."},
+	}
+}
+
+// DefaultEngine returns the general default engine kind ("" → the default).
+func (a API) DefaultEngine() string {
+	st, err := a.store()
+	if err != nil {
+		return string(EngineSplash)
+	}
+	return st.EngineKind()
+}
+
+// SetEngine sets the general default engine kind served to new loads.
+func (a API) SetEngine(kind string) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	return st.SetEngineKind(kind)
+}
+
+// GetEngineOverride returns the per-model engine kind override ("" → the
+// general default).
+func (a API) GetEngineOverride(modelID string) (string, error) {
+	st, err := a.store()
+	if err != nil {
+		return "", err
+	}
+	ovr, err := st.Overrides(modelID)
+	if err != nil {
+		return "", err
+	}
+	return stringDefault(ovr.Flags[store.OverrideEngine], ""), nil
+}
+
+// SetEngineOverride persists the per-model engine kind override.
+func (a API) SetEngineOverride(modelID, kind string) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	ovr, err := st.Overrides(modelID)
+	if err != nil {
+		return err
+	}
+	flags := ovr.Flags
+	if flags == nil {
+		flags = map[string]any{}
+	}
+	flags[store.OverrideEngine] = kind
+	return st.SetOverride(store.Override{ModelID: modelID, Flags: flags})
 }
 
 // resolveBinary follows shell-script wrappers (a packaged Splash install
@@ -714,9 +780,11 @@ func resolveBinary(path string) (real, version string) {
 	return path, ""
 }
 
-// ReadEngineInfo inspects the binary: size, modified time, the minimum
-// macOS it links against (otool LC_BUILD_VERSION) and its version. Missing
-// parts come back empty; never an error for a readable file.
+// ReadEngineInfo inspects the engine binary: size, modified time, the
+// minimum macOS it links against (otool LC_BUILD_VERSION) and its version.
+// Missing parts come back empty; never an error for a readable file. The
+// kind names how the binary runs (splash via the runtime launcher, mlx-serve
+// natively).
 func (a API) ReadEngineInfo() (EngineInfo, error) {
 	a.svc.mu.RLock()
 	pm := a.svc.pm
@@ -728,11 +796,12 @@ func (a API) ReadEngineInfo() (EngineInfo, error) {
 	if path == "" {
 		return EngineInfo{}, nil
 	}
+	kind := EngineKindFrom(a.DefaultEngine())
 	fi, err := os.Stat(path)
 	if err != nil {
 		return EngineInfo{}, err
 	}
-	info := EngineInfo{Path: path, Size: fi.Size(), ModTime: fi.ModTime().Format("Jan 2, 2006 15:04")}
+	info := EngineInfo{Path: path, Size: fi.Size(), ModTime: fi.ModTime().Format("Jan 2, 2006 15:04"), Kind: string(kind)}
 	real, version := resolveBinary(path)
 	info.Real = real
 	info.Version = version

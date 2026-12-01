@@ -189,3 +189,37 @@ func TestAppModelsBothEndpoints(t *testing.T) {
 		}
 	}
 }
+
+// Drafts are DFlash2 helper weights, not standalone models: the /v1 and
+// /models API lists must omit them while non-draft models remain.
+func TestAppModelsHidesDrafts(t *testing.T) {
+	s := newTestServer(t)
+	models := []store.Model{
+		{ID: "gemma3", Family: "gemma", Quant: "q4", Path: "/models/gemma3"},
+		{ID: "gemma3-dflash2", Family: "gemma", Quant: "dflash2", Path: "/models/gemma3/flash/gemma3-dflash2"},
+		{ID: "qwen3", Family: "qwen", Quant: "q2", Path: "/models/qwen3/qwen3-flash-draft"},
+	}
+	for _, m := range models {
+		if err := s.st.UpsertModel(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, path := range []string{"/models", "/v1/models"} {
+		w := httptest.NewRecorder()
+		s.appModels(w, httptest.NewRequest(http.MethodGet, path, nil))
+		var out struct {
+			Data []map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		if len(out.Data) != 1 {
+			t.Fatalf("%s: expected 1 model, got %d (%v)", path, len(out.Data), out.Data)
+		}
+		got := out.Data[0]["id"]
+		if got != "gemma3" {
+			t.Fatalf("%s: kept unexpected model %v", path, got)
+		}
+	}
+}

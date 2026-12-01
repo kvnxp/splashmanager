@@ -2,7 +2,7 @@ import { h } from "../ui";
 import { Badge } from "../components/badge";
 import { Modal, openModal } from "../components/modal";
 import { Toast } from "../components/toast";
-import { API, InstalledEngine } from "../mygo";
+import { API, EngineKind, InstalledEngine } from "../mygo";
 
 type ApiCfg = { port: number; has_key: boolean; key: string };
 
@@ -75,6 +75,36 @@ async function apiSection() {
 }
 
 async function engineSection() {
+  // Port (common to both engines)
+  const base = await (async () => { try { return await API.splashBase(); } catch { return "http://127.0.0.1:8000"; } })();
+  let port = 8000;
+  try { port = Number(new URL(base).port) || 8000; } catch { /* default */ }
+  const portInput = h("input", { class: "input", type: "number", min: 1, max: 65535, value: String(port) }) as HTMLInputElement;
+  portInput.onchange = async () => {
+    const p = Number(portInput.value);
+    if (!Number.isInteger(p) || p < 1 || p > 65535) { Toast("Port must be a number 1–65535"); return; }
+    try {
+      const u = new URL((await API.splashBase()) || "http://127.0.0.1:8000");
+      u.port = String(p);
+      await API.setSplashBase(u.toString());
+      Toast(`Engine port: ${p}`);
+    } catch (e) { alert(String(e)); }
+  };
+  const testResult = h("span", {});
+  const testBtn = h("button", { class: "btn", onclick: async () => {
+    try {
+      await API.pingSplash((await API.splashBase()) || "http://127.0.0.1:8000");
+      testResult.replaceChildren(Badge("reachable", "ok"));
+    } catch {
+      testResult.replaceChildren(Badge("unreachable", "error"));
+    }
+  } }, "Test");
+  const portRow = settingRow("Port", "The port the engine binds to when a model loads — local only (127.0.0.1); the app polls it and the API relay forwards requests here. If it is in use, the next free port is picked and saved automatically.", [portInput, testBtn, testResult]);
+  const portCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" },
+    h("div", { class: "sidebar-section", style: "padding-left:0" }, "COMMON"),
+    portRow
+  );
+
   const infoCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" });
   const renderInfo = async () => {
     let info: Awaited<ReturnType<typeof API.readEngineInfo>> | null = null;
@@ -105,7 +135,7 @@ async function engineSection() {
           Toast(`Engine: ${v}`);
         }
         void renderInfo();
-        void renderEngines();
+        void renderSplash();
       } catch (e) { alert(String(e)); }
     };
     const selectControl = engines.length > 0 ? select : null;
@@ -125,7 +155,7 @@ async function engineSection() {
         try {
           await API.installEngineWeb("");
           Toast("Install started — progress below");
-          void renderEngines();
+          void renderSplash();
         } catch (e) { alert(String(e)); }
       } }, "Install latest");
       infoCard.replaceChildren(
@@ -158,129 +188,210 @@ async function engineSection() {
   };
   void renderInfo();
 
-  // Engine manager: latest available version, web install, install from a
-  // local archive, and the managed versions under ~/splashmanager/engines.
-  const updatesCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" });
-  const enginesCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" });
+  // --- Splash card (everything: current engine, version selector, updates, installed) ---
+  const splashCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" });
+  const renderSplash = async () => {
+    let info: Awaited<ReturnType<typeof API.readEngineInfo>> | null = null;
+    try { info = await API.readEngineInfo(); } catch { /* not ready */ }
+    const kind = "splash";
+    const versions = (await API.installedEnginesFor(kind)).filter((e) => e.kind === kind);
+    const latest = await API.latestEngineVersionFor(kind).catch(() => "");
+    const offline = !latest;
+    const installStatus = await API.engineInstallStatusFor(kind).catch(() => "");
+    const busy = /^(starting|downloading|installing) /.test(installStatus);
 
-  const renderEngines = async () => {
-    let latest = "";
-    let offline = false;
-    try {
-      latest = await API.latestEngineVersion();
-    } catch {
-      offline = true;
+    const select = h("select", { class: "select" }) as HTMLSelectElement;
+    for (const e of versions) {
+      select.append(h("option", { value: e.version, selected: e.current || undefined }, `${e.version}${e.current ? " · current" : ""}`));
     }
-    const engines = await API.installedEngines().catch(() => [] as InstalledEngine[]);
-    const status = await API.engineInstallStatus().catch(() => "");
-    const busy = /^(starting|downloading|installing) /.test(status);
-
-    // the latest is already on disk (or an install runs) → nothing to download
-    const haveLatest = engines.some((e) => e.version === latest);
-    const download = h("button", { class: "btn btn-primary", disabled: busy || haveLatest, onclick: async () => {
+    const managedCurrent = versions.some((e) => e.current);
+    if (info?.path && !managedCurrent) {
+      select.append(h("option", { value: "__custom", selected: true }, `custom: ${info.path}`));
+    }
+    select.append(h("option", { value: "__browse" }, "Other… (browse)"));
+    select.onchange = async () => {
+      const v = select.value;
       try {
-        await API.installEngineWeb("");
+        if (v === "__browse") {
+          const picked = await API.browseEngine();
+          if (picked) Toast(`Engine: ${picked}`);
+        } else if (v !== "__custom") {
+          await API.setEngineVersion(kind, v);
+          Toast(`Engine: ${v}`);
+        }
+        void renderSplash();
+      } catch (e) { alert(String(e)); }
+    };
+    const selectControl = versions.length > 0 ? select : null;
+    const change = h("button", { class: "btn", onclick: async () => {
+      try {
+        const picked = await API.browseEngine();
+        if (picked) {
+          Toast(`Engine: ${picked}`);
+          void renderSplash();
+        }
+      } catch (e) { alert(String(e)); }
+    } }, "Change");
+
+    // downloads/install row
+    const haveLatest = versions.some((e) => e.version === latest);
+    const downloadBtn = h("button", { class: "btn btn-primary", disabled: busy || haveLatest, onclick: async () => {
+      try {
+        await API.installEngineWebFor(kind, "");
         Toast("Install started — progress in Logs");
-        void renderEngines();
+        void renderSplash();
       } catch (e) { alert(String(e)); }
     } }, haveLatest ? "Installed" : "Download & install");
-    const browse = h("button", { class: "btn", onclick: async () => {
+    const browseBtn = h("button", { class: "btn", onclick: async () => {
       try {
-        const v = await API.browseArchive();
+        const v = await API.browseEngineArchive(kind);
         if (v) {
           Toast(`Installed ${v}`);
-          void renderInfo();
-          void renderEngines();
+          void renderSplash();
         }
       } catch (e) { alert(String(e)); }
     } }, "Browse…");
 
-    updatesCard.replaceChildren(
-      h("div", { class: "sidebar-section", style: "padding-left:0" }, "ENGINE UPDATES"),
+    // installed engines list
+    const enginesRows = enginesCardRows(versions);
+
+    // no-engine state
+    if (!info?.path) {
+      const installLatest = h("button", { class: "btn btn-primary", onclick: async () => {
+        try {
+          await API.installEngineWebFor(kind, "");
+          Toast("Install started — progress in Logs");
+          void renderSplash();
+        } catch (e) { alert(String(e)); }
+      } }, "Install latest");
+      splashCard.replaceChildren(
+        h("div", { class: "sidebar-section", style: "padding-left:0" }, "SPLASH"),
+        h("div", { class: "setting-row" },
+          h("div", { class: "setting-text" },
+            h("div", { class: "setting-title" }, "No engine configured"),
+            h("div", { class: "setting-desc" }, "Install the latest Splash runtime from the release source, or point at any Splash runtime: its `splash` launcher, install/launcher.py, the engine binary (engine/splash), the runtime root folder, or Splash.app itself.")),
+          h("div", { class: "setting-control" }, installLatest, change)),
+        h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "UPDATES"),
+        settingRow("Latest version", offline ? "Could not reach the release source (offline?)." : "Latest release on the source (paperniuk/splash).",
+          [offline ? Badge("offline", "warn") : Badge(`Splash ${latest}`, "ok"), downloadBtn]),
+        settingRow("Install from archive", "Pick a local splash-<version>-arm64-macos26.tar.gz release archive.", browseBtn),
+        ...(installStatus ? [settingRow("Install status", "Progress streams to the Logs view.",
+          Badge(installStatus.replace(/^.*: /, ""), busy ? "warn" : installStatus.startsWith("installed") ? "ok" : "error"))] : []),
+        h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED ENGINES"),
+        ...enginesRows,
+      );
+      return;
+    }
+
+    // configured engine: show info + version selector + updates + installed
+    const parts = [
+      info.size != null ? (info.size / 1048576).toFixed(1) + " MB" : null,
+      info.mod_time,
+      info.min_os ? `requires macOS ${info.min_os}+` : null,
+    ].filter(Boolean) as string[];
+    const status = info.version
+      ? h("div", { class: "setting-desc", style: "color:var(--ok);font-weight:500" }, `● Splash ${info.version}`)
+      : h("div", { class: "setting-desc warn" }, "● release unknown");
+
+    splashCard.replaceChildren(
+      h("div", { class: "sidebar-section", style: "padding-left:0" }, "SPLASH"),
+      // current engine info + version selector
+      h("div", { class: "setting-row", style: "align-items:flex-start" },
+        h("div", { class: "setting-text" },
+          h("div", { class: "setting-title", style: "word-break:break-all" }, info.path),
+          status,
+          ...(info.real && info.real !== info.path ? [h("div", { class: "setting-desc" }, `runs ${info.real}`)] : []),
+          h("div", { class: "setting-desc" }, parts.join(" · "))),
+        selectControl ?? change),
+      // updates
+      h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "UPDATES"),
       settingRow("Latest version", offline ? "Could not reach the release source (offline?)." : "Latest release on the source (paperniuk/splash).",
-        [offline ? Badge("offline", "warn") : Badge(`Splash ${latest}`, "ok"), download]),
-      settingRow("Install from archive", "Pick a local splash-<version>-arm64-macos26.tar.gz release archive.", browse),
+        [offline ? Badge("offline", "warn") : Badge(`Splash ${latest}`, "ok"), downloadBtn]),
+      settingRow("Install from archive", "Pick a local splash-<version>-arm64-macos26.tar.gz release archive.", browseBtn),
+      ...(installStatus ? [settingRow("Install status", "Progress streams to the Logs view.",
+        Badge(installStatus.replace(/^.*: /, ""), busy ? "warn" : installStatus.startsWith("installed") ? "ok" : "error"))] : []),
+      // installed engines
+      h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED ENGINES"),
+      ...enginesRows,
+    );
+  };
+
+  function enginesCardRows(engines: InstalledEngine[]) {
+    if (engines.length === 0) {
+      return [
+        h("div", { class: "setting-row" },
+          h("div", { class: "setting-text" },
+            h("div", { class: "setting-desc" }, "No managed Splash engines yet — install one above. The current engine can also point at any runtime via Change.")
+          )
+        )
+      ];
+    }
+    return engines.map((e) => settingRow(
+      e.version,
+      `${(e.size / 1048576).toFixed(0)} MB — ~/splashmanager/engines/${e.version}`,
+      [
+        ...(e.current
+          ? [Badge("current", "ok")]
+          : [h("button", { class: "btn", onclick: async () => {
+              try {
+                await API.setEngineVersion("splash", e.version);
+                Toast(`Engine: ${e.version}`);
+                void renderSplash();
+              } catch (err) { alert(String(err)); }
+            } }, "Use")]),
+        h("button", { class: "btn btn-danger", onclick: async () => {
+          const next = engines.find((x) => x.version !== e.version);
+          const msg = e.current
+            ? (next
+                ? `Remove engine ${e.version}? The app will switch to ${next.version}.`
+                : `Remove engine ${e.version}? It is the only one — the app will have no engine until you install or pick one.`)
+            : `Remove engine ${e.version}?`;
+          if (!confirm(msg)) return;
+          try {
+            const switched = await API.removeEngineVersion("splash", e.version);
+            Toast(switched ? `Removed ${e.version} — engine: ${switched}` : `Removed ${e.version}`);
+            void renderSplash();
+          } catch (err) { alert(String(err)); }
+        } }, "Remove"),
+      ],
+    ));
+  };
+
+  void renderSplash();
+
+  // --- MLX-serve card ---
+  const mlxCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" });
+  const renderMLX = async () => {
+    const kind = "mlx-serve";
+    const status = await API.engineInstallStatusFor(kind).catch(() => "");
+    const busyMlx = /^(starting|downloading|installing) /.test(status);
+    const versions = await API.installedEnginesFor(kind).catch(() => [] as InstalledEngine[]);
+    const installed = versions.some((e) => e.kind === "mlx-serve");
+    const use = h("button", { class: "btn btn-primary", onclick: async () => {
+      try {
+        await API.setEngine("mlx-serve");
+        Toast("Engine: MLX-serve");
+        void renderSplash();
+        void renderMLX();
+      } catch (e) { alert(String(e)); }
+    } }, "Use MLX-serve");
+    const install = h("button", { class: "btn btn-primary", disabled: busyMlx || installed, onclick: async () => {
+      try {
+        await API.installEngineWebFor("mlx-serve", "");
+        Toast("Install started — progress in Logs");
+        void renderMLX();
+      } catch (e) { alert(String(e)); }
+    } }, installed ? "Installed" : "Install latest");
+    mlxCard.replaceChildren(
+      h("div", { class: "sidebar-section", style: "padding-left:0" }, "MLX-SERVE"),
+      settingRow("Engine", "The standalone native MLX server (engine/mlx-serve): its own OpenAI/Anthropic/Ollama surface on 127.0.0.1:<port>, model dir ~/.mlx-serve/models, subcommands run/pull/list/serve/worker/dist-probe/launch/plugin.", [use, install]),
       ...(status ? [settingRow("Install status", "Progress streams to the Logs view.",
-        Badge(status.replace(/^.*: /, ""), busy ? "warn" : status.startsWith("installed") ? "ok" : "error"))] : []),
+        Badge(status.replace(/^.*: /, ""), busyMlx ? "warn" : status.startsWith("installed") ? "ok" : "error"))] : []),
     );
-
-    enginesCard.replaceChildren(
-      h("div", { class: "sidebar-section", style: "padding-left:0" }, "INSTALLED ENGINES"),
-      ...(engines.length === 0
-        ? [h("div", { class: "setting-row" },
-            h("div", { class: "setting-text" },
-              h("div", { class: "setting-desc" }, "No managed engines yet — install one above. The current engine can also point at any runtime via Change.")))]
-        : engines.map((e) => settingRow(
-            e.version,
-            `${(e.size / 1048576).toFixed(0)} MB — ~/splashmanager/engines/${e.version}`,
-            [
-              ...(e.current
-                ? [Badge("current", "ok")]
-                : [h("button", { class: "btn", onclick: async () => {
-                    try {
-                      await API.setCurrentEngine(e.version);
-                      Toast(`Engine: ${e.version}`);
-                      void renderInfo();
-                      void renderEngines();
-                    } catch (err) { alert(String(err)); }
-                  } }, "Use")]),
-              h("button", { class: "btn btn-danger", onclick: async () => {
-                const next = engines.find((x) => x.version !== e.version); // list is newest first
-                const msg = e.current
-                  ? (next
-                      ? `Remove engine ${e.version}? The app will switch to ${next.version}.`
-                      : `Remove engine ${e.version}? It is the only one — the app will have no engine until you install or pick one.`)
-                  : `Remove engine ${e.version}?`;
-                if (!confirm(msg)) return;
-                try {
-                  const switched = await API.removeEngine(e.version);
-                  Toast(switched ? `Removed ${e.version} — engine: ${switched}` : `Removed ${e.version}`);
-                  void renderInfo();
-                  void renderEngines();
-                } catch (err) { alert(String(err)); }
-              } }, "Remove"),
-            ],
-          ))),
-    );
-
-    // poll while an install runs; stop on its own when it settles
-    if (busy) {
-      setTimeout(() => { void renderEngines(); }, 2000);
-    }
   };
-  void renderEngines();
+  void renderMLX();
 
-  // Port: the engine binds to 127.0.0.1 here on load (local only — the app
-  // polls it and the relay proxies requests to it). A load that finds it
-  // busy picks the next free port and saves that one. This row is the only
-  // place the engine's URL is edited.
-  const base = await (async () => { try { return await API.splashBase(); } catch { return "http://127.0.0.1:8000"; } })();
-  let port = 8000;
-  try { port = Number(new URL(base).port) || 8000; } catch { /* default */ }
-  const portInput = h("input", { class: "input", type: "number", min: 1, max: 65535, value: String(port) }) as HTMLInputElement;
-  portInput.onchange = async () => {
-    const p = Number(portInput.value);
-    if (!Number.isInteger(p) || p < 1 || p > 65535) { Toast("Port must be a number 1–65535"); return; }
-    try {
-      const u = new URL((await API.splashBase()) || "http://127.0.0.1:8000");
-      u.port = String(p);
-      await API.setSplashBase(u.toString());
-      Toast(`Engine port: ${p}`);
-    } catch (e) { alert(String(e)); }
-  };
-  const testResult = h("span", {});
-  const testBtn = h("button", { class: "btn", onclick: async () => {
-    try {
-      await API.pingSplash((await API.splashBase()) || "http://127.0.0.1:8000");
-      testResult.replaceChildren(Badge("reachable", "ok"));
-    } catch {
-      testResult.replaceChildren(Badge("unreachable", "error"));
-    }
-  } }, "Test");
-  const portRow = settingRow("Port", "The port the Splash engine binds to when a model loads — local only (127.0.0.1); the app polls it and the API relay forwards requests here. If it is in use, the next free port is picked and saved automatically.", [portInput, testBtn, testResult]);
-
-  // Allow downloads: when on, launches omit --offline so the first start can
-  // fetch the model and its family's DFlash2 draft from the Hub.
+  // Allow downloads
   const saved = await (async () => {
     try { return await API.launchOptions(); } catch { return {}; }
   })();
@@ -301,10 +412,9 @@ async function engineSection() {
   dlRow.append(dlToggle);
 
   return h("div", {},
-    infoCard,
-    updatesCard,
-    enginesCard,
-    h("div", { class: "settings-card", style: "margin-bottom:0.75rem" }, portRow),
+    portCard,
+    splashCard,
+    mlxCard,
     h("div", { class: "settings-card", style: "margin-bottom:0.75rem" }, dlRow),
     h("p", { class: "muted", style: "font-size:0.75rem;margin:0 0 0.5rem" },
       "The Splash runtime used to load models (`splash serve --model-dir … --draft-model …`). Accepts the `splash` launcher, install/launcher.py, the engine binary, the runtime root, or Splash.app — the runtime's launcher prepares the model and spawns the engine."),

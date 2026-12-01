@@ -83,6 +83,43 @@ func makeArchive(t *testing.T, version string) string {
 	return p
 }
 
+// makeMLXServeArchive writes a fake mlx-serve release archive: a top folder
+// wrapping the native binary and its lib dir, gzipped as the release names it.
+func makeMLXServeArchive(t *testing.T, version string) string {
+	t.Helper()
+	top := "mlx-serve-" + version + "-arm64-macos26"
+	p := filepath.Join(t.TempDir(), top+".tar.gz")
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	entry := func(name, body string, mode int64) {
+		t.Helper()
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: mode, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entry(top+"/", "", 0o755)
+	entry(top+"/release.json", fmt.Sprintf(`{"version": %q}`+"\n", version), 0o644)
+	entry(top+"/mlx-serve", "\xcf\xfa\xed\xfe"+strings.Repeat("x", 16), 0o755)
+	entry(top+"/lib/", "", 0o755)
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 func newEngineTestService(t *testing.T) API {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
@@ -154,6 +191,31 @@ func TestEngineInstallSwitchRemove(t *testing.T) {
 	}
 	if saved, _ := st.GetSetting("splash_path"); saved != "" {
 		t.Fatalf("splash_path not cleared: %q", saved)
+	}
+}
+
+func TestMLXServeEngineLifecycle(t *testing.T) {
+	withEnginesRoot(t)
+	api := newEngineTestService(t)
+
+	// nothing managed for mlx-serve yet
+	if got := api.InstalledEnginesFor(EngineMLXServe); len(got) != 0 {
+		t.Fatalf("mlx-serve list not empty: %+v", got)
+	}
+	// installing an mlx-serve archive lands in its own namespace and makes it
+	// current there
+	if v, err := api.InstallEngineFromArchiveFor(EngineMLXServe, makeMLXServeArchive(t, "3.3.3")); err != nil || v != "3.3.3" {
+		t.Fatalf("install mlx-serve: %q %v", v, err)
+	}
+	if got := currentMLXServeVersion(); got != "3.3.3" {
+		t.Fatalf("mlx-serve current: %q", got)
+	}
+	engines := api.InstalledEnginesFor(EngineMLXServe)
+	if len(engines) != 1 || !engines[0].Current || engines[0].Kind != EngineMLXServe {
+		t.Fatalf("mlx-serve list: %+v", engines)
+	}
+	if got := api.InstalledEngines(); len(got) != 0 {
+		t.Fatalf("splash list polluted by mlx-serve install: %+v", got)
 	}
 }
 

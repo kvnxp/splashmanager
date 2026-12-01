@@ -269,7 +269,7 @@ func TestRunResetsFailuresAfterReady(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	quit := make(chan struct{})
-	go pm.run(script, nil, ctx, quit)
+	go pm.run(script, nil, nil, ctx, quit)
 	restarts, seenFailed := 0, false
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
@@ -364,7 +364,7 @@ func TestRunPersistsEnginePID(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go pm.run(script, nil, ctx, make(chan struct{}))
+	go pm.run(script, nil, nil, ctx, make(chan struct{}))
 
 	var pidStr string
 	deadline := time.Now().Add(5 * time.Second)

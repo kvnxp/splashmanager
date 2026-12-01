@@ -160,6 +160,7 @@ async function confirmDelete(m: Model, refresh: () => void) {
 
 const KINDS = [
   { id: "all", label: "All" },
+  { id: "mlxgguf", label: "MLX/GGUF" },
   { id: "mlx", label: "MLX" },
   { id: "gguf", label: "GGUF" },
   { id: "draft", label: "DRAFT" },
@@ -177,7 +178,7 @@ function kindOf(m: Model): KindID {
 
 export function ModelsView(): HTMLElement {
   const list = h("div", { class: "model-list" });
-  let kind: KindID = "all";
+  let kind: KindID = "mlxgguf";
 
   const search = h("input", { class: "input", type: "search", placeholder: "Search models…", "aria-label": "Search models" }) as HTMLInputElement;
   const kindBtns = KINDS.map((k) =>
@@ -192,7 +193,11 @@ export function ModelsView(): HTMLElement {
   };
 
   const matches = (m: Model) => {
-    if (kind !== "all" && kindOf(m) !== kind) return false;
+    if (kind === "mlxgguf") {
+      if (isDraft(m)) return false; // MLX/GGUF = the real models; drafts excluded
+    } else if (kind !== "all" && kindOf(m) !== kind) {
+      return false;
+    }
     const q = search.value.trim().toLowerCase();
     if (!q) return true;
     return `${m.id} ${m.family ?? ""} ${m.quant ?? ""}`.toLowerCase().includes(q);
@@ -454,6 +459,11 @@ async function detailModal(m: Model) {
   // auto/off) — Default omits the flag (engine default), Custom is bytes.
   const expert = choiceField(flags.expert_memory, [], "e.g. 4294967296", true, "Engine default");
   const ple = choiceField(flags.ple_memory, [], "e.g. 4294967296", true, "Engine default");
+  const engineVal = (await API.getEngineOverride(m.id).catch(() => "")) || "splash";
+  const engine = choiceField(engineVal, [
+    { value: "splash", label: "Splash" },
+    { value: "mlx-serve", label: "MLX-serve" },
+  ], "engine kind", true, "Engine default");
   let draftPath = typeof flags.draft_path === "string" ? flags.draft_path : "";
   const draftLabel = () => draftPath || "Family default — the released draft from the Hugging Face cache.";
 
@@ -468,6 +478,14 @@ async function detailModal(m: Model) {
       h("dt", {}, "Family"), h("dd", {}, m.family || "—"),
       h("dt", {}, "Quant"), h("dd", {}, m.quant || "—"),
       h("dt", {}, "Size"), h("dd", {}, bytes(m.size)),
+    ),
+    h("div", { class: "settings-card", style: "margin-bottom:0.75rem" },
+      h("div", { class: "setting-row", style: "align-items:flex-start" },
+        h("div", { class: "setting-text" },
+          h("div", { class: "setting-title" }, "Engine"),
+          h("div", { class: "setting-desc" }, "Which inference engine serves this model — the Splash runtime (launcher → native engine) or the standalone MLX-serve native server.")),
+        h("div", { class: "setting-control" }, engine.input),
+      ),
     ),
     h("h3", { style: "margin:16px 0 6px" }, "Profile"),
     await profileCard(m, profiles, currentAssign),
@@ -539,6 +557,7 @@ async function detailModal(m: Model) {
         if (expert.read()) flagsNext.expert_memory = expert.read();
         if (ple.read()) flagsNext.ple_memory = ple.read();
         if (draftPath) flagsNext.draft_path = draftPath;
+        if (engine.read()) flagsNext.engine = engine.read();
         await API.setOverride(m.id, flagsNext);
       } }, "Save options"),
       h("button", { class: "btn btn-primary", onclick: async () => {

@@ -56,7 +56,26 @@ const (
 	OverrideKVFormat   = "kv_format"     // → --kv-format
 	OverrideStateFormat = "state_format" // → --state-format
 	OverrideDraftPath   = "draft_path"   // → --draft-model (local DFlash2 draft dir)
+	OverrideEngine      = "engine"       // → engine kind (splash | mlx-serve)
 )
+
+// EngineKindSetting is the general default engine kind written by
+// Settings → Engine ("" → the default, "splash").
+const EngineKindSetting = "engine_kind"
+
+// EngineKind returns the general default engine kind ("" → the default).
+func (s *Store) EngineKind() string {
+	v, err := s.GetSetting(EngineKindSetting)
+	if err != nil || v == "" {
+		return ""
+	}
+	return v
+}
+
+// SetEngineKind persists the general default engine kind.
+func (s *Store) SetEngineKind(kind string) error {
+	return s.SetSetting(EngineKindSetting, kind)
+}
 
 // general launch options (Settings → General), stored as one JSON KV under
 // meta.key "launch_options". Values are plain CLI strings.

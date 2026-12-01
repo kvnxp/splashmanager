@@ -242,6 +242,9 @@ func (s *Server) appModels(w http.ResponseWriter, _ *http.Request) {
 		"data": func() []map[string]any {
 			list := make([]map[string]any, 0, len(ms))
 			for _, m := range ms {
+				if isDraftModel(m) { // DFlash2 helper weights, not standalone models
+					continue
+				}
 				list = append(list, map[string]any{
 					"id": m.ID, "object": "model", "created": now, "owned_by": "splashmanager",
 					"type": "model", "display_name": m.ID, "created_at": time.Unix(now, 0).UTC().Format(time.RFC3339),
@@ -253,6 +256,15 @@ func (s *Server) appModels(w http.ResponseWriter, _ *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(out)
+}
+
+// isDraftModel reports a model whose id or path names a DFlash2 draft — the
+// same pattern the Models view uses (regex /dflash2|draft/i). Drafts are the
+// per-model DFlash2 helper weights, not standalone models, so the /v1 and
+// /models API lists omit them while the UI's draft picker still sees them.
+func isDraftModel(m store.Model) bool {
+	s := strings.ToLower(m.ID + " " + m.Path)
+	return strings.Contains(s, "dflash2") || strings.Contains(s, "draft")
 }
 
 // generation paths whose JSON bodies get the model's profile injected.

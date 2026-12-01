@@ -25,22 +25,33 @@ import (
 
 // Engine releases and managed installs live under the app data dir
 // (~/splashmanager/engines), one folder per version plus a `current`
-// symlink — the layout engine/install-m1-smart.sh installs.
+// symlink — the layout engine/install-m1-smart.sh installs. The mlx-serve
+// engine keeps its own namespace under engines/mlx-serve/<version>.
 var enginesRoot = func() string { return filepath.Join(store.DataDir(), "engines") }
 
-// The release source, as in engine/install-m1-smart.sh (paperniuk/splash).
+// mlxServeEnginesRoot is the mlx-serve engine's managed namespace (the
+// Splash runtime keeps the flat engines/<version> layout).
+func mlxServeEnginesRoot() string { return filepath.Join(enginesRoot(), "mlx-serve") }
+
+// The release sources, as in engine/install-m1-smart.sh (paperniuk/splash)
+// and mlx-serve's own distribution (ddalcu/mlx-serve).
 var (
 	githubLatestURL = "https://api.github.com/repos/paperniuk/splash/releases/latest"
 	archiveURLFor   = func(v string) string {
 		return "https://github.com/paperniuk/splash/releases/download/" + v + "/splash-" + v + "-arm64-macos26.tar.gz"
 	}
+	mlxServeLatestURL = "https://api.github.com/repos/ddalcu/mlx-serve/releases/latest"
+	mlxServeArchiveURLFor = func(v string) string {
+		return "https://github.com/ddalcu/mlx-serve/releases/download/" + v + "/mlx-serve-" + v + "-arm64-macos26.tar.gz"
+	}
 )
 
 // InstalledEngine is one engine version under the engines root.
 type InstalledEngine struct {
-	Version string `json:"version"`
-	Size    int64  `json:"size"`
-	Current bool   `json:"current"`
+	Kind    EngineKind `json:"kind"`
+	Version string     `json:"version"`
+	Size    int64      `json:"size"`
+	Current bool       `json:"current"`
 }
 
 var archiveNameRe = regexp.MustCompile(`^splash-(.+)-arm64-macos26\.tar\.gz$`)
@@ -54,12 +65,30 @@ func currentEngineVersion() string {
 	return filepath.Base(ln)
 }
 
+// currentMLXServeVersion is the mlx-serve version the current symlink points
+// at (the mlx-serve namespace lives under engines/mlx-serve).
+func currentMLXServeVersion() string {
+	ln, err := os.Readlink(filepath.Join(mlxServeEnginesRoot(), "current"))
+	if err != nil {
+		return ""
+	}
+	return filepath.Base(ln)
+}
+
 // LatestEngineVersion asks the release source for the newest tag (5 s
 // budget, as the install script). Offline yields "" and an error.
 func (a API) LatestEngineVersion() (string, error) {
+	return a.LatestEngineVersionFor(EngineSplash)
+}
+
+// LatestEngineVersionFor asks one engine kind's release source for the
+// newest tag (5 s budget, as the install script). Offline yields "" and an
+// error.
+func (a API) LatestEngineVersionFor(kind EngineKind) (string, error) {
+	url := latestEngineVersionURL(kind)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, githubLatestURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
 	}
@@ -80,29 +109,89 @@ func (a API) LatestEngineVersion() (string, error) {
 	return r.TagName, nil
 }
 
-// InstalledEngines lists the managed engine versions, newest first.
+// latestEngineVersionURL names one engine kind's release source.
+func latestEngineVersionURL(kind EngineKind) string {
+	if kind == EngineMLXServe {
+		return mlxServeLatestURL
+	}
+	return githubLatestURL
+}
+
+// InstalledEngines lists the managed Splash engine versions, newest first.
 func (a API) InstalledEngines() []InstalledEngine {
-	entries, err := os.ReadDir(enginesRoot())
+	return a.InstalledEnginesFor(EngineSplash)
+}
+
+// InstalledEnginesFor lists the managed engine versions of one kind,
+// newest first.
+func (a API) InstalledEnginesFor(kind EngineKind) []InstalledEngine {
+	entries, err := os.ReadDir(enginesRootFor(kind))
 	if err != nil {
 		return nil
 	}
-	cur := currentEngineVersion()
+	cur := currentEngineVersionFor(kind)
 	var out []InstalledEngine
 	for _, e := range entries {
-		if !e.IsDir() || strings.HasSuffix(e.Name(), ".partial") {
+		if !e.IsDir() || strings.HasSuffix(e.Name(), ".partial") || isEngineNamespace(e.Name(), kind) {
 			continue
 		}
-		size, _ := dirSize(filepath.Join(enginesRoot(), e.Name()))
-		out = append(out, InstalledEngine{Version: e.Name(), Size: size, Current: e.Name() == cur})
+		size, _ := dirSize(filepath.Join(enginesRootFor(kind), e.Name()))
+		out = append(out, InstalledEngine{Kind: kind, Version: e.Name(), Size: size, Current: e.Name() == cur})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Version > out[j].Version })
 	return out
 }
 
+// kindNamespace returns the engines-root child directory that holds one
+// engine kind's versions, or "" for the flat per-version layout (Splash).
+func kindNamespace(kind EngineKind) string {
+	if kind == EngineMLXServe {
+		return "mlx-serve"
+	}
+	return ""
+}
+
+// enginesRootFor is one engine kind's managed install root.
+func enginesRootFor(kind EngineKind) string {
+	root := enginesRoot()
+	if ns := kindNamespace(kind); ns != "" {
+		return filepath.Join(root, ns)
+	}
+	return root
+}
+
+// isEngineNamespace reports whether name is the install-root child of some
+// engine kind rather than a bare version dir (the flat Splash listing skips
+// the kinds that keep their versions in a namespace).
+func isEngineNamespace(name string, except EngineKind) bool {
+	for _, k := range EngineKinds() {
+		if k == except {
+			continue
+		}
+		if kindNamespace(k) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// currentEngineVersionFor is the kind's current-version symlink base name.
+func currentEngineVersionFor(kind EngineKind) string {
+	if kind == EngineMLXServe {
+		return currentMLXServeVersion()
+	}
+	return currentEngineVersion()
+}
+
 // installArchive extracts a release archive into the engines root, makes it
 // current and returns the version.
 func installArchive(archive, versionHint string) (string, error) {
-	root := enginesRoot()
+	return installArchiveIn(archive, versionHint, enginesRoot())
+}
+
+// installArchiveIn extracts a release archive into one engine kind's root,
+// makes it current and returns the version.
+func installArchiveIn(archive, versionHint, root string) (string, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
 	}
@@ -142,7 +231,7 @@ func installArchive(archive, versionHint string) (string, error) {
 	return version, nil
 }
 
-// applyCurrentEngine points the app at the current managed engine
+// applyCurrentEngine points the app at the current managed Splash engine
 // (persists splash_path for future loads).
 func (a API) applyCurrentEngine() error {
 	bin := filepath.Join(enginesRoot(), "current", "engine", "splash")
@@ -155,12 +244,37 @@ func (a API) applyCurrentEngine() error {
 	return pm.SetBinaryPath(bin)
 }
 
+// applyCurrentMLXServe points the app at the current managed mlx-serve
+// binary (persists splash_path for future loads).
+func (a API) applyCurrentMLXServe() error {
+	bin := filepath.Join(mlxServeEnginesRoot(), "current", "mlx-serve")
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return nil
+	}
+	return pm.SetBinaryPath(bin)
+}
+
 // InstallEngineFromArchive installs a local release archive and makes it
 // current.
 func (a API) InstallEngineFromArchive(archive string) (string, error) {
-	v, err := installArchive(archive, "")
+	return a.InstallEngineFromArchiveFor(EngineSplash, archive)
+}
+
+// InstallEngineFromArchiveFor installs one engine kind's local release
+// archive and makes it current.
+func (a API) InstallEngineFromArchiveFor(kind EngineKind, archive string) (string, error) {
+	v, err := installArchiveIn(archive, "", enginesRootFor(kind))
 	if err != nil {
 		return "", err
+	}
+	if kind == EngineMLXServe {
+		if err := a.applyCurrentMLXServe(); err != nil {
+			return v, err
+		}
+		return v, nil
 	}
 	if err := a.applyCurrentEngine(); err != nil {
 		return v, err
@@ -168,13 +282,23 @@ func (a API) InstallEngineFromArchive(archive string) (string, error) {
 	return v, nil
 }
 
-// BrowseArchive opens the native file picker for a release archive and
-// installs the picked one, returning its version.
+// BrowseArchive opens the native file picker for a Splash release archive
+// and installs the picked one, returning its version.
 func (a API) BrowseArchive() (string, error) {
+	return a.browseEngineArchive(EngineSplash)
+}
+
+// BrowseEngineArchive opens the native file picker for one engine kind's
+// release archive and installs the picked one, returning its version.
+func (a API) BrowseEngineArchive(kind EngineKind) (string, error) {
+	return a.browseEngineArchive(kind)
+}
+
+func (a API) browseEngineArchive(kind EngineKind) (string, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Title:       "Install an engine from a local archive",
 		ButtonLabel: "Install",
-		Message:     "A splash-<version>-arm64-macos26.tar.gz release archive.",
+		Message:     engineArchiveMessage(kind),
 	})
 	if err != nil {
 		return "", err
@@ -182,13 +306,29 @@ func (a API) BrowseArchive() (string, error) {
 	if len(paths) == 0 {
 		return "", nil
 	}
-	return a.InstallEngineFromArchive(paths[0])
+	return a.InstallEngineFromArchiveFor(kind, paths[0])
+}
+
+// engineArchiveMessage names the release archive one engine kind ships.
+func engineArchiveMessage(kind EngineKind) string {
+	if kind == EngineMLXServe {
+		return "A mlx-serve-<version>-arm64-macos26.tar.gz release archive."
+	}
+	return "A splash-<version>-arm64-macos26.tar.gz release archive."
 }
 
 // InstallEngineWeb starts the download-and-install of version ("" = latest)
 // in the background, reporting progress through the log. EngineInstallStatus
 // carries the phase; it ends in "installed …" or "failed …".
 func (a API) InstallEngineWeb(version string) error {
+	return a.InstallEngineWebFor(EngineSplash, version)
+}
+
+// InstallEngineWebFor starts the download-and-install of one engine kind's
+// version ("" = latest) in the background, reporting progress through the
+// log. EngineInstallStatusFor carries the phase; it ends in
+// "installed …" or "failed …".
+func (a API) InstallEngineWebFor(kind EngineKind, version string) error {
 	a.svc.engMu.Lock()
 	if a.svc.engBusy {
 		a.svc.engMu.Unlock()
@@ -197,11 +337,11 @@ func (a API) InstallEngineWeb(version string) error {
 	a.svc.engBusy = true
 	a.svc.engMsg = "starting"
 	a.svc.engMu.Unlock()
-	go a.installWeb(version)
+	go a.installWebFor(kind, version)
 	return nil
 }
 
-func (a API) installWeb(version string) {
+func (a API) installWebFor(kind EngineKind, version string) {
 	defer func() {
 		a.svc.engMu.Lock()
 		a.svc.engBusy = false
@@ -216,7 +356,13 @@ func (a API) installWeb(version string) {
 	fail := func(err error) { set("failed: " + err.Error()) }
 
 	if version == "" {
-		v, err := a.LatestEngineVersion()
+		var v string
+		var err error
+		if kind == EngineMLXServe {
+			v, err = a.LatestEngineVersionFor(kind)
+		} else {
+			v, err = a.LatestEngineVersionFor(EngineSplash)
+		}
 		if err != nil {
 			fail(fmt.Errorf("cannot check the latest version (offline?)"))
 			return
@@ -230,18 +376,34 @@ func (a API) installWeb(version string) {
 		return
 	}
 	defer os.RemoveAll(tmp)
-	archive := filepath.Join(tmp, filepath.Base(archiveURLFor(version)))
-	if err := downloadVerified(archiveURLFor(version), archive, logf); err != nil {
+	var archive string
+	if kind == EngineMLXServe {
+		archive = filepath.Join(tmp, filepath.Base(mlxServeArchiveURLFor(version)))
+	} else {
+		archive = filepath.Join(tmp, filepath.Base(archiveURLFor(version)))
+	}
+	var dlURL string
+	if kind == EngineMLXServe {
+		dlURL = mlxServeArchiveURLFor(version)
+	} else {
+		dlURL = archiveURLFor(version)
+	}
+	if err := downloadVerified(dlURL, archive, logf); err != nil {
 		fail(err)
 		return
 	}
 	set("installing " + version)
-	v, err := installArchive(archive, "")
+	v, err := installArchiveIn(archive, "", enginesRootFor(kind))
 	if err != nil {
 		fail(err)
 		return
 	}
-	if err := a.applyCurrentEngine(); err != nil {
+	if kind == EngineMLXServe {
+		if err := a.applyCurrentMLXServe(); err != nil {
+			fail(err)
+			return
+		}
+	} else if err := a.applyCurrentEngine(); err != nil {
 		fail(err)
 		return
 	}
@@ -251,6 +413,12 @@ func (a API) installWeb(version string) {
 // EngineInstallStatus returns "" when idle, else the current or last install
 // phase.
 func (a API) EngineInstallStatus() string {
+	return a.EngineInstallStatusFor(EngineSplash)
+}
+
+// EngineInstallStatusFor returns "" when idle, else the current or last
+// install phase of one engine kind.
+func (a API) EngineInstallStatusFor(kind EngineKind) string {
 	a.svc.engMu.Lock()
 	defer a.svc.engMu.Unlock()
 	return a.svc.engMsg
@@ -258,28 +426,48 @@ func (a API) EngineInstallStatus() string {
 
 // SetCurrentEngine makes version current and points the app at it.
 func (a API) SetCurrentEngine(version string) error {
-	dir := filepath.Join(enginesRoot(), version)
+	return a.SetEngineVersion(EngineSplash, version)
+}
+
+// SetEngineVersion makes one engine kind's version current and points the
+// app at it.
+func (a API) SetEngineVersion(kind EngineKind, version string) error {
+	root := enginesRootFor(kind)
+	dir := filepath.Join(root, version)
 	fi, err := os.Stat(dir)
 	if err != nil || !fi.IsDir() {
 		return fmt.Errorf("no such engine: %s", version)
 	}
-	cur := filepath.Join(enginesRoot(), "current")
+	cur := filepath.Join(root, "current")
 	_ = os.Remove(cur)
 	if err := os.Symlink(version, cur); err != nil {
 		return err
 	}
+	if kind == EngineMLXServe {
+		return a.applyCurrentMLXServe()
+	}
 	return a.applyCurrentEngine()
 }
 
-// RemoveEngine deletes a managed engine version. Removing the current one
-// switches the app to the newest remaining version, or unsets the engine
+// RemoveEngine deletes a managed Splash engine version. Removing the current
+// one switches the app to the newest remaining version, or unsets the engine
 // ("no engine configured"; the next first run auto-installs) when it was
 // the last one. It returns what the app runs after the remove ("" = nothing
 // managed) — or "" silently when the removed one was not current.
 func (a API) RemoveEngine(version string) (string, error) {
-	root := enginesRoot()
+	return a.RemoveEngineVersion(EngineSplash, version)
+}
+
+// RemoveEngineVersion deletes one engine kind's managed version. Removing
+// the current one switches the app to the newest remaining version, or
+// unsets the engine ("no engine configured"; the next first run auto-installs)
+// when it was the last one. It returns what the app runs after the remove
+// ("" = nothing managed) — or "" silently when the removed one was not
+// current.
+func (a API) RemoveEngineVersion(kind EngineKind, version string) (string, error) {
+	root := enginesRootFor(kind)
 	replacedBy := ""
-	if version == currentEngineVersion() {
+	if version == currentEngineVersionFor(kind) {
 		entries, _ := os.ReadDir(root)
 		for _, e := range entries {
 			if e.IsDir() && !strings.HasSuffix(e.Name(), ".partial") && e.Name() != version && e.Name() > replacedBy {
@@ -292,7 +480,11 @@ func (a API) RemoveEngine(version string) (string, error) {
 			if err := os.Symlink(replacedBy, cur); err != nil {
 				return "", err
 			}
-			if err := a.applyCurrentEngine(); err != nil {
+			if kind == EngineMLXServe {
+				if err := a.applyCurrentMLXServe(); err != nil {
+					return "", err
+				}
+			} else if err := a.applyCurrentEngine(); err != nil {
 				return "", err
 			}
 		} else {

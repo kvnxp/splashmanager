@@ -45,7 +45,14 @@ export interface DownloadKeys {
   modelscope: string;
 }
 
-/** EngineInfo describes the configured splash binary. */
+/** EngineDef is one selectable engine: its kind plus how the UI describes it. */
+export interface EngineDef {
+  kind: string;
+  label: string;
+  description: string;
+}
+
+/** EngineInfo describes the configured engine binary. */
 export interface EngineInfo {
   path: string;
   /** resolved engine binary behind a wrapper */
@@ -56,7 +63,16 @@ export interface EngineInfo {
   min_os: string;
   /** release.json ("1.5.0-m1") or embedded "Splash X.Y" */
   version: string;
+  /** engine kind: splash | mlx-serve */
+  kind: string;
 }
+
+/**
+ * EngineKind identifies the inference engine a load runs. Adding a future
+ * engine means adding one constant here, one entry in EngineKinds and one
+ * launch branch — the manager and the UI key off it.
+ */
+export type EngineKind = "splash" | "mlx-serve";
 
 export interface Folder {
   id: number;
@@ -85,6 +101,7 @@ export interface Iface {
 
 /** InstalledEngine is one engine version under the engines root. */
 export interface InstalledEngine {
+  kind: EngineKind;
   version: string;
   size: number;
   current: boolean;
@@ -247,8 +264,8 @@ export const API = {
    */
   addedInterfaces: bind<[], Iface[]>("API.AddedInterfaces", () => []),
   /**
-   * BrowseArchive opens the native file picker for a release archive and
-   * installs the picked one, returning its version.
+   * BrowseArchive opens the native file picker for a Splash release archive
+   * and installs the picked one, returning its version.
    */
   browseArchive: bind<[], string>("API.BrowseArchive", () => []),
   /**
@@ -256,8 +273,15 @@ export const API = {
    * saves the choice.
    */
   browseEngine: bind<[], string>("API.BrowseEngine", () => []),
+  /**
+   * BrowseEngineArchive opens the native file picker for one engine kind's
+   * release archive and installs the picked one, returning its version.
+   */
+  browseEngineArchive: bind<[EngineKind], string>("API.BrowseEngineArchive", (kind: EngineKind) => [kind]),
   /** DataDir returns the app data dir (next to the database) for UI display. */
   dataDir: bind<[], string>("API.DataDir", () => []),
+  /** DefaultEngine returns the general default engine kind ("" → the default). */
+  defaultEngine: bind<[], string>("API.DefaultEngine", () => []),
   /** DefaultProfile returns the general default profile id ("" = none). */
   defaultProfile: bind<[], string>("API.DefaultProfile", () => []),
   /**
@@ -278,8 +302,15 @@ export const API = {
    * phase.
    */
   engineInstallStatus: bind<[], string>("API.EngineInstallStatus", () => []),
+  /**
+   * EngineInstallStatusFor returns "" when idle, else the current or last
+   * install phase of one engine kind.
+   */
+  engineInstallStatusFor: bind<[EngineKind], string>("API.EngineInstallStatusFor", (kind: EngineKind) => [kind]),
   /** EnginePath returns the configured splash binary ("" when unset). */
   enginePath: bind<[], string>("API.EnginePath", () => []),
+  /** Engines lists the engines the app can run, in display order. */
+  engines: bind<[], EngineDef[]>("API.Engines", () => []),
   /** Folders returns the configured model folders. */
   folders: bind<[], Folder[]>("API.Folders", () => []),
   /**
@@ -287,6 +318,11 @@ export const API = {
    * the listen list is AddedInterfaces plus 127.0.0.1).
    */
   getAPIBind: bind<[], string>("API.GetAPIBind", () => []),
+  /**
+   * GetEngineOverride returns the per-model engine kind override ("" → the
+   * general default).
+   */
+  getEngineOverride: bind<[string], string>("API.GetEngineOverride", (modelID: string) => [modelID]),
   /** GetOverride returns the per-model serve-option overrides. */
   getOverride: bind<[string], Override>("API.GetOverride", (modelID: string) => [modelID]),
   /** GetState returns the latest polled snapshot (no network call). */
@@ -297,13 +333,30 @@ export const API = {
    */
   installEngineFromArchive: bind<[string], string>("API.InstallEngineFromArchive", (archive: string) => [archive]),
   /**
+   * InstallEngineFromArchiveFor installs one engine kind's local release
+   * archive and makes it current.
+   */
+  installEngineFromArchiveFor: bind<[EngineKind, string], string>("API.InstallEngineFromArchiveFor", (kind: EngineKind, archive: string) => [kind, archive]),
+  /**
    * InstallEngineWeb starts the download-and-install of version ("" = latest)
    * in the background, reporting progress through the log. EngineInstallStatus
    * carries the phase; it ends in "installed …" or "failed …".
    */
   installEngineWeb: bind<[string], void>("API.InstallEngineWeb", (version: string) => [version]),
-  /** InstalledEngines lists the managed engine versions, newest first. */
+  /**
+   * InstallEngineWebFor starts the download-and-install of one engine kind's
+   * version ("" = latest) in the background, reporting progress through the
+   * log. EngineInstallStatusFor carries the phase; it ends in
+   * "installed …" or "failed …".
+   */
+  installEngineWebFor: bind<[EngineKind, string], void>("API.InstallEngineWebFor", (kind: EngineKind, version: string) => [kind, version]),
+  /** InstalledEngines lists the managed Splash engine versions, newest first. */
   installedEngines: bind<[], InstalledEngine[]>("API.InstalledEngines", () => []),
+  /**
+   * InstalledEnginesFor lists the managed engine versions of one kind,
+   * newest first.
+   */
+  installedEnginesFor: bind<[EngineKind], InstalledEngine[]>("API.InstalledEnginesFor", (kind: EngineKind) => [kind]),
   /** KnownModels returns the model registry (SQLite) with served state. */
   knownModels: bind<[], Model[]>("API.KnownModels", () => []),
   /**
@@ -311,6 +364,12 @@ export const API = {
    * budget, as the install script). Offline yields "" and an error.
    */
   latestEngineVersion: bind<[], string>("API.LatestEngineVersion", () => []),
+  /**
+   * LatestEngineVersionFor asks one engine kind's release source for the
+   * newest tag (5 s budget, as the install script). Offline yields "" and an
+   * error.
+   */
+  latestEngineVersionFor: bind<[EngineKind], string>("API.LatestEngineVersionFor", (kind: EngineKind) => [kind]),
   /** LaunchOptions returns the general launch options (Settings → General). */
   launchOptions: bind<[], Record<string, string>>("API.LaunchOptions", () => []),
   /** ListHFModels returns one page of HuggingFace models, most-downloaded first. */
@@ -366,21 +425,32 @@ export const API = {
   /** Profiles lists every profile. */
   profiles: bind<[], Profile[]>("API.Profiles", () => []),
   /**
-   * ReadEngineInfo inspects the binary: size, modified time, the minimum
-   * macOS it links against (otool LC_BUILD_VERSION) and its version. Missing
-   * parts come back empty; never an error for a readable file.
+   * ReadEngineInfo inspects the engine binary: size, modified time, the
+   * minimum macOS it links against (otool LC_BUILD_VERSION) and its version.
+   * Missing parts come back empty; never an error for a readable file. The
+   * kind names how the binary runs (splash via the runtime launcher, mlx-serve
+   * natively).
    */
   readEngineInfo: bind<[], EngineInfo>("API.ReadEngineInfo", () => []),
   /** RecentLogs returns the last n lines of the app log buffer. */
   recentLogs: bind<[number], Line[]>("API.RecentLogs", (n: number) => [n]),
   /**
-   * RemoveEngine deletes a managed engine version. Removing the current one
-   * switches the app to the newest remaining version, or unsets the engine
+   * RemoveEngine deletes a managed Splash engine version. Removing the current
+   * one switches the app to the newest remaining version, or unsets the engine
    * ("no engine configured"; the next first run auto-installs) when it was
    * the last one. It returns what the app runs after the remove ("" = nothing
    * managed) — or "" silently when the removed one was not current.
    */
   removeEngine: bind<[string], string>("API.RemoveEngine", (version: string) => [version]),
+  /**
+   * RemoveEngineVersion deletes one engine kind's managed version. Removing
+   * the current one switches the app to the newest remaining version, or
+   * unsets the engine ("no engine configured"; the next first run auto-installs)
+   * when it was the last one. It returns what the app runs after the remove
+   * ("" = nothing managed) — or "" silently when the removed one was not
+   * current.
+   */
+  removeEngineVersion: bind<[EngineKind, string], string>("API.RemoveEngineVersion", (kind: EngineKind, version: string) => [kind, version]),
   /** RemoveFolder deletes a folder from the config (models on disk untouched). */
   removeFolder: bind<[number], void>("API.RemoveFolder", (id: number) => [id]),
   /** RemoveInterface drops an added interface and restarts the listeners. */
@@ -410,6 +480,15 @@ export const API = {
   setDefaultProfile: bind<[string], void>("API.SetDefaultProfile", (id: string) => [id]),
   /** SetDownloadKeys persists the provider tokens (empty clears one). */
   setDownloadKeys: bind<[string, string], void>("API.SetDownloadKeys", (hf: string, modelscope: string) => [hf, modelscope]),
+  /** SetEngine sets the general default engine kind served to new loads. */
+  setEngine: bind<[string], void>("API.SetEngine", (kind: string) => [kind]),
+  /** SetEngineOverride persists the per-model engine kind override. */
+  setEngineOverride: bind<[string, string], void>("API.SetEngineOverride", (modelID: string, kind: string) => [modelID, kind]),
+  /**
+   * SetEngineVersion makes one engine kind's version current and points the
+   * app at it.
+   */
+  setEngineVersion: bind<[EngineKind, string], void>("API.SetEngineVersion", (kind: EngineKind, version: string) => [kind, version]),
   /** SetModelProfile assigns (or clears, with ""/"general") a model's profile. */
   setModelProfile: bind<[string, string], void>("API.SetModelProfile", (modelID: string, profileID: string) => [modelID, profileID]),
   /** SetOverride persists the per-model serve-option overrides. */
