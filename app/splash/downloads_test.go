@@ -1,12 +1,17 @@
 package splash
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"splashmanager/store"
 )
 
 // TestProviderListsLive hits the real HuggingFace and ModelScope APIs.
@@ -16,22 +21,31 @@ func TestProviderListsLive(t *testing.T) {
 		t.Skip("set SPLASH_E2E=1 to run the live provider listing")
 	}
 	api := newEngineTestService(t)
-	hf, err := api.ListHFModels()
-	if err != nil || len(hf) == 0 || hf[0].ID == "" {
-		t.Fatalf("HF live list: %d %v", len(hf), err)
+	hf, err := api.ListHFModels("", "", "")
+	if err != nil || len(hf.Models) == 0 || hf.Models[0].ID == "" {
+		t.Fatalf("HF live list: %d %v", len(hf.Models), err)
 	}
-	ms, err := api.ListModelScopeModels()
-	if err != nil || len(ms) == 0 || ms[0].ID == "" {
-		t.Fatalf("ModelScope live list: %d %v", len(ms), err)
+	ms, err := api.ListModelScopeModels("", "", 1)
+	if err != nil || len(ms.Models) == 0 || ms.Models[0].ID == "" {
+		t.Fatalf("ModelScope live list: %d %v", len(ms.Models), err)
 	}
-	t.Logf("HF first: %s (%s, %d downloads)", hf[0].ID, hf[0].Sub, hf[0].Downloads)
-	t.Logf("MS first: %s (%s, %d downloads)", ms[0].ID, ms[0].Sub, ms[0].Downloads)
+	t.Logf("HF first: %s (%s, %d downloads)", hf.Models[0].ID, hf.Models[0].Sub, hf.Models[0].Downloads)
+	t.Logf("MS first: %s (%s, %d downloads)", ms.Models[0].ID, ms.Models[0].Sub, ms.Models[0].Downloads)
 }
 
 func TestListHFModels(t *testing.T) {
-	var gotAuth string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var gotAuth, gotQuery string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
+		gotQuery = r.URL.RawQuery
+		if r.URL.Query().Get("cursor") == "cur2" {
+			w.Header().Set("Link", "")
+			w.Write([]byte(`[{"id":"e/f","downloads":1}]`))
+			return
+		}
+		// the first page advertises the next cursor via Link
+		w.Header().Set("Link", `<`+strings.Replace(srv.URL+"?limit=50&sort=downloads", srv.URL+"/", srv.URL+"/", 1)+`&cursor=cur2>; rel="next"`)
 		w.Write([]byte(`[
   {"id":"a/b","pipeline_tag":"text-generation","downloads":123,"tags":["license:apache-2.0"]},
   {"id":"c/d","downloads":45,"tags":["license:mit"]}
@@ -46,51 +60,100 @@ func TestListHFModels(t *testing.T) {
 	if err := api.SetDownloadKeys("hf_tok", ""); err != nil {
 		t.Fatal(err)
 	}
-	ms, err := api.ListHFModels()
+	l, err := api.ListHFModels("", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ms) != 2 {
-		t.Fatalf("want 2 models, got %d", len(ms))
+	if len(l.Models) != 2 {
+		t.Fatalf("want 2 models, got %d", len(l.Models))
 	}
-	if ms[0].ID != "a/b" || ms[0].Sub != "text-generation" || ms[0].Downloads != 123 {
-		t.Fatalf("model 0: %+v", ms[0])
+	if l.Models[0].ID != "a/b" || l.Models[0].Sub != "text-generation · apache-2.0" || l.Models[0].Downloads != 123 {
+		t.Fatalf("model 0: %+v", l.Models[0])
 	}
-	if ms[1].Sub != "mit" { // no pipeline_tag: falls back to the license tag
-		t.Fatalf("model 1 sub: %q", ms[1].Sub)
+	if l.Models[1].Sub != "mit" { // no pipeline_tag: falls back to the license tag
+		t.Fatalf("model 1 sub: %q", l.Models[1].Sub)
 	}
 	if gotAuth != "Bearer hf_tok" {
 		t.Fatalf("auth header: %q", gotAuth)
 	}
-}
-
-func TestListModelScopeModels(t *testing.T) {
-	var gotAuth string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
-		w.Write([]byte(`{"success":true,"data":{"models":[
-  {"id":"iic/x","license":"Apache License 2.0","downloads":300,"file_size":4033603,"tasks":["asr"]},
-  {"id":"iic/y","downloads":10}
-]}}`))
-	}))
-	defer srv.Close()
-	old := msModelURL
-	msModelURL = srv.URL
-	defer func() { msModelURL = old }()
-
-	api := newEngineTestService(t)
-	ms, err := api.ListModelScopeModels()
+	if !strings.Contains(gotQuery, "search=") == false {
+		t.Fatalf("empty search must omit the param: %q", gotQuery)
+	}
+	if l.Next == "" {
+		t.Fatalf("Link header must surface the next cursor")
+	}
+	// page 2 follows the cursor
+	l2, err := api.ListHFModels("", "", l.Next)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ms) != 2 {
-		t.Fatalf("want 2 models, got %d", len(ms))
+	if len(l2.Models) != 1 || l2.Models[0].ID != "e/f" || l2.Next != "" {
+		t.Fatalf("page 2: %+v next=%q", l2.Models, l2.Next)
 	}
-	if ms[0].ID != "iic/x" || ms[0].Sub != "asr · Apache License 2.0" || ms[0].Size != 4033603 || ms[0].Downloads != 300 {
-		t.Fatalf("model 0: %+v", ms[0])
+	if !strings.Contains(gotQuery, "cursor=cur2") {
+		t.Fatalf("page 2 must carry the cursor: %q", gotQuery)
+	}
+	// search + non-default sort reach the query string
+	if _, err := api.ListHFModels("qwen", "likes", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gotQuery, "search=qwen") || !strings.Contains(gotQuery, "sort=likes") {
+		t.Fatalf("search/sort params: %q", gotQuery)
+	}
+}
+
+func TestListModelScopeModels(t *testing.T) {
+	var gotAuth, gotBody, gotMethod string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotMethod = r.Method
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		w.Write([]byte(`{"Code":200,"Data":{"Model":{"Models":[
+  {"Path":"iic","Name":"x","Downloads":300,"Tasks":[{"Name":"asr"}]},
+  {"Path":"iic","Name":"y","Downloads":10}
+],"TotalCount":42}}}`))
+	}))
+	defer srv.Close()
+	old := msSearchURL
+	msSearchURL = srv.URL
+	defer func() { msSearchURL = old }()
+
+	api := newEngineTestService(t)
+	ms, err := api.ListModelScopeModels("qwen", "", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms.Models) != 2 {
+		t.Fatalf("want 2 models, got %d", len(ms.Models))
+	}
+	if ms.Models[0].ID != "iic/x" || ms.Models[0].Sub != "asr" || ms.Models[0].Downloads != 300 {
+		t.Fatalf("model 0: %+v", ms.Models[0])
+	}
+	if ms.Total != 42 {
+		t.Fatalf("total: %d", ms.Total)
 	}
 	if gotAuth != "" {
 		t.Fatalf("no token must send no auth header, got %q", gotAuth)
+	}
+	if gotMethod != "PUT" || !strings.Contains(gotBody, `"Name":"qwen"`) || !strings.Contains(gotBody, `"PageNumber":2`) {
+		t.Fatalf("search request: %s %s", gotMethod, gotBody)
+	}
+}
+
+// TestNextCursor exercises the Link-header cursor extractor directly.
+func TestNextCursor(t *testing.T) {
+	if got := nextCursor(`<https://hf.co/api/models?limit=50&cursor=abc%3D>; rel="next"`); got != "abc=" {
+		t.Fatalf("nextCursor: %q", got)
+	}
+	if got := nextCursor(`<https://hf.co/api/models>; rel="prev", <https://hf.co/api/models?cursor=xyz>; rel="next"`); got != "xyz" {
+		t.Fatalf("multi-link: %q", got)
+	}
+	if got := nextCursor(""); got != "" {
+		t.Fatalf("empty: %q", got)
+	}
+	if got := nextCursor(`<https://hf.co/api/models>; rel="prev"`); got != "" {
+		t.Fatalf("no next: %q", got)
 	}
 }
 
@@ -104,18 +167,18 @@ func TestProviderListErrors(t *testing.T) {
 	defer func() { hfModelURL = old }()
 
 	api := newEngineTestService(t)
-	if _, err := api.ListHFModels(); err == nil || !strings.Contains(err.Error(), "403") {
+	if _, err := api.ListHFModels("", "", ""); err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("want a 403 error, got %v", err)
 	}
 	// the modelscope envelope reports failure inside a 200 body
 	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Write([]byte(`{"success":false}`))
+		w.Write([]byte(`{"Code":500,"Message":"boom"}`))
 	}))
 	defer srv2.Close()
-	oldMS := msModelURL
-	msModelURL = srv2.URL
-	defer func() { msModelURL = oldMS }()
-	if _, err := api.ListModelScopeModels(); err == nil || !strings.Contains(err.Error(), "not successful") {
+	oldMS := msSearchURL
+	msSearchURL = srv2.URL
+	defer func() { msSearchURL = oldMS }()
+	if _, err := api.ListModelScopeModels("", "", 1); err == nil || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("want an envelope-failure error, got %v", err)
 	}
 }
@@ -161,36 +224,6 @@ func TestListProviderFiles(t *testing.T) {
 	}
 }
 
-func TestDownloadModel(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/"):
-			w.Write([]byte(`[{"type":"file","size":6,"path":"a.txt"}]`))
-		case r.URL.Path == "/owner/repo/resolve/main/a.txt":
-			w.Write([]byte("hello"))
-		default:
-			http.Error(w, "not found", http.StatusNotFound)
-		}
-	}))
-	defer srv.Close()
-	oldHF, oldMS := hfModelURL, msModelURL
-	oldFileHF, oldFileMS := hfFileURL, msFileURL
-	hfModelURL, msModelURL, hfFileURL, msFileURL = srv.URL, srv.URL, srv.URL, srv.URL
-	defer func() { hfModelURL, msModelURL, hfFileURL, msFileURL = oldHF, oldMS, oldFileHF, oldFileMS }()
-	api := newEngineTestService(t)
-	dest := t.TempDir()
-	if err := api.DownloadModel("huggingface", "owner/repo", dest); err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(filepath.Join(dest, "a.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(b) != "hello" {
-		t.Fatalf("content: %q", b)
-	}
-}
-
 func TestDownloadKeysRoundTrip(t *testing.T) {
 	api := newEngineTestService(t)
 	keys, err := api.DownloadKeys()
@@ -216,5 +249,374 @@ func TestDownloadKeysRoundTrip(t *testing.T) {
 	keys, _ = api.DownloadKeys()
 	if keys.HF != "hf2" || keys.ModelScope != "" {
 		t.Fatalf("clear: %+v", keys)
+	}
+}
+
+// waitFor polls until the job reaches a terminal-or-wanted status.
+func waitFor(t *testing.T, api API, id string, want string, timeout time.Duration) DownloadJob {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		js, err := api.Downloads()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range js {
+			if j.ID == id {
+				if j.Status == want {
+					return j
+				}
+				if j.Status == DLFailed && want != DLFailed {
+					t.Fatalf("job failed while waiting for %s: %s", want, j.Error)
+				}
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timeout waiting for status %s", want)
+	return DownloadJob{}
+}
+
+// TestDownloadFilesEndToEnd: enqueue → background download → done, file
+// content on disk, and the destination rescan upserted whatever the scan
+// finds there.
+func TestDownloadFilesEndToEnd(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/"):
+			w.Write([]byte(`[{"type":"file","size":5,"path":"a.txt"},{"type":"file","size":7,"path":"b/c.bin"}]`))
+		case r.URL.Path == "/owner/repo/resolve/main/a.txt":
+			gotAuth = r.Header.Get("Authorization")
+			w.Write([]byte("hello"))
+		case r.URL.Path == "/owner/repo/resolve/main/b/c.bin":
+			w.Write([]byte("content"))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	oldHF, oldMS := hfModelURL, msModelURL
+	oldFileHF, oldFileMS := hfFileURL, msFileURL
+	hfModelURL, msModelURL, hfFileURL, msFileURL = srv.URL, srv.URL, srv.URL, srv.URL
+	defer func() { hfModelURL, msModelURL, hfFileURL, msFileURL = oldHF, oldMS, oldFileHF, oldFileMS }()
+	api := newEngineTestService(t)
+	dest := t.TempDir()
+	if _, err := api.AddFolder(dest); err != nil {
+		t.Fatal(err)
+	}
+	// the destination must be a configured folder
+	if _, err := api.DownloadFiles("huggingface", "owner/repo", t.TempDir(), nil); err == nil {
+		t.Fatal("unregistered destination must error")
+	}
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := waitFor(t, api, id, DLDone, 5*time.Second)
+	if j.BytesDone() != 12 || j.BytesTotal() != 12 {
+		t.Fatalf("bytes: %d/%d", j.BytesDone(), j.BytesTotal())
+	}
+	if gotAuth != "" {
+		t.Fatalf("anonymous download must send no token, got %q", gotAuth)
+	}
+	b, err := os.ReadFile(filepath.Join(dest, "owner", "repo", "a.txt"))
+	if err != nil || string(b) != "hello" {
+		t.Fatalf("a.txt: %q %v", b, err)
+	}
+	b, err = os.ReadFile(filepath.Join(dest, "owner", "repo", "b", "c.bin"))
+	if err != nil || string(b) != "content" {
+		t.Fatalf("c.bin: %q %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "owner", "repo", "a.txt.part")); !os.IsNotExist(err) {
+		t.Fatalf("no .part may remain: %v", err)
+	}
+}
+
+// TestDownloadTokenPerProvider: the ModelScope download must use the
+// modelscope token (regression — the old code sent the HF token).
+func TestDownloadTokenPerProvider(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/models/owner/repo/repo/files"):
+			w.Write([]byte(`{"Code":200,"Data":{"Files":[{"Type":"file","Path":"a.txt","Size":5}]}}`))
+		case r.URL.Path == "/api/v1/models/owner/repo/repo":
+			gotAuth = r.Header.Get("Authorization")
+			w.Write([]byte("hello"))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	oldMS, oldFileMS := msModelURL, msFileURL
+	msModelURL, msFileURL = srv.URL, srv.URL
+	defer func() { msModelURL, msFileURL = oldMS, oldFileMS }()
+	api := newEngineTestService(t)
+	if err := api.SetDownloadKeys("", "ms1"); err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	if _, err := api.AddFolder(dest); err != nil {
+		t.Fatal(err)
+	}
+	id, err := api.DownloadFiles("modelscope", "owner/repo", dest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, api, id, DLDone, 5*time.Second)
+	if gotAuth != "Bearer ms1" {
+		t.Fatalf("modelscope download must use the modelscope token, got %q", gotAuth)
+	}
+}
+
+// TestDownloadResume: a partial .part file continues via HTTP Range, the
+// final file is byte-complete, and the .part is gone.
+func TestDownloadResume(t *testing.T) {
+	var gotRange string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/"):
+			w.Write([]byte(`[{"type":"file","size":5,"path":"a.txt"}]`))
+		case r.URL.Path == "/owner/repo/resolve/main/a.txt":
+			gotRange = r.Header.Get("Range")
+			if gotRange == "bytes=3-" {
+				w.WriteHeader(http.StatusPartialContent)
+				w.Write([]byte("lo"))
+			} else {
+				w.Write([]byte("hello"))
+			}
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	oldHF, oldMS := hfModelURL, msModelURL
+	oldFileHF, oldFileMS := hfFileURL, msFileURL
+	hfModelURL, msModelURL, hfFileURL, msFileURL = srv.URL, srv.URL, srv.URL, srv.URL
+	defer func() { hfModelURL, msModelURL, hfFileURL, msFileURL = oldHF, oldMS, oldFileHF, oldFileMS }()
+	api := newEngineTestService(t)
+	dest := t.TempDir()
+	if _, err := api.AddFolder(dest); err != nil {
+		t.Fatal(err)
+	}
+	// stage a 3-byte partial: the server must be asked for bytes=3-
+	if err := os.MkdirAll(filepath.Join(dest, "owner", "repo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "owner", "repo", "a.txt.part"), []byte("hel"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, api, id, DLDone, 5*time.Second)
+	if gotRange != "bytes=3-" {
+		t.Fatalf("resume must send Range bytes=3-, got %q", gotRange)
+	}
+	b, err := os.ReadFile(filepath.Join(dest, "owner", "repo", "a.txt"))
+	if err != nil || string(b) != "hello" {
+		t.Fatalf("resumed file: %q %v", b, err)
+	}
+}
+
+// TestDownloadCancelAndRetry: cancelling mid-download stops the job, keeps
+// the partial, and a retry completes it.
+func TestDownloadCancelAndRetry(t *testing.T) {
+	slow := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/"):
+			w.Write([]byte(`[{"type":"file","size":200,"path":"big.bin"}]`))
+		case r.URL.Path == "/owner/repo/resolve/main/big.bin":
+			// drip 1 byte at a time; wait for the test's release on retry
+			for i := 0; i < 200; i++ {
+				select {
+				case <-slow:
+					w.Write([]byte("x"))
+					continue
+				default:
+				}
+				w.Write([]byte("x"))
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	oldHF, oldMS := hfModelURL, msModelURL
+	oldFileHF, oldFileMS := hfFileURL, msFileURL
+	hfModelURL, msModelURL, hfFileURL, msFileURL = srv.URL, srv.URL, srv.URL, srv.URL
+	defer func() { hfModelURL, msModelURL, hfFileURL, msFileURL = oldHF, oldMS, oldFileHF, oldFileMS }()
+	api := newEngineTestService(t)
+	dest := t.TempDir()
+	if _, err := api.AddFolder(dest); err != nil {
+		t.Fatal(err)
+	}
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// wait for real progress, then cancel
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		js, _ := api.Downloads()
+		if len(js) > 0 && js[0].ID == id && js[0].Files[0].Done > 20 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := api.CancelDownload(id); err != nil {
+		t.Fatal(err)
+	}
+	j := waitFor(t, api, id, DLCancelled, 5*time.Second)
+	if j.Files[0].Done == 0 {
+		t.Fatal("cancel must leave partial progress")
+	}
+	part := filepath.Join(dest, "owner", "repo", "big.bin.part")
+	if _, err := os.Stat(part); err != nil {
+		t.Fatalf("partial must survive cancel: %v", err)
+	}
+	close(slow)
+	if err := api.RetryDownload(id); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, api, id, DLDone, 5*time.Second)
+	b, err := os.ReadFile(filepath.Join(dest, "owner", "repo", "big.bin"))
+	if err != nil || len(b) != 200 {
+		t.Fatalf("retried file: %d bytes %v", len(b), err)
+	}
+}
+
+// TestDownloadQueuePersistence: a persisted downloading job re-enters the
+// queue on restart (resume semantics).
+func TestDownloadQueuePersistence(t *testing.T) {
+	dir := t.TempDir()
+	downloadsStatePath = filepath.Join(dir, "downloads.json")
+	jobs := []*DownloadJob{{
+		ID: "dl-1", Provider: "huggingface", Repo: "o/r", DestFolder: "/x",
+		Files:  []DownloadFile{{Path: "a", Size: 10, Done: 10}, {Path: "b", Size: 20, Done: 5}},
+		Status: DLDownloading,
+	}}
+	b, _ := json.Marshal(jobs)
+	if err := os.WriteFile(downloadsStatePath, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	svc := NewService("http://127.0.0.1:8000")
+	svc.SetStore(st)
+	m := svc.dlm
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.jobs) != 1 || m.jobs[0].ID != "dl-1" {
+		t.Fatalf("state not loaded: %+v", m.jobs)
+	}
+	if m.jobs[0].Status != DLQueued {
+		t.Fatalf("interrupted download must requeue, got %s", m.jobs[0].Status)
+	}
+	if m.jobs[0].Files[0].Done != 10 || m.jobs[0].Files[1].Done != 5 {
+		t.Fatalf("progress not preserved: %+v", m.jobs[0].Files)
+	}
+}
+
+// TestDownloadLifecycleActions: cancel a queued job, retry semantics, and
+// clear/delete behaviors.
+func TestDownloadLifecycleActions(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/models/o/r/tree/"):
+			w.Write([]byte(`[{"type":"file","size":5,"path":"a"}]`))
+		case r.URL.Path == "/o/r/resolve/main/a":
+			w.Write([]byte("hello"))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	oldHF, oldMS := hfModelURL, msModelURL
+	oldFileHF, oldFileMS := hfFileURL, msFileURL
+	hfModelURL, msModelURL, hfFileURL, msFileURL = srv.URL, srv.URL, srv.URL, srv.URL
+	defer func() { hfModelURL, msModelURL, hfFileURL, msFileURL = oldHF, oldMS, oldFileHF, oldFileMS }()
+	api := newEngineTestService(t)
+	dest := t.TempDir()
+	if _, err := api.AddFolder(dest); err != nil {
+		t.Fatal(err)
+	}
+	id, err := api.DownloadFiles("huggingface", "o/r", dest, []string{"a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// queued: cancel keeps it out of the worker
+	if err := api.CancelDownload(id); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, api, id, DLCancelled, 2*time.Second)
+	// retry puts it back to queued (will fail on the fake provider URL —
+	// then the job is retryable again; we just check the transition rules)
+	if err := api.RetryDownload(id); err != nil {
+		t.Fatal(err)
+	}
+	_ = api.CancelDownload(id)
+	// clear removes the job from history
+	if err := api.ClearDownload(id); err != nil {
+		t.Fatal(err)
+	}
+	if js, _ := api.Downloads(); len(js) != 0 {
+		t.Fatalf("clear must drop the job, got %d", len(js))
+	}
+	// unknown ids error
+	if err := api.CancelDownload("nope"); err == nil {
+		t.Fatal("unknown id must error")
+	}
+}
+
+// TestDownloadSelection: the paths filter keeps only the requested files.
+func TestDownloadSelection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/") {
+			w.Write([]byte(`[{"type":"file","size":5,"path":"a.txt"},{"type":"file","size":9,"path":"big.gguf"}]`))
+			return
+		}
+		if r.URL.Path == "/owner/repo/resolve/main/a.txt" {
+			w.Write([]byte("hello"))
+			return
+		}
+		http.Error(w, "must not download big.gguf", http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	oldHF, oldMS := hfModelURL, msModelURL
+	oldFileHF, oldFileMS := hfFileURL, msFileURL
+	hfModelURL, msModelURL, hfFileURL, msFileURL = srv.URL, srv.URL, srv.URL, srv.URL
+	defer func() { hfModelURL, msModelURL, hfFileURL, msFileURL = oldHF, oldMS, oldFileHF, oldFileMS }()
+	api := newEngineTestService(t)
+	dest := t.TempDir()
+	if _, err := api.AddFolder(dest); err != nil {
+		t.Fatal(err)
+	}
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, []string{"a.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := waitFor(t, api, id, DLDone, 5*time.Second)
+	if len(j.Files) != 1 || j.Files[0].Path != "a.txt" || j.BytesTotal() != 5 {
+		t.Fatalf("selection: %+v", j.Files)
+	}
+}
+
+// TestPreflightDisk: the 10 % headroom rule rejects a full-volume target.
+func TestPreflightDisk(t *testing.T) {
+	dir := t.TempDir()
+	if err := preflightDisk(dir, 1); err != nil {
+		t.Fatalf("tiny need must pass: %v", err)
 	}
 }

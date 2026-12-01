@@ -1,14 +1,14 @@
 package splash
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,9 +17,18 @@ import (
 // ModelScope); the Download view renders it.
 type ModelEntry struct {
 	ID        string `json:"id"`
-	Sub       string `json:"sub"` // secondary line (task/pipeline, license)
+	Sub       string `json:"sub"`  // secondary line (task/pipeline, license)
 	Size      int64  `json:"size"` // bytes, 0 when the provider does not report it
 	Downloads int64  `json:"downloads"`
+}
+
+// ProviderList is one page of a provider's model list. Next carries the
+// HuggingFace cursor for the following page ("" when done); Total is the
+// ModelScope result count (0 when the provider does not report it).
+type ProviderList struct {
+	Models []ModelEntry `json:"models"`
+	Next   string       `json:"next"`
+	Total  int64        `json:"total"`
 }
 
 // DownloadKeys are the provider tokens (empty = unset). Public models list
@@ -31,10 +40,11 @@ type DownloadKeys struct {
 
 var (
 	// test-overridable, as githubLatestURL
-	hfModelURL = "https://huggingface.co/api/models"
-	msModelURL = "https://modelscope.cn/openapi/v1/models"
-	hfFileURL  = "https://huggingface.co"
-	msFileURL  = "https://modelscope.cn"
+	hfModelURL  = "https://huggingface.co/api/models"
+	msModelURL  = "https://modelscope.cn/openapi/v1/models"
+	msSearchURL = "https://modelscope.cn/api/v1/dolphin/models"
+	hfFileURL   = "https://huggingface.co"
+	msFileURL   = "https://modelscope.cn"
 )
 
 const providerLimit = 50
@@ -108,67 +118,216 @@ func (a API) SetDownloadKeys(hf, modelscope string) error {
 	return st.SetSetting("modelscope_token", modelscope)
 }
 
-// ListHFModels returns one page of HuggingFace models, most-downloaded first.
-func (a API) ListHFModels() ([]ModelEntry, error) {
+// providerGetRaw fetches a provider endpoint with an optional Bearer token
+// and returns the raw body plus response headers (HuggingFace pagination
+// rides the Link header).
+func providerGetRaw(ctx context.Context, rawURL, token string) ([]byte, http.Header, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := providerHTTP.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		msg := strings.ToValidUTF8(string(body), "?")
+		if len(msg) > 200 {
+			msg = msg[:200] + "…"
+		}
+		return nil, nil, fmt.Errorf("provider: HTTP %d %s", resp.StatusCode, msg)
+	}
+	return body, resp.Header, nil
+}
+
+// providerPostRaw fetches a provider endpoint with a JSON PUT body (the
+// ModelScope search API is PUT-based) and returns the raw body.
+func providerPutRaw(ctx context.Context, rawURL, token string, payload any) ([]byte, error) {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, rawURL, bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := providerHTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		msg := strings.ToValidUTF8(string(body), "?")
+		if len(msg) > 200 {
+			msg = msg[:200] + "…"
+		}
+		return nil, fmt.Errorf("provider: HTTP %d %s", resp.StatusCode, msg)
+	}
+	return body, nil
+}
+
+// hfSort validates the HuggingFace sort key (downloads, likes,
+// lastModified) — anything else falls back to downloads.
+func hfSort(sort string) string {
+	switch sort {
+	case "likes", "lastModified":
+		return sort
+	default:
+		return "downloads"
+	}
+}
+
+// ListHFModels returns one page of HuggingFace models (50 rows), searched
+// by name and sorted by downloads / likes / lastModified. Next-page
+// pagination rides the Link header cursor; empty search = the global list.
+func (a API) ListHFModels(search string, sort string, cursor string) (ProviderList, error) {
 	var raw []struct {
 		ID        string   `json:"id"`
 		Pipeline  string   `json:"pipeline_tag"`
+		Library   string   `json:"library_name"`
 		Downloads int64    `json:"downloads"`
+		Likes     int64    `json:"likes"`
 		Tags      []string `json:"tags"`
 	}
-	url := fmt.Sprintf("%s?limit=%d&sort=downloads", hfModelURL, providerLimit)
-	if err := providerGet(context.Background(), url, a.downloadKeys().HF, &raw); err != nil {
-		return nil, err
+	q := url.Values{}
+	q.Set("limit", strconv.Itoa(providerLimit))
+	q.Set("sort", hfSort(sort))
+	q.Set("direction", "-1")
+	for _, exp := range []string{"downloads", "likes", "library_name", "pipeline_tag", "tags"} {
+		q.Add("expand[]", exp)
+	}
+	if search != "" {
+		q.Set("search", search)
+	}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	body, header, err := providerGetRaw(context.Background(), hfModelURL+"?"+q.Encode(), a.downloadKeys().HF)
+	if err != nil {
+		return ProviderList{}, err
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return ProviderList{}, err
 	}
 	out := make([]ModelEntry, 0, len(raw))
 	for _, m := range raw {
 		sub := m.Pipeline
 		if sub == "" {
-			for _, t := range m.Tags {
-				if strings.HasPrefix(t, "license:") {
-					sub = strings.TrimPrefix(t, "license:")
-					break
-				}
-			}
+			sub = m.Library
 		}
-		out = append(out, ModelEntry{ID: m.ID, Sub: sub, Downloads: m.Downloads})
-	}
-	return out, nil
-}
-
-// ListModelScopeModels returns one page of ModelScope models, most-downloaded first.
-func (a API) ListModelScopeModels() ([]ModelEntry, error) {
-	var raw struct {
-		Success bool `json:"success"`
-		Data    struct {
-			Models []struct {
-				ID        string   `json:"id"`
-				License   string   `json:"license"`
-				Downloads int64    `json:"downloads"`
-				FileSize  int64    `json:"file_size"`
-				Tasks     []string `json:"tasks"`
-			} `json:"models"`
-		} `json:"data"`
-	}
-	url := fmt.Sprintf("%s?page_size=%d&page_number=1&sort=downloads", msModelURL, providerLimit)
-	if err := providerGet(context.Background(), url, a.downloadKeys().ModelScope, &raw); err != nil {
-		return nil, err
-	}
-	if !raw.Success {
-		return nil, fmt.Errorf("modelscope: request not successful")
-	}
-	out := make([]ModelEntry, 0, len(raw.Data.Models))
-	for _, m := range raw.Data.Models {
-		sub := strings.Join(m.Tasks, ", ")
-		if m.License != "" {
+		if lic := licenseOf(m.Tags); lic != "" {
 			if sub != "" {
 				sub += " · "
 			}
-			sub += m.License
+			sub += lic
 		}
-		out = append(out, ModelEntry{ID: m.ID, Sub: sub, Size: m.FileSize, Downloads: m.Downloads})
+		out = append(out, ModelEntry{ID: m.ID, Sub: sub, Downloads: m.Downloads})
 	}
-	return out, nil
+	return ProviderList{Models: out, Next: nextCursor(header.Get("Link"))}, nil
+}
+
+// licenseOf pulls the "license:…" tag out of a tag list.
+func licenseOf(tags []string) string {
+	for _, t := range tags {
+		if strings.HasPrefix(t, "license:") {
+			return strings.TrimPrefix(t, "license:")
+		}
+	}
+	return ""
+}
+
+// nextCursor extracts the rel="next" URL's cursor value from a Link
+// header; "" when there is no next page.
+func nextCursor(link string) string {
+	if link == "" {
+		return ""
+	}
+	for _, part := range strings.Split(link, ",") {
+		part = strings.TrimSpace(part)
+		if !strings.Contains(part, `rel="next"`) {
+			continue
+		}
+		u, err := url.Parse(strings.Trim(strings.Split(part, ";")[0], "<> "))
+		if err != nil {
+			return ""
+		}
+		return u.Query().Get("cursor")
+	}
+	return ""
+}
+
+// ListModelScopeModels returns one page of ModelScope models (50 rows),
+// searched by name and page-numbered — the dolphin search API supports
+// both (the plain openapi list does not).
+func (a API) ListModelScopeModels(search string, sort string, page int) (ProviderList, error) {
+	if page < 1 {
+		page = 1
+	}
+	payload := map[string]any{
+		"PageSize":   providerLimit,
+		"PageNumber": page,
+		"SortBy":     "Default",
+	}
+	if search != "" {
+		payload["Name"] = search
+	}
+	body, err := providerPutRaw(context.Background(), msSearchURL, a.downloadKeys().ModelScope, payload)
+	if err != nil {
+		return ProviderList{}, err
+	}
+	var raw struct {
+		Code int `json:"Code"`
+		Data struct {
+			Model struct {
+				Models []struct {
+					Path      string `json:"Path"`
+					Name      string `json:"Name"`
+					Downloads int64  `json:"Downloads"`
+					Tasks     []struct {
+						Name string `json:"Name"`
+					} `json:"Tasks"`
+				} `json:"Models"`
+				TotalCount int64 `json:"TotalCount"`
+			} `json:"Model"`
+		} `json:"Data"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return ProviderList{}, err
+	}
+	if raw.Code != 200 {
+		return ProviderList{}, fmt.Errorf("modelscope: request failed with code %d", raw.Code)
+	}
+	out := make([]ModelEntry, 0, len(raw.Data.Model.Models))
+	for _, m := range raw.Data.Model.Models {
+		var tasks []string
+		for _, t := range m.Tasks {
+			if t.Name != "" {
+				tasks = append(tasks, t.Name)
+			}
+		}
+		out = append(out, ModelEntry{
+			ID:        strings.TrimSuffix(m.Path+"/"+m.Name, "/"),
+			Sub:       strings.Join(tasks, ", "),
+			Downloads: m.Downloads,
+		})
+	}
+	return ProviderList{Models: out, Total: raw.Data.Model.TotalCount}, nil
 }
 
 // ProviderFile is one file inside a provider model repo.
@@ -180,6 +339,84 @@ type ProviderFile struct {
 // ListProviderFiles returns the files of one provider model repo (only
 // files; directories are skipped).
 func (a API) ListProviderFiles(provider string, repo string) ([]ProviderFile, error) {
+	keys := a.downloadKeys()
+	return listProviderFiles(provider, repo, keys.HF)
+}
+
+// DownloadFiles enqueues a background download of the selected repo files
+// (empty selection = every file) into a configured library folder. Returns
+// the job id; progress rides API.Downloads.
+func (a API) DownloadFiles(provider, repo, destFolder string, paths []string) (string, error) {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return "", fmt.Errorf("store not ready")
+	}
+	known := false
+	if fs, err := st.Folders(); err == nil {
+		for _, f := range fs {
+			if f.Path == destFolder {
+				known = true
+				break
+			}
+		}
+	}
+	if !known {
+		return "", fmt.Errorf("destination is not a configured model folder")
+	}
+	if a.svc.dlm == nil {
+		return "", fmt.Errorf("download manager not started")
+	}
+	return a.svc.dlm.Enqueue(provider, repo, destFolder, paths)
+}
+
+// Downloads returns every download job (progress included).
+func (a API) Downloads() ([]DownloadJob, error) {
+	if a.svc.dlm == nil {
+		return []DownloadJob{}, nil
+	}
+	return a.svc.dlm.Snapshot(), nil
+}
+
+// CancelDownload stops a queued or running download (partials stay).
+func (a API) CancelDownload(id string) error {
+	if a.svc.dlm == nil {
+		return fmt.Errorf("download manager not started")
+	}
+	return a.svc.dlm.CancelDownload(id)
+}
+
+// RetryDownload requeues a failed or cancelled download (completed files
+// skip).
+func (a API) RetryDownload(id string) error {
+	if a.svc.dlm == nil {
+		return fmt.Errorf("download manager not started")
+	}
+	return a.svc.dlm.RetryDownload(id)
+}
+
+// ClearDownload drops a finished/failed/cancelled job from the history and
+// deletes its partial files; complete files stay on disk.
+func (a API) ClearDownload(id string) error {
+	if a.svc.dlm == nil {
+		return fmt.Errorf("download manager not started")
+	}
+	return a.svc.dlm.ClearDownload(id)
+}
+
+// DeleteDownload drops a job from the history and, with deleteFiles, also
+// removes the downloaded model directory.
+func (a API) DeleteDownload(id string, deleteFiles bool) error {
+	if a.svc.dlm == nil {
+		return fmt.Errorf("download manager not started")
+	}
+	return a.svc.dlm.DeleteDownload(id, deleteFiles)
+}
+
+// listProviderFiles is the token-explicit core (the download manager
+// passes the per-provider token it resolved itself).
+func listProviderFiles(provider string, repo string, token string) ([]ProviderFile, error) {
 	switch provider {
 	case "huggingface":
 		var raw []struct {
@@ -188,7 +425,7 @@ func (a API) ListProviderFiles(provider string, repo string) ([]ProviderFile, er
 			Path string `json:"path"`
 		}
 		url := fmt.Sprintf("%s/models/%s/tree/main?recursive=true", hfModelURL, repo)
-		if err := providerGet(context.Background(), url, a.downloadKeys().HF, &raw); err != nil {
+		if err := providerGet(context.Background(), url, token, &raw); err != nil {
 			return nil, err
 		}
 		out := []ProviderFile{}
@@ -211,7 +448,7 @@ func (a API) ListProviderFiles(provider string, repo string) ([]ProviderFile, er
 			} `json:"Data"`
 		}
 		url := fmt.Sprintf("%s/models/%s/repo/files?Revision=master&Recursive=true", msModelURL, repo)
-		if err := providerGet(context.Background(), url, a.downloadKeys().ModelScope, &raw); err != nil {
+		if err := providerGet(context.Background(), url, token, &raw); err != nil {
 			return nil, err
 		}
 		if raw.Code != 200 {
@@ -228,62 +465,4 @@ func (a API) ListProviderFiles(provider string, repo string) ([]ProviderFile, er
 	default:
 		return nil, fmt.Errorf("unknown provider: %s", provider)
 	}
-}
-
-// DownloadModel downloads every file of a provider model repo into destDir.
-func (a API) DownloadModel(provider string, repo string, destDir string) error {
-	files, err := a.ListProviderFiles(provider, repo)
-	if err != nil {
-		return err
-	}
-	token := a.downloadKeys().HF
-	for _, f := range files {
-		fileURL := hfFileURL + "/" + repo + "/resolve/main/" + f.Path
-		if provider == "modelscope" {
-			fileURL = msFileURL + "/api/v1/models/" + repo + "/repo?Revision=master&FilePath=" + url.QueryEscape(f.Path)
-		}
-		target := filepath.Join(destDir, filepath.FromSlash(f.Path))
-		if err := downloadFileTo(context.Background(), token, fileURL, target); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// downloadFileTo fetches one provider file (token-gated) and writes it to target.
-func downloadFileTo(ctx context.Context, token string, fileURL string, target string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
-	if err != nil {
-		return err
-	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := providerHTTP.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("provider file: HTTP %d", resp.StatusCode)
-	}
-	return copyToFile(resp.Body, target)
-}
-
-// copyToFile streams the response body into target (creating parent dirs).
-func copyToFile(r io.Reader, target string) error {
-	if dir := filepath.Dir(target); dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
-	}
-	f, err := os.Create(target)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if _, err := io.Copy(f, r); err != nil {
-		return err
-	}
-	return f.Close()
 }

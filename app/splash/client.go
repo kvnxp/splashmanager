@@ -224,6 +224,8 @@ type Service struct {
 
 	autoMu sync.Mutex
 	autoID string // model id whose on-demand load is in flight, "" when idle
+
+	dlm *DownloadManager
 }
 
 func NewService(base string) *Service {
@@ -259,6 +261,28 @@ func (s *Service) SetStore(st *store.Store) {
 	// an engine that outlived the previous app session (crash, forced
 	// kill) must not keep its port or weights: reclaim it by persisted PID
 	s.pm.killOrphanEngine()
+	// download manager: persisted queue + worker loop
+	if s.dlm == nil {
+		s.dlm = NewDownloadManager(s)
+	}
+	s.dlm.Start()
+}
+
+// tokenFor returns the stored provider token for a download provider
+// ("" when unset or the provider is unknown).
+func (s *Service) tokenFor(provider string) string {
+	s.mu.RLock()
+	st := s.st
+	s.mu.RUnlock()
+	if st == nil {
+		return ""
+	}
+	key := "hf_token"
+	if provider == "modelscope" {
+		key = "modelscope_token"
+	}
+	tok, _ := st.GetSetting(key)
+	return tok
 }
 
 // SetRelay attaches the embedded API relay and starts it.

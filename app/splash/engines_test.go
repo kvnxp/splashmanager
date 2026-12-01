@@ -133,6 +133,8 @@ func newEngineTestService(t *testing.T) API {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
+	// the download manager must not touch the real user queue in tests
+	downloadsStatePath = filepath.Join(t.TempDir(), "downloads.json")
 	svc := NewService("http://127.0.0.1:8000")
 	svc.SetStore(st)
 	return svc.API()

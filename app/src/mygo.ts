@@ -37,6 +37,32 @@ export interface Distribution {
 }
 
 /**
+ * DownloadFile is one repo file within a job: Size comes from the provider
+ * listing, Done tracks downloaded bytes (Done == Size skips the file).
+ */
+export interface DownloadFile {
+  path: string;
+  size: number;
+  done: number;
+}
+
+/**
+ * DownloadJob is one repo download: a selection of files into a library
+ * folder, with progress and outcome.
+ */
+export interface DownloadJob {
+  id: string;
+  provider: string;
+  repo: string;
+  dest_folder: string;
+  files: DownloadFile[];
+  status: string;
+  error: string;
+  created_at: string;
+  finished_at: string;
+}
+
+/**
  * DownloadKeys are the provider tokens (empty = unset). Public models list
  * without a token; a token adds private repos and higher rate limits.
  */
@@ -249,6 +275,17 @@ export interface ProviderFile {
   Size: number;
 }
 
+/**
+ * ProviderList is one page of a provider's model list. Next carries the
+ * HuggingFace cursor for the following page ("" when done); Total is the
+ * ModelScope result count (0 when the provider does not report it).
+ */
+export interface ProviderList {
+  models: ModelEntry[];
+  next: string;
+  total: number;
+}
+
 /** SplashState is the snapshot pushed to the frontend every poll tick. */
 export interface SplashState {
   online: boolean;
@@ -331,17 +368,29 @@ export const API = {
    * release archive and installs the picked one, returning its version.
    */
   browseEngineArchive: bind<[EngineKind], string>("API.BrowseEngineArchive", (kind: EngineKind) => [kind]),
+  /** CancelDownload stops a queued or running download (partials stay). */
+  cancelDownload: bind<[string], void>("API.CancelDownload", (id: string) => [id]),
   /**
    * CancelEngineInstallFor requests cancellation of an in-flight install for
    * one engine kind.
    */
   cancelEngineInstallFor: bind<[EngineKind], void>("API.CancelEngineInstallFor", (kind: EngineKind) => [kind]),
+  /**
+   * ClearDownload drops a finished/failed/cancelled job from the history and
+   * deletes its partial files; complete files stay on disk.
+   */
+  clearDownload: bind<[string], void>("API.ClearDownload", (id: string) => [id]),
   /** DataDir returns the app data dir (next to the database) for UI display. */
   dataDir: bind<[], string>("API.DataDir", () => []),
   /** DefaultEngine returns the general default engine kind ("" → the default). */
   defaultEngine: bind<[], string>("API.DefaultEngine", () => []),
   /** DefaultProfile returns the general default profile id ("" = none). */
   defaultProfile: bind<[], string>("API.DefaultProfile", () => []),
+  /**
+   * DeleteDownload drops a job from the history and, with deleteFiles, also
+   * removes the downloaded model directory.
+   */
+  deleteDownload: bind<[string, boolean], void>("API.DeleteDownload", (id: string, deleteFiles: boolean) => [id, deleteFiles]),
   /**
    * DeleteModel removes a model: its files on disk (only a model directory
    * strictly inside a configured folder) plus the registry row and any serve
@@ -351,10 +400,16 @@ export const API = {
   deleteModel: bind<[string], void>("API.DeleteModel", (id: string) => [id]),
   /** DeleteProfile removes a profile and its assignments. */
   deleteProfile: bind<[string], void>("API.DeleteProfile", (id: string) => [id]),
+  /**
+   * DownloadFiles enqueues a background download of the selected repo files
+   * (empty selection = every file) into a configured library folder. Returns
+   * the job id; progress rides API.Downloads.
+   */
+  downloadFiles: bind<[string, string, string, string[]], string>("API.DownloadFiles", (provider: string, repo: string, destFolder: string, paths: string[]) => [provider, repo, destFolder, paths]),
   /** DownloadKeys returns the stored provider tokens (empty when unset). */
   downloadKeys: bind<[], DownloadKeys>("API.DownloadKeys", () => []),
-  /** DownloadModel downloads every file of a provider model repo into destDir. */
-  downloadModel: bind<[string, string, string], void>("API.DownloadModel", (provider: string, repo: string, destDir: string) => [provider, repo, destDir]),
+  /** Downloads returns every download job (progress included). */
+  downloads: bind<[], DownloadJob[]>("API.Downloads", () => []),
   /**
    * EngineInstallProgressFor returns the current download progress (0-100)
    * for one engine kind.
@@ -450,15 +505,23 @@ export const API = {
   latestLlamaCppVersion: bind<[], string>("API.LatestLlamaCppVersion", () => []),
   /** LaunchOptions returns the general launch options (Settings → General). */
   launchOptions: bind<[], Record<string, string>>("API.LaunchOptions", () => []),
-  /** ListHFModels returns one page of HuggingFace models, most-downloaded first. */
-  listHFModels: bind<[], ModelEntry[]>("API.ListHFModels", () => []),
+  /**
+   * ListHFModels returns one page of HuggingFace models (50 rows), searched
+   * by name and sorted by downloads / likes / lastModified. Next-page
+   * pagination rides the Link header cursor; empty search = the global list.
+   */
+  listHFModels: bind<[string, string, string], ProviderList>("API.ListHFModels", (search: string, sort: string, cursor: string) => [search, sort, cursor]),
   /**
    * ListInterfaces returns the machine's interfaces with their IPs (for the
    * Network settings: pick where the relay listens).
    */
   listInterfaces: bind<[], Iface[]>("API.ListInterfaces", () => []),
-  /** ListModelScopeModels returns one page of ModelScope models, most-downloaded first. */
-  listModelScopeModels: bind<[], ModelEntry[]>("API.ListModelScopeModels", () => []),
+  /**
+   * ListModelScopeModels returns one page of ModelScope models (50 rows),
+   * searched by name and page-numbered — the dolphin search API supports
+   * both (the plain openapi list does not).
+   */
+  listModelScopeModels: bind<[string, string, number], ProviderList>("API.ListModelScopeModels", (search: string, sort: string, page: number) => [search, sort, page]),
   /**
    * ListProviderFiles returns the files of one provider model repo (only
    * files; directories are skipped).
@@ -559,6 +622,11 @@ export const API = {
   removeFolder: bind<[number], void>("API.RemoveFolder", (id: number) => [id]),
   /** RemoveInterface drops an added interface and restarts the listeners. */
   removeInterface: bind<[string], void>("API.RemoveInterface", (ip: string) => [ip]),
+  /**
+   * RetryDownload requeues a failed or cancelled download (completed files
+   * skip).
+   */
+  retryDownload: bind<[string], void>("API.RetryDownload", (id: string) => [id]),
   /** SaveLaunchOptions persists the general launch options. */
   saveLaunchOptions: bind<[Record<string, string>], void>("API.SaveLaunchOptions", (opts: Record<string, string>) => [opts]),
   /** SaveProfile inserts or updates a profile. */
