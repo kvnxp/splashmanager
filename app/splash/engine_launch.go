@@ -54,7 +54,9 @@ func launchMLXServe(binPath, modelPath string, overrideFlags map[string]any, lau
 	if binPath != "" {
 		env = append(env, "DYLD_LIBRARY_PATH="+filepath.Join(filepath.Dir(binPath), "lib"))
 	}
-	args := []string{"serve", "--host", "127.0.0.1", "--port", strconv.Itoa(port)}
+	// --metrics always: the engine exposes Prometheus metrics at
+	// /metrics (+/metrics.json and a panel on the index page)
+	args := []string{"serve", "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--metrics"}
 	// mlx-serve flags the app maps today (docs/mlx-serve.md): the generation
 	// ceiling and the context ceiling; unknown keys are not passed.
 	if v := stringDefault(overrideFlags["max_tokens"], launchOpts["max_tokens"]); v != "" {

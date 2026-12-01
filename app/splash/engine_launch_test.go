@@ -35,7 +35,7 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 	}
 	joined := strings.Join(plan.Args, " ")
 	for _, want := range []string{
-		"serve --host 127.0.0.1 --port 8123 --max-tokens 512 --ctx-size 32768",
+		"serve --host 127.0.0.1 --port 8123 --metrics --max-tokens 512 --ctx-size 32768",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in %q", want, joined)
