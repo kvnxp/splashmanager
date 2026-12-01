@@ -397,12 +397,18 @@ async function engineSection() {
 
   void renderSplash();
 
-  // poll while a splash install runs; auto-refresh when it settles
+  // poll while a splash install runs; auto-refresh when it settles.
+  // Retries a few times on empty status so we don't miss the moment the
+  // goroutine flips status from "" to "starting".
   const pollSplash = () => {
+    let retries = 0;
     const check = async () => {
       const st = await API.engineInstallStatusFor("splash").catch(() => "");
       if (/^(starting|downloading|installing)/.test(st)) {
         void renderSplash();
+        setTimeout(check, 1500);
+      } else if (retries < 8) {
+        retries++;
         setTimeout(check, 1500);
       }
     };
@@ -410,12 +416,18 @@ async function engineSection() {
   };
   void pollSplash();
 
-  // poll while an mlx-serve install runs; auto-refresh when it settles
+  // poll while an mlx-serve install runs; auto-refresh when it settles.
+  // Retries a few times on empty status so we don't miss the moment the
+  // goroutine flips status from "" to "starting".
   const pollMLX = () => {
+    let retries = 0;
     const check = async () => {
       const st = await API.engineInstallStatusFor("mlx-serve").catch(() => "");
       if (/^(starting|downloading|installing)/.test(st)) {
         void renderMLX();
+        setTimeout(check, 1500);
+      } else if (retries < 8) {
+        retries++;
         setTimeout(check, 1500);
       }
     };
