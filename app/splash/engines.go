@@ -330,12 +330,12 @@ func (a API) InstallEngineWeb(version string) error {
 // "installed …" or "failed …".
 func (a API) InstallEngineWebFor(kind EngineKind, version string) error {
 	a.svc.engMu.Lock()
-	if a.svc.engBusy {
+	if a.svc.engBusy[kind] {
 		a.svc.engMu.Unlock()
 		return fmt.Errorf("an engine install is already running")
 	}
-	a.svc.engBusy = true
-	a.svc.engMsg = "starting"
+	a.svc.engBusy[kind] = true
+	a.svc.engMsg[kind] = "starting"
 	a.svc.engMu.Unlock()
 	go a.installWebFor(kind, version)
 	return nil
@@ -344,12 +344,12 @@ func (a API) InstallEngineWebFor(kind EngineKind, version string) error {
 func (a API) installWebFor(kind EngineKind, version string) {
 	defer func() {
 		a.svc.engMu.Lock()
-		a.svc.engBusy = false
+		a.svc.engBusy[kind] = false
 		a.svc.engMu.Unlock()
 	}()
 	set := func(s string) {
 		a.svc.engMu.Lock()
-		a.svc.engMsg = s
+		a.svc.engMsg[kind] = s
 		a.svc.engMu.Unlock()
 	}
 	logf := func(s string) { a.svc.pushLog("engine", s) }
@@ -421,7 +421,7 @@ func (a API) EngineInstallStatus() string {
 func (a API) EngineInstallStatusFor(kind EngineKind) string {
 	a.svc.engMu.Lock()
 	defer a.svc.engMu.Unlock()
-	return a.svc.engMsg
+	return a.svc.engMsg[kind]
 }
 
 // SetCurrentEngine makes version current and points the app at it.

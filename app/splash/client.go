@@ -141,15 +141,19 @@ type Service struct {
 	errStr string
 
 	engMu   sync.Mutex
-	engBusy bool
-	engMsg  string
+	engBusy map[EngineKind]bool
+	engMsg  map[EngineKind]string
 
 	autoMu sync.Mutex
 	autoID string // model id whose on-demand load is in flight, "" when idle
 }
 
 func NewService(base string) *Service {
-	return &Service{client: NewSplashClient(base)}
+	return &Service{
+		client:   NewSplashClient(base),
+		engBusy:  map[EngineKind]bool{},
+		engMsg:   map[EngineKind]string{},
+	}
 }
 
 // API returns the JSON-safe surface bound to the frontend.
