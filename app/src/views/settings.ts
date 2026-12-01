@@ -359,7 +359,7 @@ async function engineSection() {
 
   void renderSplash();
 
-  // --- MLX-serve card ---
+  // --- MLX-serve card (engine management: install, versions, status) ---
   const mlxCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" });
   const renderMLX = async () => {
     const kind = "mlx-serve";
@@ -367,14 +367,6 @@ async function engineSection() {
     const busyMlx = /^(starting|downloading|installing) /.test(status);
     const versions = await API.installedEnginesFor(kind).catch(() => [] as InstalledEngine[]);
     const installed = versions.some((e) => e.kind === "mlx-serve");
-    const use = h("button", { class: "btn btn-primary", onclick: async () => {
-      try {
-        await API.setEngine("mlx-serve");
-        Toast("Engine: MLX-serve");
-        void renderSplash();
-        void renderMLX();
-      } catch (e) { alert(String(e)); }
-    } }, "Use MLX-serve");
     const install = h("button", { class: "btn btn-primary", disabled: busyMlx || installed, onclick: async () => {
       try {
         await API.installEngineWebFor("mlx-serve", "");
@@ -382,9 +374,39 @@ async function engineSection() {
         void renderMLX();
       } catch (e) { alert(String(e)); }
     } }, installed ? "Installed" : "Install latest");
+    const browse = h("button", { class: "btn", onclick: async () => {
+      try {
+        const v = await API.browseEngineArchive(kind);
+        if (v) {
+          Toast(`Installed ${v}`);
+          void renderMLX();
+        }
+      } catch (e) { alert(String(e)); }
+    } }, "Browse…");
+
     mlxCard.replaceChildren(
       h("div", { class: "sidebar-section", style: "padding-left:0" }, "MLX-SERVE"),
-      settingRow("Engine", "The standalone native MLX server (engine/mlx-serve): its own OpenAI/Anthropic/Ollama surface on 127.0.0.1:<port>, model dir ~/.mlx-serve/models, subcommands run/pull/list/serve/worker/dist-probe/launch/plugin.", [use, install]),
+      settingRow("Engine", "The standalone native MLX server (engine/mlx-serve): its own OpenAI/Anthropic/Ollama surface on 127.0.0.1:<port>, model dir ~/.mlx-serve/models, subcommands run/pull/list/serve/worker/dist-probe/launch/plugin.", [install, browse]),
+      ...(versions.length > 0
+        ? [
+            h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED VERSIONS"),
+            ...versions.map((e) => settingRow(
+              e.version,
+              `${(e.size / 1048576).toFixed(0)} MB`,
+              [
+                ...(e.current ? [Badge("current", "ok")] : []),
+                h("button", { class: "btn btn-danger", onclick: async () => {
+                  if (!confirm(`Remove mlx-serve ${e.version}?`)) return;
+                  try {
+                    const switched = await API.removeEngineVersion("mlx-serve", e.version);
+                    Toast(switched ? `Removed ${e.version} — engine: ${switched}` : `Removed ${e.version}`);
+                    void renderMLX();
+                  } catch (err) { alert(String(err)); }
+                } }, "Remove"),
+              ],
+            )),
+          ]
+        : []),
       ...(status ? [settingRow("Install status", "Progress streams to the Logs view.",
         Badge(status.replace(/^.*: /, ""), busyMlx ? "warn" : status.startsWith("installed") ? "ok" : "error"))] : []),
     );
