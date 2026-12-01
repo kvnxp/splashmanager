@@ -40,6 +40,15 @@ Example format:
 - When a Main Task and **all** of its subtasks are complete, move its file to `./docs/task/complete/`.
 - Create `./docs/task/complete/` if it does not exist.
 
+### Fixes
+- Fixes to completed tasks are registered as a task list at `./docs/fix/<fix-name>.md` with the same TODO format.
+- When all fix subtasks are complete, move its file to `./docs/fix/complete/`.
+- Create `./docs/fix/complete/` if it does not exist.
+
 ### Subtask
 - A Subtask is work that belongs to an existing Main Task: update its file (check the item, add details if the scope changed) instead of creating a new task file.
 - Only a request that does not belong to any existing Main Task file becomes a new Main Task file.
+
+## Verification Before Completion
+- Before ending or marking a task complete, verify that the code is right: build, typecheck/lint, and run tests if available.
+- Only then should the task file be moved to `./docs/task/complete/` (or `./docs/fix/complete/`).

@@ -198,7 +198,7 @@ async function engineSection() {
     const latest = await API.latestEngineVersionFor(kind).catch(() => "");
     const offline = !latest;
     const installStatus = await API.engineInstallStatusFor(kind).catch(() => "");
-    const busy = /^(starting|downloading|installing) /.test(installStatus);
+    const busy = /^(starting|downloading|installing)/.test(installStatus);
     const progressSplash = busy ? await API.engineInstallProgressFor(kind).catch(() => 0) : 0;
     const autoUpdateOn = await API.autoUpdateEngine().catch(() => true);
     const autoUpdateToggle = h("input", { class: "switch", type: "checkbox" }) as HTMLInputElement;
@@ -401,7 +401,7 @@ async function engineSection() {
   const pollSplash = () => {
     const check = async () => {
       const st = await API.engineInstallStatusFor("splash").catch(() => "");
-      if (/^(starting|downloading|installing) /.test(st)) {
+      if (/^(starting|downloading|installing)/.test(st)) {
         void renderSplash();
         setTimeout(check, 1500);
       }
@@ -414,7 +414,7 @@ async function engineSection() {
   const pollMLX = () => {
     const check = async () => {
       const st = await API.engineInstallStatusFor("mlx-serve").catch(() => "");
-      if (/^(starting|downloading|installing) /.test(st)) {
+      if (/^(starting|downloading|installing)/.test(st)) {
         void renderMLX();
         setTimeout(check, 1500);
       }
@@ -428,7 +428,7 @@ async function engineSection() {
   const renderMLX = async () => {
     const kind = "mlx-serve";
     const status = await API.engineInstallStatusFor(kind).catch(() => "");
-    const busyMlx = /^(starting|downloading|installing) /.test(status);
+    const busyMlx = /^(starting|downloading|installing)/.test(status);
     const progressMlx = busyMlx ? await API.engineInstallProgressFor(kind).catch(() => 0) : 0;
     const versions = await API.installedEnginesFor(kind).catch(() => [] as InstalledEngine[]);
     const installed = versions.some((e) => e.kind === "mlx-serve");
