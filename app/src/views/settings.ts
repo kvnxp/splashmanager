@@ -199,6 +199,16 @@ async function engineSection() {
     const offline = !latest;
     const installStatus = await API.engineInstallStatusFor(kind).catch(() => "");
     const busy = /^(starting|downloading|installing) /.test(installStatus);
+    const autoUpdateOn = await API.autoUpdateEngine().catch(() => true);
+    const autoUpdateToggle = h("input", { class: "switch", type: "checkbox" }) as HTMLInputElement;
+    autoUpdateToggle.checked = autoUpdateOn;
+    autoUpdateToggle.onchange = async () => {
+      const on = autoUpdateToggle.checked;
+      try {
+        await API.setAutoUpdateEngine(on);
+        Toast(on ? "Engine auto-update enabled" : "Engine auto-update disabled");
+      } catch (e) { alert(String(e)); }
+    };
 
     const select = h("select", { class: "select" }) as HTMLSelectElement;
     for (const e of versions) {
@@ -277,6 +287,7 @@ async function engineSection() {
         settingRow("Install from archive", "Pick a local splash-<version>-arm64-macos26.tar.gz release archive.", browseBtn),
         ...(installStatus ? [settingRow("Install status", "Progress streams to the Logs view.",
           Badge(installStatus.replace(/^.*: /, ""), busy ? "warn" : installStatus.startsWith("installed") ? "ok" : "error"))] : []),
+        settingRow("Auto-update", "Check for a new Splash engine on startup and install it automatically. You will be notified when a new version is available.", [autoUpdateToggle]),
         h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED ENGINES"),
         ...enginesRows,
       );
@@ -308,6 +319,7 @@ async function engineSection() {
       settingRow("Latest version", offline ? "Could not reach the release source (offline?)." : "Latest release on the source (paperniuk/splash).",
         [offline ? Badge("offline", "warn") : Badge(`Splash ${latest}`, "ok"), downloadBtn]),
       settingRow("Install from archive", "Pick a local splash-<version>-arm64-macos26.tar.gz release archive.", browseBtn),
+      settingRow("Auto-update", "Check for a new Splash engine on startup and install it automatically. You will be notified when a new version is available.", [autoUpdateToggle]),
       ...(installStatus ? [
         settingRow("Install status", "Progress streams to the Logs view.",
           Badge(installStatus.replace(/^.*: /, ""), busy ? "warn" : installStatus.startsWith("installed") ? "ok" : "error")),

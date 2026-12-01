@@ -263,6 +263,8 @@ export const API = {
    * them besides 127.0.0.1).
    */
   addedInterfaces: bind<[], Iface[]>("API.AddedInterfaces", () => []),
+  /** AutoUpdateEngine reports whether auto-update checks run on startup. */
+  autoUpdateEngine: bind<[], boolean>("API.AutoUpdateEngine", () => []),
   /**
    * BrowseArchive opens the native file picker for a Splash release archive
    * and installs the picked one, returning its version.
@@ -470,6 +472,8 @@ export const API = {
   setAPIKey: bind<[string], void>("API.SetAPIKey", (key: string) => [key]),
   /** SetAPIPort changes the relay port (0 = default) and restarts the listener. */
   setAPIPort: bind<[number], void>("API.SetAPIPort", (port: number) => [port]),
+  /** SetAutoUpdateEngine persists whether auto-update checks run on startup. */
+  setAutoUpdateEngine: bind<[boolean], void>("API.SetAutoUpdateEngine", (on: boolean) => [on]),
   /** SetBase points the client at another Splash server URL. */
   setBase: bind<[string], void>("API.SetBase", (base: string) => [base]),
   /** SetCurrentEngine makes version current and points the app at it. */

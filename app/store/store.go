@@ -77,6 +77,27 @@ func (s *Store) SetEngineKind(kind string) error {
 	return s.SetSetting(EngineKindSetting, kind)
 }
 
+// EngineAutoUpdateSetting persists whether auto-update checks run on startup.
+const EngineAutoUpdateSetting = "engine_autoupdate"
+
+// AutoUpdateEngine reports whether auto-update checks run on startup
+// (defaults to "on").
+func (s *Store) AutoUpdateEngine() bool {
+	v, err := s.GetSetting(EngineAutoUpdateSetting)
+	if err != nil || v == "" {
+		return true
+	}
+	return v == "on"
+}
+
+// SetAutoUpdateEngine persists whether auto-update checks run on startup.
+func (s *Store) SetAutoUpdateEngine(on bool) error {
+	if on {
+		return s.SetSetting(EngineAutoUpdateSetting, "on")
+	}
+	return s.SetSetting(EngineAutoUpdateSetting, "off")
+}
+
 // general launch options (Settings → General), stored as one JSON KV under
 // meta.key "launch_options". Values are plain CLI strings.
 const LaunchOptionsKey = "launch_options"

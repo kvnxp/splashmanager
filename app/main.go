@@ -54,6 +54,28 @@ func main() {
 		logs.Push("app", "First run: installing the latest engine — Settings → Engine")
 		_ = svc.API().InstallEngineWeb("")
 	}
+
+	// Auto-update: on startup (when enabled), compare the installed Splash
+	// version with the latest release and notify when a newer one exists.
+	if st.AutoUpdateEngine() {
+		go func() {
+			latest, err := svc.API().LatestEngineVersion()
+			if err != nil || latest == "" {
+				return
+			}
+			engines := svc.API().InstalledEngines()
+			current := ""
+			for _, e := range engines {
+				if e.Current {
+					current = e.Version
+					break
+				}
+			}
+			if current != "" && latest != current {
+				logs.Push("update", "New engine version available: "+latest+" (current "+current+") — Settings → Engine")
+			}
+		}()
+	}
 	relay := apiserver.New(st, svc.RelayBase)
 	relay.SetLogSink(logs.Push)
 	relay.SetAutoLoad(svc.AutoLoad)

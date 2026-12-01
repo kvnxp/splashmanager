@@ -735,6 +735,24 @@ func (a API) SetEngineOverride(modelID, kind string) error {
 	return st.SetOverride(store.Override{ModelID: modelID, Flags: flags})
 }
 
+// AutoUpdateEngine reports whether auto-update checks run on startup.
+func (a API) AutoUpdateEngine() bool {
+	st, err := a.store()
+	if err != nil {
+		return true
+	}
+	return st.AutoUpdateEngine()
+}
+
+// SetAutoUpdateEngine persists whether auto-update checks run on startup.
+func (a API) SetAutoUpdateEngine(on bool) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	return st.SetAutoUpdateEngine(on)
+}
+
 // resolveBinary follows shell-script wrappers (a packaged Splash install
 // ships a launcher script exec'ing its engine) up to the real Mach-O and
 // reads the release.json beside the installation.
