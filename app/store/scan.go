@@ -391,14 +391,18 @@ func ggufQuant(path string, kvs []GGUFKV) string {
 
 func dirSize(root string) int64 {
 	var total int64
-	filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
+	filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if !d.IsDir() {
-			if fi, err := d.Info(); err == nil {
-				total += fi.Size()
-			}
+		if d.IsDir() {
+			return nil
+		}
+		// HF hub snapshots hold symlinks into blobs/ — follow them (Stat,
+		// not the entry's Lstat) so the size is the real model size, not
+		// the link's few bytes
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			total += fi.Size()
 		}
 		return nil
 	})
