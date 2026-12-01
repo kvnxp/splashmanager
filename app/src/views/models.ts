@@ -486,6 +486,22 @@ async function detailModal(m: Model) {
     { value: "vlm", label: "VLM" },
     { value: "embeddings", label: "Embeddings" },
   ], "model type", true, "Auto");
+  // engine-dependent fields (docs/mlx-serve.md): mlx-serve speaks KV
+  // quantization {off,4,8} where splash speaks {int8,bf16}, and adds the
+  // GGUF engine selector and the embeddings token ceiling
+  const kvQuant = choiceField(flags.kv_quant, [
+    { value: "4", label: "4-bit" },
+    { value: "8", label: "8-bit" },
+  ], "", true, "Off · Default");
+  const kvAttnMode = choiceField(flags.kv_attn_mode, [
+    { value: "dense", label: "Dense" },
+    { value: "fused", label: "Fused" },
+  ], "", true, "Auto · Default");
+  const embeddingMaxLength = choiceField(flags.embedding_max_length, [], "e.g. 512", true, "Auto · Default");
+  const ggufEngine = choiceField(flags.gguf_engine, [
+    { value: "ds4", label: "ds4" },
+    { value: "llama", label: "llama.cpp" },
+  ], "", true, "Auto · Default");
   let draftPath = typeof flags.draft_path === "string" ? flags.draft_path : "";
   const draftLabel = () => draftPath || "Family default — the released draft from the Hugging Face cache.";
 
@@ -503,6 +519,10 @@ async function detailModal(m: Model) {
     set("state_format", stateFormat.read());
     set("expert_memory", expert.read());
     set("ple_memory", ple.read());
+    set("kv_quant", kvQuant.read());
+    set("kv_attn_mode", kvAttnMode.read());
+    set("embedding_max_length", embeddingMaxLength.read());
+    set("gguf_engine", ggufEngine.read());
     set("draft_path", draftPath);
     set("engine", engine.read());
     set("model_type", mtype.read());
@@ -525,6 +545,8 @@ async function detailModal(m: Model) {
   const SERVE_FIELDS: [string, { input: HTMLElement; read: () => string }][] = [
     ["max_context", ctx], ["idle_release", idleRelease], ["kv_format", kvFormat],
     ["state_format", stateFormat], ["expert_memory", expert], ["ple_memory", ple],
+    ["kv_quant", kvQuant], ["kv_attn_mode", kvAttnMode],
+    ["embedding_max_length", embeddingMaxLength], ["gguf_engine", ggufEngine],
     ["engine", engine], ["model_type", mtype],
   ];
   const baseline = new Map<string, string>(SERVE_FIELDS.map(([k, f]) => [k, f.read()]));
@@ -595,10 +617,12 @@ async function detailModal(m: Model) {
   // wire the change flow to every control (defined above): the select keeps
   // its own change handler (custom-visibility toggle) — chain after it; the
   // custom text input fires on change (blur). Loaded → mark dirty, unloaded
-  // → auto-save.
+  // → auto-save. Visibility re-evaluates on the fields that gate it.
+  let onVisibilityChange: () => void = () => {};
   const onFieldChange = (k: string) => {
     if (servingNow()) markChange(k);
     else void autoSave();
+    onVisibilityChange();
   };
   for (const [k, f] of SERVE_FIELDS) {
     const selEl = f.input.querySelector("select") as HTMLSelectElement | null;
@@ -629,10 +653,10 @@ async function detailModal(m: Model) {
           h("div", { class: "setting-desc" }, "Auto = the general default engine first, falling back to the next installed engine when one fails. Picking Splash or MLX-serve pins this model — a pinned engine that fails fails the load (no fallback).")),
         h("div", { class: "setting-control" }, engine.input),
       ),
-      h("div", { class: "setting-row", style: "align-items:flex-start" },
+      h("div", { "data-field": "model_type", class: "setting-row", style: "align-items:flex-start" },
         h("div", { class: "setting-text" },
           h("div", { class: "setting-title" }, "Type"),
-          h("div", { class: "setting-desc" }, "What this model is — a pure-text LLM runs on MLX-serve without the vision encoder (--no-vision, saves memory), a VLM keeps vision enabled, embeddings are served for /v1/embeddings.")),
+          h("div", { class: "setting-desc" }, "What this model is — a pure-text LLM runs on MLX-serve without the vision encoder (--no-vision, saves memory), a VLM keeps vision enabled, embeddings are served for /v1/embeddings. MLX-serve-only: Splash ignores it.")),
         h("div", { class: "setting-control" }, mtype.input),
       ),
     ),
@@ -696,10 +720,14 @@ async function detailModal(m: Model) {
     h("div", { class: "detail-grid" },
       h("dt", {}, "Max context", infoTip("Max context", "Maximum tokens the server loads for the model. Up to 1,010,000 (K/M suffixes); YaRN beyond the native window. The engine refuses unservable values. Auto = engine default.")), h("dd", {}, ctx.input),
       h("dt", {}, "Free memory when idle", infoTip("Free memory when idle", "How long the server holds weights while idle, then releases them. Off keeps the weights resident.")), h("dd", {}, idleRelease.input),
-      h("dt", {}, "KV cache", infoTip("KV cache", "KV cache precision — 8-bit halves the memory of bf16.")), h("dd", {}, kvFormat.input),
-      h("dt", {}, "State format", infoTip("State format", "Engine state precision between requests — 32-bit is the default, bf16 is smaller.")), h("dd", {}, stateFormat.input),
-      h("dt", {}, "Expert memory", infoTip("Expert memory", "MoE routed-expert streaming store — RAM reserved for streaming experts. Default = engine default; Custom = exact bytes.")), h("dd", {}, expert.input),
-      h("dt", {}, "PLe memory", infoTip("PLe memory", "PLE n-gram table RAM (Qwen3.8-Flash-Next). Default = engine default; Custom = exact bytes.")), h("dd", {}, ple.input),
+      h("dt", { "data-field": "kv_format" }, "KV cache", infoTip("KV cache (Splash)", "KV cache precision — 8-bit halves the memory of bf16. Splash-only: MLX-serve quantizes with Off/4-bit/8-bit instead.")), h("dd", { "data-field": "kv_format" }, kvFormat.input),
+      h("dt", { "data-field": "state_format" }, "State format", infoTip("State format", "Engine state precision between requests — 32-bit is the default, bf16 is smaller. Splash-only.")), h("dd", { "data-field": "state_format" }, stateFormat.input),
+      h("dt", { "data-field": "expert_memory" }, "Expert memory", infoTip("Expert memory", "MoE routed-expert streaming store — RAM reserved for streaming experts. Default = engine default; Custom = exact bytes. Splash-only.")), h("dd", { "data-field": "expert_memory" }, expert.input),
+      h("dt", { "data-field": "ple_memory" }, "PLe memory", infoTip("PLe memory", "PLE n-gram table RAM (Qwen3.8-Flash-Next). Default = engine default; Custom = exact bytes. Splash-only.")), h("dd", { "data-field": "ple_memory" }, ple.input),
+      h("dt", { "data-field": "kv_quant" }, "KV cache", infoTip("KV cache (MLX-serve)", "KV cache quantization — 4-bit and 8-bit shrink the cache. MLX-serve-only: Splash quantizes with 8-bit/bf16 instead.")), h("dd", { "data-field": "kv_quant" }, kvQuant.input),
+      h("dt", { "data-field": "kv_attn_mode" }, "KV attention path", infoTip("KV attention path", "Read path for quantized KV — Dense reads it dense, Fused fuses the projections. Only applies with 4-bit/8-bit quantization.")), h("dd", { "data-field": "kv_attn_mode" }, kvAttnMode.input),
+      h("dt", { "data-field": "embedding_max_length" }, "Embedding max length", infoTip("Embedding max length", "Per-input token ceiling for /v1/embeddings — inputs over it answer 400, no truncation. Embeddings-type models only.")), h("dd", { "data-field": "embedding_max_length" }, embeddingMaxLength.input),
+      h("dt", { "data-field": "gguf_engine" }, "GGUF engine", infoTip("GGUF engine", "Which embedded engine runs .gguf inputs — Auto reads the file's architecture (ds4 quants go to the embedded ds4 engine, the rest to llama.cpp). GGUF models on MLX-serve only.")), h("dd", { "data-field": "gguf_engine" }, ggufEngine.input),
     ),
     h("div", { class: "row", style: "margin-top:14px" },
       h("button", { class: "btn btn-primary", onclick: async () => {
@@ -718,6 +746,28 @@ async function detailModal(m: Model) {
   // scroll container; the body's 1rem bottom padding is offset out)
   draftControl = body.querySelector(".draft-control");
   body.append(footer);
+
+  // engine-dependent field visibility: splash-only fields hide on
+  // mlx-serve and vice versa; the conditional mlx-serve fields follow
+  // their gate (kv_attn_mode needs a quant mode, embedding_max_length
+  // needs the embeddings type, gguf_engine needs a gguf model)
+  const updateVisibility = () => {
+    const mlx = engine.read() === "mlx-serve";
+    const show = (k: string, on: boolean) => {
+      body.querySelectorAll(`[data-field="${k}"]`).forEach((el) => { (el as HTMLElement).style.display = on ? "" : "none"; });
+    };
+    show("kv_format", !mlx);
+    show("state_format", !mlx);
+    show("expert_memory", !mlx);
+    show("ple_memory", !mlx);
+    show("kv_quant", mlx);
+    show("kv_attn_mode", mlx && (kvQuant.read() === "4" || kvQuant.read() === "8"));
+    show("model_type", mlx);
+    show("embedding_max_length", mlx && mtype.read() === "embeddings");
+    show("gguf_engine", mlx && m.format === "gguf");
+  };
+  onVisibilityChange = updateVisibility;
+  updateVisibility();
   renderDirty();
   const m2 = Modal(m.id, body, { wide: true });
   return m2;

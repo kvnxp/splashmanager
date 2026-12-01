@@ -57,13 +57,38 @@ func launchMLXServe(binPath, modelPath string, overrideFlags map[string]any, lau
 	// --metrics always: the engine exposes Prometheus metrics at
 	// /metrics (+/metrics.json and a panel on the index page)
 	args := []string{"serve", "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--metrics"}
-	// mlx-serve flags the app maps today (docs/mlx-serve.md): the generation
-	// ceiling and the context ceiling; unknown keys are not passed.
+	// mlx-serve flags the app maps (docs/mlx-serve.md): unknown keys are
+	// never passed — the engine fails hard on an unrecognized flag.
 	if v := stringDefault(overrideFlags["max_tokens"], launchOpts["max_tokens"]); v != "" {
 		args = append(args, "--max-tokens", v)
 	}
 	if v := stringDefault(overrideFlags["max_context"], launchOpts["max_context"]); v != "" && v != "auto" {
 		args = append(args, "--ctx-size", v)
+	}
+	// idle weights eviction — the mlx-serve analog of splash's --idle-release
+	if v := stringDefault(overrideFlags["idle_release"], launchOpts["idle_release"]); v != "" && v != "off" {
+		args = append(args, "--idle-evict-secs", v)
+	}
+	// the draft checkpoint: splash's --draft-model analog
+	if v := stringDefault(overrideFlags["draft_path"], launchOpts["draft_path"]); v != "" {
+		args = append(args, "--drafter", v)
+	}
+	// KV quantization speaks {off, 4, 8} (splash speaks {int8, bf16}); the
+	// attention path only rides along with a quant mode (docs: kv-attn-mode
+	// is the read path for quantized KV)
+	if v := stringDefault(overrideFlags["kv_quant"], launchOpts["kv_quant"]); v == "4" || v == "8" {
+		args = append(args, "--kv-quant", v)
+		if a := stringDefault(overrideFlags["kv_attn_mode"], launchOpts["kv_attn_mode"]); a != "" && a != "auto" {
+			args = append(args, "--kv-attn-mode", a)
+		}
+	}
+	// the .gguf engine selector: auto (the default) omits
+	if v := stringDefault(overrideFlags["gguf_engine"], launchOpts["gguf_engine"]); v == "ds4" || v == "llama" {
+		args = append(args, "--engine", v)
+	}
+	// embeddings: cap the per-input token ceiling for /v1/embeddings
+	if v := stringDefault(overrideFlags["embedding_max_length"], launchOpts["embedding_max_length"]); v != "" {
+		args = append(args, "--embedding-max-length", v)
 	}
 	// the model's type tag steers how it is served: a pure-text LLM runs
 	// without the vision encoder (docs/mlx-serve.md --no-vision), a VLM keeps

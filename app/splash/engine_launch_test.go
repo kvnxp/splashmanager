@@ -26,7 +26,13 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan, err := launchEngine(EngineMLXServe, bin, "qwen3.6", "/models/qwen3.6", map[string]any{
-		"max_context": "32768",
+		"max_context":   "32768",
+		"idle_release":  "3600",
+		"draft_path":    "/drafts/dflash2",
+		"kv_quant":      "8",
+		"kv_attn_mode":  "fused",
+		"gguf_engine":   "llama",
+		"model_type":    "llm",
 	}, map[string]string{"max_tokens": "512"}, 8123, false)
 	if err != nil {
 		t.Fatal(err)
@@ -37,6 +43,11 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 	joined := strings.Join(plan.Args, " ")
 	for _, want := range []string{
 		"serve --host 127.0.0.1 --port 8123 --metrics --max-tokens 512 --ctx-size 32768",
+		"--idle-evict-secs 3600",
+		"--drafter /drafts/dflash2",
+		"--kv-quant 8 --kv-attn-mode fused",
+		"--engine llama",
+		"--no-vision",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in %q", want, joined)
@@ -50,6 +61,26 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 	}
 	if !strings.Contains(plan.Env[0], "DYLD_LIBRARY_PATH="+filepath.Join(filepath.Dir(bin), "lib")) {
 		t.Fatalf("env: %v", plan.Env)
+	}
+}
+
+func TestLaunchEngineMLXServeDefaultsOmit(t *testing.T) {
+	// unset/defaults map to no flag: idle off, auto engine selector, no
+	// quantization, no drafter
+	bin := filepath.Join(t.TempDir(), "mlx-serve")
+	plan := launchMLXServe(bin, "/models/x", map[string]any{
+		"idle_release": "off",
+	}, nil, 8000)
+	joined := strings.Join(plan.Args, " ")
+	for _, banned := range []string{"--idle-evict-secs", "--drafter", "--kv-quant", "--kv-attn-mode", "--engine", "--embedding-max-length", "--no-vision", "--ctx-size"} {
+		if strings.Contains(joined, banned) {
+			t.Errorf("default must omit %s: %q", banned, joined)
+		}
+	}
+	// the attention path never rides without a quant mode
+	plan = launchMLXServe(bin, "/models/x", map[string]any{"kv_attn_mode": "fused"}, nil, 8000)
+	if strings.Contains(strings.Join(plan.Args, " "), "--kv-attn-mode") {
+		t.Fatalf("kv-attn-mode without kv-quant must be dropped: %v", plan.Args)
 	}
 }
 
