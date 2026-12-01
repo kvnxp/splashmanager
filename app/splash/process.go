@@ -56,17 +56,20 @@ type ProcessManager struct {
 	deadCh  chan struct{} // closed by run() when the process is reaped
 	logSink func(line string)
 
+	// llama.cpp per-request view, parsed from the engine's log stream
+	llamaReq llamaRequestStore
+
 	// engine fallback: the load walks the chain when an engine gives up
-	chain    []EngineKind   // remaining candidates, preferred first
-	curKind  EngineKind     // kind of the running attempt
-	engineID string         // the engine's own id for the loaded model (mlx-serve: the dir basename)
-	tried    []string       // per-engine skip/failure notes for the final error
-	pendPath string         // model dir of the pending load
-	pendFormat string       // format of the pending load (mlx | gguf) — steers engine-specific flag mappings
-	pendOvr  map[string]any // per-model flags of the pending load
-	pendGL   map[string]string
-	pendPort int
-	stopSeq  int // bumped by stop(); guards the fallback handoff
+	chain      []EngineKind   // remaining candidates, preferred first
+	curKind    EngineKind     // kind of the running attempt
+	engineID   string         // the engine's own id for the loaded model (mlx-serve: the dir basename)
+	tried      []string       // per-engine skip/failure notes for the final error
+	pendPath   string         // model dir of the pending load
+	pendFormat string         // format of the pending load (mlx | gguf) — steers engine-specific flag mappings
+	pendOvr    map[string]any // per-model flags of the pending load
+	pendGL     map[string]string
+	pendPort   int
+	stopSeq    int // bumped by stop(); guards the fallback handoff
 }
 
 // LoadProgress is the engine load's progress, parsed from its log lines.
@@ -740,6 +743,14 @@ func (p *ProcessManager) streamLogs(r io.Reader, quit chan struct{}, done chan s
 		}
 		line := sc.Text()
 		p.noteProgress(line)
+		// llama.cpp per-request timings only exist in the log — parse
+		// them off the stream (no-op for the other kinds)
+		p.mu.Lock()
+		isLlama := p.curKind == EngineLlamaCpp
+		p.mu.Unlock()
+		if isLlama {
+			p.noteLlamaLine(line)
+		}
 		if p.logSink != nil {
 			p.logSink(line)
 		}

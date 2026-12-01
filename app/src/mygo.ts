@@ -179,6 +179,27 @@ export interface LlamaMetrics {
   resident_mb: number;
 }
 
+/** LlamaRequest is the in-flight request view plus the last finished one. */
+export interface LlamaRequest {
+  /** in-flight request (Task "" when idle) */
+  task: string;
+  /** "" | "prefill" */
+  phase: string;
+  tokens: number;
+  /** 0..1 prefill progress */
+  progress: number;
+  /** live prefill rate */
+  tok_s: number;
+  /** last finished request */
+  last_prompt_tokens: number;
+  last_prompt_toks: number;
+  last_eval_tokens: number;
+  last_eval_toks: number;
+  last_total_ms: number;
+  last_graphs_reused: number;
+  last_at: string;
+}
+
 /** LoadProgress is the engine load's progress, parsed from its log lines. */
 export interface LoadProgress {
   /** starting | loading | warming | ready */
@@ -534,6 +555,11 @@ export const API = {
    * frontend only polls this view for llama-cpp.
    */
   llamaMetrics: bind<[], LlamaMetrics>("API.LlamaMetrics", () => []),
+  /**
+   * LlamaRequestMetrics returns the parsed per-request view (in-flight
+   * prefill + last finished request). Zero struct when nothing parsed yet.
+   */
+  llamaRequestMetrics: bind<[], LlamaRequest>("API.LlamaRequestMetrics", () => []),
   /** LoadModel starts (or restarts) the Splash server process with a model. */
   loadModel: bind<[string], string>("API.LoadModel", (modelID: string) => [modelID]),
   /**

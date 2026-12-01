@@ -1,6 +1,6 @@
 import { h } from "../ui";
 import { state, onStateChange, type SplashState } from "../state";
-import type { ActiveRequest, EngineMetrics, GapCause, LoadProgress, LlamaMetrics } from "../mygo";
+import type { ActiveRequest, EngineMetrics, GapCause, LoadProgress, LlamaMetrics, LlamaRequest } from "../mygo";
 import { API } from "../mygo";
 import { Card } from "../components/card";
 import { Badge, type BadgeTone } from "../components/badge";
@@ -248,7 +248,7 @@ function mlxSections(m: EngineMetrics | null, loading: boolean): HTMLElement[] {
 // Averages come from the counters directly (predicted tokens / predicted
 // seconds); the live decode rate is the per-poll token delta.
 const llamaLast = { tok: 0, at: 0, live: null as number | null };
-function llamaSections(m: LlamaMetrics | null, loading: boolean): HTMLElement[] {
+function llamaSections(m: LlamaMetrics | null, loading: boolean, llamaReq: LlamaRequest): HTMLElement[] {
   if (loading) return [h("div", { class: "placeholder" }, "Reading /metrics…")];
   if (!m) return [h("div", { class: "placeholder" }, "Metrics unavailable — llama.cpp serves /metrics (Prometheus) when started with --metrics.")];
   const decAvg = m.predicted_seconds_total > 0 ? m.predicted_tokens_total / m.predicted_seconds_total : null;
@@ -257,12 +257,27 @@ function llamaSections(m: LlamaMetrics | null, loading: boolean): HTMLElement[] 
   const cacheHit = cacheTotal > 0 ? m.prompt_tokens_cached_total / cacheTotal : null;
   const specRate = m.spec_draft_tokens_total > 0 ? m.spec_accepted_tokens_total / m.spec_draft_tokens_total : null;
   const live = llamaLast.live;
+  const req = llamaReq;
+  const liveCards: (HTMLElement | null)[] = [];
+  if (req.phase === "prefill") {
+    const bar = h("div", { class: "progress live-progress", "aria-label": "Prompt prefill progress" },
+      h("div", { class: "progress-bar", style: `width:${Math.min(100, Math.round(req.progress * 100))}%` }));
+    liveCards.push(Card("Prefilling", `${num(req.tok_s)} tok/s`,
+      `${num(req.tokens)} tok · ${Math.round(req.progress * 100)}%`));
+    liveCards.push(bar);
+  } else if (req.last_prompt_tokens > 0) {
+    liveCards.push(Card("Prefill last", tok(req.last_prompt_toks),
+      `${num(req.last_prompt_tokens)} prompt tok · ${num(req.last_total_ms / 1000, 1)} s total`));
+    liveCards.push(Card("Decode last", tok(req.last_eval_toks),
+      `${num(req.last_eval_tokens)} tok generated${req.last_graphs_reused > 0 ? ` · ${num(req.last_graphs_reused)} graphs reused` : ""}`));
+  }
   return [
     Section("Performance", [
       Card("Decode", tok(decAvg), `${num(m.predicted_tokens_total)} tok total`),
       Card("Decode (live)", tok(live), `${num(m.decode_steps_total)} decode steps`),
       Card("Prefill", tok(preAvg), `${num(m.prompt_tokens_total)} prompt tok processed`),
     ], "bolt", right(tok(decAvg))),
+    ...(liveCards.length ? [Section("Request", liveCards, "list", right(req.phase === "prefill" ? "prefilling" : "last request"))] : []),
     Section("Requests", [
       Card("Processing", num(m.requests_processing),
         `deferred ${num(m.requests_deferred)} · busy slots ${num(m.busy_slots_per_decode)}`),
@@ -289,13 +304,14 @@ export function DashboardView(): HTMLElement {
   let mlx: EngineMetrics | null = null;
   let mlxLoading = false;
   let lcpp: LlamaMetrics | null = null;
+  let lcppReq: LlamaRequest | null = null;
   let lcppLoading = false;
   const render = () => {
     const b = liveBanner(state);
     root.replaceChild(b, banner);
     banner = b;
     if (state.engineKind === "mlx-serve") body.replaceChildren(...mlxSections(mlx, mlxLoading));
-    else if (state.engineKind === "llama-cpp") body.replaceChildren(...llamaSections(lcpp, lcppLoading));
+    else if (state.engineKind === "llama-cpp") body.replaceChildren(...llamaSections(lcpp, lcppLoading, lcppReq ?? ({} as LlamaRequest)));
     else body.replaceChildren(...sections(state));
     root.replaceChild(header(state), root.querySelector(".view-header")!);
   };
@@ -306,6 +322,7 @@ export function DashboardView(): HTMLElement {
     }
     if (state.engineKind === "llama-cpp") {
       lcppLoading = true;
+      void API.llamaRequestMetrics().then((r) => { lcppReq = r; }).catch(() => { lcppReq = null; });
       void API.llamaMetrics().then((m) => {
         // live decode tok/s: token delta over the poll interval; counters
         // move only while generation runs, so idle polls read as null
