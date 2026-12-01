@@ -517,17 +517,97 @@ async function detailModal(m: Model) {
     } catch (e) { alert(String(e)); }
   };
 
-  // wire the auto-save to every control (defined above): the select keeps
-  // its own change handler (custom-visibility toggle) — chain autoSave
-  // after it; the custom text input saves on change (blur)
-  for (const f of [ctx, idleRelease, kvFormat, stateFormat, expert, ple, engine, mtype]) {
+  // Restart-required flow: serve options are load-time parameters — while
+  // the model is loaded, changes accumulate with a yellow "!" flag per
+  // field and a sticky footer Save button; saving opens the restart
+  // dialog (restart now, or save and apply on the next load). Unloaded,
+  // changes auto-save silently as before.
+  const SERVE_FIELDS: [string, { input: HTMLElement; read: () => string }][] = [
+    ["max_context", ctx], ["idle_release", idleRelease], ["kv_format", kvFormat],
+    ["state_format", stateFormat], ["expert_memory", expert], ["ple_memory", ple],
+    ["engine", engine], ["model_type", mtype],
+  ];
+  const baseline = new Map<string, string>(SERVE_FIELDS.map(([k, f]) => [k, f.read()]));
+  baseline.set("draft_path", draftPath);
+  let draftControl: HTMLElement | null = null;
+  const dirty = new Set<string>();
+  const servingNow = () => state.procModel === m.id && (state.procStatus === "starting" || state.procStatus === "ready");
+
+  const flagEl = () => {
+    const el = Badge("!", "warn");
+    el.classList.add("restart-flag");
+    el.style.marginLeft = "6px";
+    return el;
+  };
+  const setFlag = (k: string, on: boolean) => {
+    const target = k === "draft_path" ? draftControl : SERVE_FIELDS.find(([fk]) => fk === k)?.[1].input;
+    if (!target) return;
+    const existing = target.querySelector(".restart-flag");
+    if (on && !existing) target.append(flagEl());
+    else if (!on && existing) existing.remove();
+  };
+  const footer = h("div", {
+    style: "position:sticky;bottom:-1rem;display:none;gap:8px;align-items:center;justify-content:flex-end;padding:10px 0 0;margin-top:10px;border-top:1px solid var(--hairline);background:var(--card)",
+  },
+    h("span", { class: "muted", style: "font-size:0.75rem" }, "Changes apply after a model restart"),
+    h("button", { class: "btn btn-primary", onclick: () => { void saveFlow(); } }, "Save"));
+  const renderDirty = () => {
+    for (const k of [...baseline.keys()]) setFlag(k, dirty.has(k));
+    footer.style.display = servingNow() && dirty.size > 0 ? "flex" : "none";
+  };
+  const markChange = (k: string) => {
+    const cur = k === "draft_path" ? draftPath : SERVE_FIELDS.find(([fk]) => fk === k)?.[1].read();
+    if (cur !== baseline.get(k)) dirty.add(k); else dirty.delete(k);
+    renderDirty();
+  };
+  const resetDirty = () => {
+    for (const [k, f] of SERVE_FIELDS) baseline.set(k, f.read());
+    baseline.set("draft_path", draftPath);
+    dirty.clear();
+    renderDirty();
+  };
+  const saveFlow = async () => {
+    if (!servingNow()) {
+      await autoSave();
+      resetDirty();
+      return;
+    }
+    const dlg = Modal("Restart required", h("div", {},
+      h("p", { style: "margin:0 0 12px" }, `Saving these options while ${m.id} is loaded requires restarting the model to apply them.`),
+      h("div", { class: "row", style: "justify-content:flex-end" },
+        h("button", { class: "btn", onclick: async () => {
+          await autoSave();
+          resetDirty();
+          dlg.close();
+          Toast("Saved — restart the model to apply");
+        } }, "Save only"),
+        h("button", { class: "btn btn-primary", onclick: async () => {
+          await autoSave();
+          resetDirty();
+          dlg.close();
+          await API.unloadModel();
+          await doLoad(m);
+        } }, "Save & restart"),
+      )));
+    void Promise.resolve(dlg).then(openModal);
+  };
+
+  // wire the change flow to every control (defined above): the select keeps
+  // its own change handler (custom-visibility toggle) — chain after it; the
+  // custom text input fires on change (blur). Loaded → mark dirty, unloaded
+  // → auto-save.
+  const onFieldChange = (k: string) => {
+    if (servingNow()) markChange(k);
+    else void autoSave();
+  };
+  for (const [k, f] of SERVE_FIELDS) {
     const selEl = f.input.querySelector("select") as HTMLSelectElement | null;
     if (selEl) {
       const prev = selEl.onchange;
-      selEl.onchange = (ev) => { prev?.call(selEl, ev); void autoSave(); };
+      selEl.onchange = (ev) => { prev?.call(selEl, ev); onFieldChange(k); };
     }
     const customEl = f.input.querySelector("input") as HTMLInputElement | null;
-    if (customEl) customEl.onchange = () => { void autoSave(); };
+    if (customEl) customEl.onchange = () => { onFieldChange(k); };
   }
 
   const body = h(
@@ -567,6 +647,11 @@ async function detailModal(m: Model) {
         draftPath = p;
         pathLabel.textContent = draftLabel();
         if (sel) sel.value = p;
+        if (servingNow()) {
+          // loaded: the draft loads with the model — mark pending restart
+          markChange("draft_path");
+          return;
+        }
         const next: Record<string, unknown> = { ...flags };
         if (p) next.draft_path = p; else delete next.draft_path;
         flags = next;
@@ -582,7 +667,7 @@ async function detailModal(m: Model) {
             h("div", { class: "setting-title" }, "DFlash2 draft"),
             pathLabel,
             h("div", { class: "setting-desc" }, "Every model decodes with a DFlash2 draft. Pick a local draft directory for offline starts or a draft other than the family's released one.")),
-          h("div", { class: "setting-control", style: "flex-direction:column;align-items:flex-end;gap:6px" },
+          h("div", { class: "setting-control draft-control", style: "flex-direction:column;align-items:flex-end;gap:6px" },
             (() => {
               sel = h("select", { class: "select", style: "width:300px" },
                 h("option", { value: "" }, drafts.length ? "From scanned folders…" : "No drafts found in scanned folders"),
@@ -604,7 +689,7 @@ async function detailModal(m: Model) {
               h("button", { class: "btn", onclick: () => { void setDraft(""); } }, "Clear"),
             ),
           ),
-        ),
+      ),
       );
     })(),
     h("h3", { style: "margin:16px 0 6px" }, "Serve options"),
@@ -629,6 +714,11 @@ async function detailModal(m: Model) {
     ),
     h("p", { class: "muted", style: "margin-top:8px" }, "Load restarts the Splash server with this model and options; unload stops it (soft weight release first). Configure the binary path in Settings → Engine."),
   );
+  // the sticky Save footer lives at the scroll bottom (modal-body is the
+  // scroll container; the body's 1rem bottom padding is offset out)
+  draftControl = body.querySelector(".draft-control");
+  body.append(footer);
+  renderDirty();
   const m2 = Modal(m.id, body, { wide: true });
   return m2;
 }
