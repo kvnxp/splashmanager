@@ -153,9 +153,11 @@ export interface MemoryAccount {
 }
 
 /**
- * MemoryMeta is the architecture geometry + RAM snapshot the modal's RAM
+ * MemoryMeta is the architecture geometry + memory snapshot the modal's RAM
  * estimator computes from: KV bytes/token = 2 (K+V) × kv_heads × key_len ×
  * bytes-per-elem (the selected quantization), scaled by layers and sequences.
+ * UsableBytes is the GPU wired limit — read straight from the system
+ * (iogpu.wired_limit_mb when set, else the derived 7/8 default).
  */
 export interface MemoryMeta {
   weights_bytes: number;
@@ -166,6 +168,7 @@ export interface MemoryMeta {
   value_len: number;
   native_ctx: number;
   ram_bytes: number;
+  usable_bytes: number;
 }
 
 export interface Model {

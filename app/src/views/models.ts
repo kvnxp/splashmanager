@@ -661,9 +661,9 @@ async function detailModal(m: Model) {
     // sliding-window layers overestimate, which is the safe side)
     const kv = 2 * meta.layers * meta.kv_heads * meta.key_len * kvBytesPerElem() * ctxTokens * seqs;
     const total = meta.weights_bytes + kv;
-    // the comparison baseline is not the physical RAM: the engine reserves
-    // 1/8 of it for macOS (the wired limit — [registry] max_resident_mem)
-    const ceiling = meta.ram_bytes * 0.875;
+    // the comparison baseline is the GPU wired limit read from the system
+    // (iogpu.wired_limit_mb when set, else 7/8 of RAM — the engines' default)
+    const ceiling = meta.usable_bytes > 0 ? meta.usable_bytes : meta.ram_bytes * 0.875;
     const seqNote = seqs > 1 ? ` (${seqs} seq)` : "";
     estimateLine.textContent = `≈ ${GB(meta.weights_bytes)} modelo + ${GB(kv)} contexto${seqNote} = ${GB(total)} de ${GB(ceiling)} útiles (${GB(meta.ram_bytes)} RAM)`;
     estimateLine.style.color =

@@ -698,9 +698,11 @@ func (a API) LoadProgress() LoadProgress {
 	return pm.LoadProgress()
 }
 
-// MemoryMeta is the architecture geometry + RAM snapshot the modal's RAM
+// MemoryMeta is the architecture geometry + memory snapshot the modal's RAM
 // estimator computes from: KV bytes/token = 2 (K+V) × kv_heads × key_len ×
 // bytes-per-elem (the selected quantization), scaled by layers and sequences.
+// UsableBytes is the GPU wired limit — read straight from the system
+// (iogpu.wired_limit_mb when set, else the derived 7/8 default).
 type MemoryMeta struct {
 	WeightsBytes int64 `json:"weights_bytes"`
 	Layers       int64 `json:"layers"`
@@ -710,6 +712,7 @@ type MemoryMeta struct {
 	ValueLen     int64 `json:"value_len"`
 	NativeCtx    int64 `json:"native_ctx"`
 	RAMBytes     int64 `json:"ram_bytes"`
+	UsableBytes  int64 `json:"usable_bytes"`
 }
 
 // ModelMemoryMeta returns one model's architecture geometry (from the scan:
@@ -739,8 +742,26 @@ func (a API) ModelMemoryMeta(modelID string) (MemoryMeta, error) {
 	// physical RAM: hw.memsize (the app targets macOS; a read failure just
 	// leaves RAMBytes 0 and the estimate shows without the RAM comparison)
 	out.RAMBytes, _ = physicalRAM()
+	// the wired limit straight from the system: iogpu.wired_limit_mb when
+	// the user set it (> 0); 0 means auto — the engines then derive 7/8 of
+	// physical RAM (matches [wired] limit=28672 MB on a 32 GB Mac)
+	if mb, err := iogpuWiredLimitMB(); err == nil && mb > 0 {
+		out.UsableBytes = int64(mb) * 1024 * 1024
+	} else if out.RAMBytes > 0 {
+		out.UsableBytes = out.RAMBytes * 7 / 8
+	}
 	return out, nil
 }
+
+// iogpuWiredLimitMB reads the GPU wired-limit sysctl (Apple Silicon; 0 =
+// auto — macOS picks the default, no override in place).
+var iogpuWiredLimitMB = sync.OnceValues(func() (uint64, error) {
+	out, err := exec.Command("sysctl", "-n", "iogpu.wired_limit_mb").Output()
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseUint(strings.TrimSpace(string(out)), 10, 64)
+})
 
 // physicalRAM returns the Mac's physical RAM in bytes (0 on failure) —
 // cached: hw.memsize does not change within a boot.
