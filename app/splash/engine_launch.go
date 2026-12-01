@@ -182,5 +182,50 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 	if v := stringDefault(overrideFlags["llama_parallel"], launchOpts["llama_parallel"]); v != "" {
 		args = append(args, "-np", v)
 	}
+	// llama.cpp launch levers (flag names verified against llama-b12902).
+	// Every key is per-model flag or general launch option with the same
+	// precedence; empty = omit → llama.cpp's own default applies.
+	ovr := func(k string) string { return stringDefault(overrideFlags[k], launchOpts[k]) }
+	if v := ovr("llama_flash_attn"); v == "on" || v == "off" {
+		args = append(args, "-fa", v)
+	}
+	if v := ovr("llama_swa_full"); v == "on" {
+		args = append(args, "--swa-full")
+	}
+	if v := ovr("llama_gpu_layers"); v != "" {
+		args = append(args, "-ngl", v)
+	}
+	if v := ovr("llama_cpu_moe"); v == "on" {
+		args = append(args, "--cpu-moe")
+	}
+	if v := ovr("llama_n_cpu_moe"); v != "" {
+		args = append(args, "--n-cpu-moe", v)
+	}
+	if v := ovr("llama_batch_size"); v != "" {
+		args = append(args, "-b", v)
+	}
+	if v := ovr("llama_ubatch_size"); v != "" {
+		args = append(args, "-ub", v)
+	}
+	if v := ovr("llama_kv_unified"); v == "on" {
+		args = append(args, "-kvu")
+	} else if v == "off" {
+		args = append(args, "--no-kvu")
+	}
+	if v := ovr("llama_kv_unified_per_slot"); v != "" {
+		args = append(args, "--kv-unified-per-slot", v)
+	}
+	if v := ovr("llama_cache_ram"); v != "" {
+		args = append(args, "--cache-ram", v)
+	}
+	if v := ovr("llama_load_mode"); v != "" && strings.Contains(v, "mmap") || strings.Contains(v, "mlock") || v == "none" || v == "dio" {
+		args = append(args, "-lm", v)
+	}
+	if v := ovr("llama_threads"); v != "" {
+		args = append(args, "-t", v)
+	}
+	if v := ovr("llama_keep"); v != "" {
+		args = append(args, "--keep", v)
+	}
 	return EngineLaunch{Kind: EngineLlamaCpp, Bin: binPath, Args: args}, nil
 }

@@ -186,3 +186,73 @@ func TestLaunchMLXServeModelType(t *testing.T) {
 		t.Fatalf("empty tag must not add --no-vision: %q", got)
 	}
 }
+
+func TestLaunchLlamaCppFlags(t *testing.T) {
+	gguf := t.TempDir()
+	if err := os.WriteFile(filepath.Join(gguf, "m.gguf"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fl := func(m map[string]any) string {
+		t.Helper()
+		plan, err := launchLlamaCpp("/bin/llama-server", "m", gguf, "gguf", m, nil, 8000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(plan.Args, " ")
+	}
+	// every key lands on its exact arg (flag names verified against the
+	// installed llama-b12902 --help)
+	got := fl(map[string]any{
+		"max_context":               "32768",
+		"kv_quant":                  "8",
+		"llama_parallel":            "2",
+		"llama_flash_attn":          "on",
+		"llama_swa_full":            "on",
+		"llama_gpu_layers":          "all",
+		"llama_cpu_moe":             "on",
+		"llama_n_cpu_moe":           "4",
+		"llama_batch_size":          "1024",
+		"llama_ubatch_size":         "256",
+		"llama_kv_unified":          "on",
+		"llama_kv_unified_per_slot": "8192",
+		"llama_cache_ram":           "4096",
+		"llama_load_mode":           "mlock",
+		"llama_threads":             "8",
+		"llama_keep":                "16",
+	})
+	for _, want := range []string{
+		"--host 127.0.0.1 --port 8000 --metrics --no-webui --model " + filepath.Join(gguf, "m.gguf") + " --alias m",
+		"-c 32768",
+		"--cache-type-k q8_0 --cache-type-v q8_0",
+		"-np 2",
+		"-fa on",
+		"--swa-full",
+		"-ngl all",
+		"--cpu-moe",
+		"--n-cpu-moe 4",
+		"-b 1024",
+		"-ub 256",
+		"-kvu",
+		"--kv-unified-per-slot 8192",
+		"--cache-ram 4096",
+		"-lm mlock",
+		"-t 8",
+		"--keep 16",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+	// kv_quant 4 → q4_0, kv_unified off → --no-kvu
+	got = fl(map[string]any{"kv_quant": "4", "llama_kv_unified": "off"})
+	if !strings.Contains(got, "--cache-type-k q4_0 --cache-type-v q4_0") || !strings.Contains(got, "--no-kvu") {
+		t.Errorf("off/4 mappings wrong: %q", got)
+	}
+	// an empty set omits every optional arg (llama.cpp defaults apply)
+	got = fl(nil)
+	for _, gone := range []string{"-fa", "--swa-full", "-ngl", "--cpu-moe", "-b ", "-ub ", "-kvu", "--cache-ram", "-lm", "-t ", "--keep"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("empty set must omit %q: %q", gone, got)
+		}
+	}
+}

@@ -528,6 +528,42 @@ async function detailModal(m: Model) {
     { value: "4", label: "4" },
     { value: "8", label: "8" },
   ], "e.g. 4", true, "1 · Default");
+  // llama.cpp launch levers (flag names verified against llama-b12902);
+  // Default removes the key so llama.cpp's own default applies
+  const llamaFlashAttn = choiceField(flags.llama_flash_attn, [
+    { value: "on", label: "On" },
+    { value: "off", label: "Off" },
+  ], "", true, "Auto · Default");
+  const llamaSwaFull = choiceField(flags.llama_swa_full, [
+    { value: "on", label: "Full size" },
+    { value: "off", label: "Off" },
+  ], "", true, "Windowed · Default");
+  const llamaGpuLayers = choiceField(flags.llama_gpu_layers, [
+    { value: "all", label: "All" },
+    { value: "auto", label: "Auto" },
+  ], "e.g. 20", true, "Auto · Default");
+  const llamaCpuMoe = choiceField(flags.llama_cpu_moe, [
+    { value: "on", label: "On" },
+    { value: "off", label: "Off" },
+  ], "", true, "Off · Default");
+  const llamaNCpuMoe = choiceField(flags.llama_n_cpu_moe, [], "e.g. 8", true, "Auto · Default");
+  const llamaBatchSize = choiceField(flags.llama_batch_size, [], "e.g. 1024", true, "2048 · Default");
+  const llamaUbatchSize = choiceField(flags.llama_ubatch_size, [], "e.g. 512", true, "512 · Default");
+  const llamaKvUnified = choiceField(flags.llama_kv_unified, [
+    { value: "on", label: "Unified" },
+    { value: "off", label: "Per sequence" },
+  ], "", true, "Auto · Default");
+  const llamaKvUnifiedPerSlot = choiceField(flags.llama_kv_unified_per_slot, [], "e.g. 8192", true, "Auto · Default");
+  const llamaCacheRam = choiceField(flags.llama_cache_ram, [], "e.g. 4096", true, "8192 · Default");
+  const llamaLoadMode = choiceField(flags.llama_load_mode, [
+    { value: "mmap", label: "mmap" },
+    { value: "mlock", label: "mlock" },
+    { value: "mmap+mlock", label: "mmap+mlock" },
+    { value: "none", label: "None" },
+    { value: "dio", label: "DirectIO" },
+  ], "", true, "Auto · Default");
+  const llamaThreads = choiceField(flags.llama_threads, [], "e.g. 8", true, "Auto · Default");
+  const llamaKeep = choiceField(flags.llama_keep, [], "e.g. 16", true, "0 · Default");
   let draftPath = typeof flags.draft_path === "string" ? flags.draft_path : "";
   const draftLabel = () => draftPath || "Family default — the released draft from the Hugging Face cache.";
 
@@ -550,6 +586,19 @@ async function detailModal(m: Model) {
     set("embedding_max_length", embeddingMaxLength.read());
     set("gguf_engine", ggufEngine.read());
     set("llama_parallel", llamaParallel.read());
+    set("llama_flash_attn", llamaFlashAttn.read());
+    set("llama_swa_full", llamaSwaFull.read());
+    set("llama_gpu_layers", llamaGpuLayers.read());
+    set("llama_cpu_moe", llamaCpuMoe.read());
+    set("llama_n_cpu_moe", llamaNCpuMoe.read());
+    set("llama_batch_size", llamaBatchSize.read());
+    set("llama_ubatch_size", llamaUbatchSize.read());
+    set("llama_kv_unified", llamaKvUnified.read());
+    set("llama_kv_unified_per_slot", llamaKvUnifiedPerSlot.read());
+    set("llama_cache_ram", llamaCacheRam.read());
+    set("llama_load_mode", llamaLoadMode.read());
+    set("llama_threads", llamaThreads.read());
+    set("llama_keep", llamaKeep.read());
     set("draft_path", draftPath);
     set("engine", engine.read());
     set("model_type", mtype.read());
@@ -575,6 +624,19 @@ async function detailModal(m: Model) {
     ["kv_quant", kvQuant], ["kv_attn_mode", kvAttnMode],
     ["embedding_max_length", embeddingMaxLength], ["gguf_engine", ggufEngine],
     ["llama_parallel", llamaParallel],
+    ["llama_flash_attn", llamaFlashAttn],
+    ["llama_swa_full", llamaSwaFull],
+    ["llama_gpu_layers", llamaGpuLayers],
+    ["llama_cpu_moe", llamaCpuMoe],
+    ["llama_n_cpu_moe", llamaNCpuMoe],
+    ["llama_batch_size", llamaBatchSize],
+    ["llama_ubatch_size", llamaUbatchSize],
+    ["llama_kv_unified", llamaKvUnified],
+    ["llama_kv_unified_per_slot", llamaKvUnifiedPerSlot],
+    ["llama_cache_ram", llamaCacheRam],
+    ["llama_load_mode", llamaLoadMode],
+    ["llama_threads", llamaThreads],
+    ["llama_keep", llamaKeep],
     ["engine", engine], ["model_type", mtype],
   ];
   const baseline = new Map<string, string>(SERVE_FIELDS.map(([k, f]) => [k, f.read()]));
@@ -811,6 +873,19 @@ async function detailModal(m: Model) {
       h("dt", { "data-field": "kv_attn_mode" }, "KV attention path", infoTip("KV attention path", "Read path for quantized KV — Dense reads it dense, Fused fuses the projections. Only applies with 4-bit/8-bit quantization.")), h("dd", { "data-field": "kv_attn_mode" }, kvAttnMode.input),
       h("dt", { "data-field": "embedding_max_length" }, "Embedding max length", infoTip("Embedding max length", "Per-input token ceiling for /v1/embeddings — inputs over it answer 400, no truncation. Embeddings-type models only.")), h("dd", { "data-field": "embedding_max_length" }, embeddingMaxLength.input),
       h("dt", { "data-field": "llama_parallel" }, "Parallel sequences", infoTip("Parallel sequences", "llama.cpp decodes up to N requests together — each holds a FULL context of KV from load. 1 = lowest memory (the default); raising it multiplies the KV cost. llama.cpp only.")), h("dd", { "data-field": "llama_parallel" }, llamaParallel.input),
+      h("dt", { "data-field": "llama_flash_attn" }, "Flash Attention", infoTip("Flash Attention", "llama.cpp Flash Attention (-fa). Auto lets the engine decide; several models require On to quantize the KV cache. llama.cpp only.")), h("dd", { "data-field": "llama_flash_attn" }, llamaFlashAttn.input),
+      h("dt", { "data-field": "llama_swa_full" }, "SWA cache size", infoTip("SWA cache size", "Full-size sliding-window attention cache instead of the windowed default — better quality at long context but multiplies KV memory on SWA models (e.g. gpt-oss). llama.cpp only.")), h("dd", { "data-field": "llama_swa_full" }, llamaSwaFull.input),
+      h("dt", { "data-field": "llama_gpu_layers" }, "GPU layers", infoTip("GPU layers", "Max layers kept on the GPU (-ngl): All, Auto, or an exact count. Fewer layers offload work to the CPU — slower but lighter. llama.cpp only.")), h("dd", { "data-field": "llama_gpu_layers" }, llamaGpuLayers.input),
+      h("dt", { "data-field": "llama_cpu_moe" }, "MoE experts on CPU", infoTip("MoE experts on CPU", "Keep all Mixture-of-Experts routed-expert weights on the CPU (--cpu-moe) — big memory lever for MoE models, moderate speed cost. llama.cpp only.")), h("dd", { "data-field": "llama_cpu_moe" }, llamaCpuMoe.input),
+      h("dt", { "data-field": "llama_n_cpu_moe" }, "MoE CPU layers", infoTip("MoE CPU layers", "Keep only the first N layers' MoE expert weights on the CPU (--n-cpu-moe N). Set this or the toggle above, not both. llama.cpp only.")), h("dd", { "data-field": "llama_n_cpu_moe" }, llamaNCpuMoe.input),
+      h("dt", { "data-field": "llama_batch_size" }, "Batch size", infoTip("Batch size", "Logical maximum batch size (-b, default 2048) — prefill speed vs RAM. llama.cpp only.")), h("dd", { "data-field": "llama_batch_size" }, llamaBatchSize.input),
+      h("dt", { "data-field": "llama_ubatch_size" }, "Physical batch", infoTip("Physical batch", "Physical maximum batch size (-ub, default 512) — compute buffer size. llama.cpp only.")), h("dd", { "data-field": "llama_ubatch_size" }, llamaUbatchSize.input),
+      h("dt", { "data-field": "llama_kv_unified" }, "Unified KV", infoTip("Unified KV", "Single KV pool shared across all sequences (-kvu / --no-kvu) instead of a full per-sequence cache. Auto follows the engine's slot rule. llama.cpp only.")), h("dd", { "data-field": "llama_kv_unified" }, llamaKvUnified.input),
+      h("dt", { "data-field": "llama_kv_unified_per_slot" }, "Context per slot", infoTip("Context per slot", "Per-slot context limit for the unified KV pool (--kv-unified-per-slot): the shared pool is sized slots × N. llama.cpp only.")), h("dd", { "data-field": "llama_kv_unified_per_slot" }, llamaKvUnifiedPerSlot.input),
+      h("dt", { "data-field": "llama_cache_ram" }, "Cache RAM cap", infoTip("Cache RAM cap", "Maximum prompt-cache size in MiB (--cache-ram, default 8192; 0 disables). llama.cpp only.")), h("dd", { "data-field": "llama_cache_ram" }, llamaCacheRam.input),
+      h("dt", { "data-field": "llama_load_mode" }, "Load mode", infoTip("Load mode", "How the model stays in RAM (-lm): mmap, mlock (pinned, no swap), both, plain read, or DirectIO. llama.cpp only.")), h("dd", { "data-field": "llama_load_mode" }, llamaLoadMode.input),
+      h("dt", { "data-field": "llama_threads" }, "CPU threads", infoTip("CPU threads", "Threads used during generation (-t; default auto). Mostly matters when layers run on the CPU. llama.cpp only.")), h("dd", { "data-field": "llama_threads" }, llamaThreads.input),
+      h("dt", { "data-field": "llama_keep" }, "Keep tokens", infoTip("Keep tokens", "Tokens from the start of the prompt never evicted (--keep; default 0, -1 all). llama.cpp only.")), h("dd", { "data-field": "llama_keep" }, llamaKeep.input),
       h("dt", { "data-field": "gguf_engine" }, "GGUF engine", infoTip("GGUF engine", "Which embedded engine runs .gguf inputs — Auto reads the file's architecture (ds4 quants go to the embedded ds4 engine, the rest to llama.cpp). GGUF models on MLX-serve only.")), h("dd", { "data-field": "gguf_engine" }, ggufEngine.input),
     ),
     h("div", { class: "row", style: "margin-top:14px" },
@@ -848,6 +923,7 @@ async function detailModal(m: Model) {
     show("kv_quant", mlx || lcpp);
     show("kv_attn_mode", mlx && (kvQuant.read() === "4" || kvQuant.read() === "8"));
     show("llama_parallel", lcpp);
+    for (const k of ["llama_flash_attn", "llama_swa_full", "llama_gpu_layers", "llama_cpu_moe", "llama_n_cpu_moe", "llama_batch_size", "llama_ubatch_size", "llama_kv_unified", "llama_kv_unified_per_slot", "llama_cache_ram", "llama_load_mode", "llama_threads", "llama_keep"]) show(k, lcpp);
     show("model_type", mlx);
     show("embedding_max_length", mlx && mtype.read() === "embeddings");
     show("gguf_engine", mlx && m.format === "gguf");
