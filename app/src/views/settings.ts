@@ -105,89 +105,6 @@ async function engineSection() {
     portRow
   );
 
-  const infoCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" });
-  const renderInfo = async () => {
-    let info: Awaited<ReturnType<typeof API.readEngineInfo>> | null = null;
-    try {
-      info = await API.readEngineInfo();
-    } catch { /* not ready */ }
-    const engines = await API.installedEngines().catch(() => [] as InstalledEngine[]);
-
-    // the engine the app runs: pick a managed version, keep the custom
-    // one, or browse to any runtime
-    const select = h("select", { class: "select" }) as HTMLSelectElement;
-    for (const e of engines) {
-      select.append(h("option", { value: e.version, selected: e.current || undefined }, `${e.version}${e.current ? " · current" : ""}`));
-    }
-    const managedCurrent = engines.some((e) => e.current);
-    if (info?.path && !managedCurrent) {
-      select.append(h("option", { value: "__custom", selected: true }, `custom: ${info.path}`));
-    }
-    select.append(h("option", { value: "__browse" }, "Other… (browse)"));
-    select.onchange = async () => {
-      const v = select.value;
-      try {
-        if (v === "__browse") {
-          const picked = await API.browseEngine();
-          if (picked) Toast(`Engine: ${picked}`);
-        } else if (v !== "__custom") {
-          await API.setCurrentEngine(v);
-          Toast(`Engine: ${v}`);
-        }
-        void renderInfo();
-        void renderSplash();
-      } catch (e) { alert(String(e)); }
-    };
-    const selectControl = engines.length > 0 ? select : null;
-
-    const change = h("button", { class: "btn", onclick: async () => {
-      try {
-        const picked = await API.browseEngine();
-        if (picked) {
-          Toast(`Engine: ${picked}`);
-          void renderInfo();
-        }
-      } catch (e) { alert(String(e)); }
-    } }, "Change");
-
-    if (!info?.path) {
-      const installLatest = h("button", { class: "btn btn-primary", onclick: async () => {
-        try {
-          await API.installEngineWeb("");
-          Toast("Install started — progress below");
-          void renderSplash();
-        } catch (e) { alert(String(e)); }
-      } }, "Install latest");
-      infoCard.replaceChildren(
-        h("div", { class: "setting-row", style: "align-items:flex-start" },
-          h("div", { class: "setting-text" },
-            h("div", { class: "setting-title" }, "No engine configured"),
-            h("div", { class: "setting-desc" }, "Install the latest engine from the release source, or point at any Splash runtime: its `splash` launcher, install/launcher.py, the engine binary (engine/splash), the runtime root folder, or Splash.app itself.")),
-          h("div", { class: "setting-control" }, ...(selectControl ? [selectControl] : []), installLatest, change)),
-      );
-      return;
-    }
-
-    const parts = [
-      info.size != null ? (info.size / 1048576).toFixed(1) + " MB" : null,
-      info.mod_time,
-      info.min_os ? `requires macOS ${info.min_os}+` : null,
-    ].filter(Boolean) as string[];
-    const status = info.version
-      ? h("div", { class: "setting-desc", style: "color:var(--ok);font-weight:500" }, `● Splash ${info.version}`)
-      : h("div", { class: "setting-desc warn" }, "● release unknown");
-    infoCard.replaceChildren(
-      h("div", { class: "setting-row", style: "align-items:flex-start" },
-        h("div", { class: "setting-text" },
-          h("div", { class: "setting-title", style: "word-break:break-all" }, info.path),
-          status,
-          ...(info.real && info.real !== info.path ? [h("div", { class: "setting-desc" }, `runs ${info.real}`)] : []),
-          h("div", { class: "setting-desc" }, parts.join(" · "))),
-        selectControl ?? change),
-    );
-  };
-  void renderInfo();
-
   // --- Splash card (everything: current engine, version selector, updates, installed) ---
   const splashCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" });
   const renderSplash = async () => {
@@ -251,6 +168,7 @@ async function engineSection() {
         await API.installEngineWebFor(kind, "");
         Toast("Install started — progress in Logs");
         void renderSplash();
+        void pollSplash();
       } catch (e) { alert(String(e)); }
     } }, haveLatest ? "Installed" : "Download & install");
     const browseBtn = h("button", { class: "btn", onclick: async () => {
@@ -273,6 +191,7 @@ async function engineSection() {
           await API.installEngineWebFor(kind, "");
           Toast("Install started — progress in Logs");
           void renderSplash();
+          void pollSplash();
         } catch (e) { alert(String(e)); }
       } }, "Install latest");
       const cancel = h("button", { class: "btn btn-danger", disabled: !busy, onclick: async () => {
@@ -397,15 +316,21 @@ async function engineSection() {
 
   void renderSplash();
 
-  // poll while a splash install runs; auto-refresh when it settles.
-  // Retries a few times on empty status so we don't miss the moment the
-  // goroutine flips status from "" to "starting".
+  // poll while a splash install runs; auto-refresh when it settles. A fresh
+  // loop is also started from every install button, so the page keeps
+  // updating in real time no matter when the install was triggered. The
+  // busy → idle transition fires one final render so the card flips to
+  // "installed" without a page switch; empty-status retries cover the moment
+  // the goroutine flips "" → "starting".
   const pollSplash = () => {
+    let wasBusy = false;
     let retries = 0;
     const check = async () => {
       const st = await API.engineInstallStatusFor("splash").catch(() => "");
-      if (/^(starting|downloading|installing)/.test(st)) {
+      const busy = /^(starting|downloading|installing)/.test(st);
+      if (busy || wasBusy) {
         void renderSplash();
+        wasBusy = busy;
         setTimeout(check, 1500);
       } else if (retries < 8) {
         retries++;
@@ -416,15 +341,17 @@ async function engineSection() {
   };
   void pollSplash();
 
-  // poll while an mlx-serve install runs; auto-refresh when it settles.
-  // Retries a few times on empty status so we don't miss the moment the
-  // goroutine flips status from "" to "starting".
+  // mlx-serve twin of pollSplash: real-time updates while an install runs,
+  // final render on the busy → installed/failed transition.
   const pollMLX = () => {
+    let wasBusy = false;
     let retries = 0;
     const check = async () => {
       const st = await API.engineInstallStatusFor("mlx-serve").catch(() => "");
-      if (/^(starting|downloading|installing)/.test(st)) {
+      const busy = /^(starting|downloading|installing)/.test(st);
+      if (busy || wasBusy) {
         void renderMLX();
+        wasBusy = busy;
         setTimeout(check, 1500);
       } else if (retries < 8) {
         retries++;
@@ -433,7 +360,6 @@ async function engineSection() {
     };
     check();
   };
-  void pollMLX();
 
   // --- MLX-serve card (engine management: install, versions, status) ---
   const mlxCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" });
@@ -449,6 +375,7 @@ async function engineSection() {
         await API.installEngineWebFor("mlx-serve", "");
         Toast("Install started — progress in Logs");
         void renderMLX();
+        void pollMLX();
       } catch (e) { alert(String(e)); }
     } }, installed ? "Installed" : "Install latest");
     const cancel = h("button", { class: "btn btn-danger", disabled: !busyMlx, onclick: async () => {
