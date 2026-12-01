@@ -697,6 +697,95 @@ func (a API) LoadProgress() LoadProgress {
 	return pm.LoadProgress()
 }
 
+// ProcessEngineKind is the engine kind of the running attempt ("" when
+// nothing runs) — the dashboard keys its metrics view off it.
+func (a API) ProcessEngineKind() string {
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return ""
+	}
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	return string(pm.curKind)
+}
+
+// EngineMetrics is the subset of mlx-serve's /metrics.json the dashboard
+// shows (always enabled via --metrics). Numbers stay float64 — Prometheus
+// gauges/counters/histogram sums are floats.
+type EngineMetrics struct {
+	Counters struct {
+		PromptTokensTotal       float64 `json:"prompt_tokens_total"`
+		PrefillTokensTotal      float64 `json:"prefill_tokens_total"`
+		PrefixCacheTokensTotal  float64 `json:"prefix_cache_tokens_total"`
+		GenerationTokensTotal   float64 `json:"generation_tokens_total"`
+		RequestsSuccessTotal    float64 `json:"requests_success_total"`
+		RequestsFailedTotal     float64 `json:"requests_failed_total"`
+		RequestsCancelledTotal  float64 `json:"requests_cancelled_total"`
+		RequestsRejectedTotal   float64 `json:"requests_rejected_total"`
+		PrefixCacheQueriesTotal float64 `json:"prefix_cache_queries_total"`
+		PrefixCacheHitsTotal    float64 `json:"prefix_cache_hits_total"`
+	} `json:"counters"`
+	Gauges struct {
+		RequestsRunning      float64 `json:"requests_running"`
+		RequestsWaiting      float64 `json:"requests_waiting"`
+		RequestsPrefilling   float64 `json:"requests_prefilling"`
+		GPUUtilizationPct    float64 `json:"gpu_utilization_pct"`
+		MemoryMB             float64 `json:"memory_mb"`
+		GenerationTokensLive float64 `json:"generation_tokens_live"`
+		WeightsLiveBytes     float64 `json:"weights_live_bytes"`
+		LiveKVBytes          float64 `json:"live_kv_bytes"`
+		HotCacheBytes        float64 `json:"hot_cache_bytes"`
+		MlxCacheBytes        float64 `json:"mlx_cache_bytes"`
+		BatchedGroupSize     float64 `json:"batched_group_size"`
+	} `json:"gauges"`
+	Histograms struct {
+		TTFT struct {
+			Count float64 `json:"count"`
+			Sum   float64 `json:"sum"`
+		} `json:"time_to_first_token_seconds"`
+		E2E struct {
+			Count float64 `json:"count"`
+			Sum   float64 `json:"sum"`
+		} `json:"e2e_request_latency_seconds"`
+		Decode struct {
+			Count float64 `json:"count"`
+			Sum   float64 `json:"sum"`
+		} `json:"decode_time_seconds"`
+		Prefill struct {
+			Count float64 `json:"count"`
+			Sum   float64 `json:"sum"`
+		} `json:"prefill_time_seconds"`
+	} `json:"histograms"`
+}
+
+// EngineMetrics fetches the managed engine's /metrics.json — meaningful for
+// mlx-serve only (always on via --metrics); splash's dashboard data comes
+// from /status. Returns the zero struct when the running engine is not
+// mlx-serve.
+func (a API) EngineMetrics() (EngineMetrics, error) {
+	var m EngineMetrics
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return m, nil
+	}
+	pm.mu.Lock()
+	isMLX := pm.curKind == EngineMLXServe && pm.engineID != ""
+	pm.mu.Unlock()
+	if !isMLX {
+		return m, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := a.svc.client.do(ctx, "/metrics.json", &m); err != nil {
+		return m, err
+	}
+	return m, nil
+}
+
 // ProcessError returns the last failure's engine output tail ("" when none) —
 // the UI shows it in the load-error modal.
 func (a API) ProcessError() string {

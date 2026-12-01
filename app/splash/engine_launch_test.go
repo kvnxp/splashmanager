@@ -1,6 +1,7 @@
 package splash
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +50,34 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 	}
 	if !strings.Contains(plan.Env[0], "DYLD_LIBRARY_PATH="+filepath.Join(filepath.Dir(bin), "lib")) {
 		t.Fatalf("env: %v", plan.Env)
+	}
+}
+
+func TestEngineMetricsParse(t *testing.T) {
+	// the live /metrics.json shape (docs/mlx-serve.md example)
+	var m EngineMetrics
+	sample := `{"counters":{"prompt_tokens_total":77,"prefill_tokens_total":77,"prefix_cache_tokens_total":0,` +
+		`"generation_tokens_total":1947,"requests_success_total":1,"requests_failed_total":0,` +
+		`"requests_cancelled_total":0,"requests_rejected_total":0,"prefix_cache_queries_total":1,` +
+		`"prefix_cache_hits_total":0},` +
+		`"gauges":{"requests_running":0,"requests_waiting":0,"gpu_utilization_pct":13,"memory_mb":1721,` +
+		`"generation_tokens_live":1947,"weights_live_bytes":12041000128,"live_kv_bytes":0,` +
+		`"hot_cache_bytes":0,"mlx_cache_bytes":0,"requests_prefilling":0,"batched_group_size":0},` +
+		`"histograms":{"time_to_first_token_seconds":{"count":1,"sum":0.007176166},` +
+		`"e2e_request_latency_seconds":{"count":1,"sum":28.026},` +
+		`"decode_time_seconds":{"count":1,"sum":42.5},` +
+		`"prefill_time_seconds":{"count":1,"sum":0.03}}}`
+	if err := json.Unmarshal([]byte(sample), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Counters.GenerationTokensTotal != 1947 || m.Gauges.GPUUtilizationPct != 13 || m.Gauges.MemoryMB != 1721 {
+		t.Fatalf("counters/gauges: %+v", m)
+	}
+	if m.Gauges.WeightsLiveBytes != 12041000128 {
+		t.Fatalf("weights bytes: %v", m.Gauges.WeightsLiveBytes)
+	}
+	if m.Histograms.TTFT.Sum != 0.007176166 || m.Histograms.Decode.Sum != 42.5 {
+		t.Fatalf("histograms: %+v", m.Histograms)
 	}
 }
 

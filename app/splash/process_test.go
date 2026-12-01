@@ -419,6 +419,62 @@ func TestStopIdempotent(t *testing.T) {
 	}
 }
 
+// GGUF models default to mlx-serve (the .gguf engine router) when the
+// per-model override is unset — and the auto chain keeps splash as the
+// fallback behind it.
+func TestGGUFDefaultsToMLXServe(t *testing.T) {
+	withEnginesRoot(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.UpsertModel(store.Model{ID: "gg", Path: filepath.Join(t.TempDir(), "gg"), Format: "gguf"}); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, free, _ := net.SplitHostPort(ln.Addr().String())
+	ln.Close()
+	s := NewService("http://127.0.0.1:" + free)
+	s.SetStore(st)
+	pm := s.pm
+
+	// both engines usable: the gguf default must pick mlx-serve FIRST —
+	// no splash failure cycle in between
+	if _, err := s.API().InstallEngineFromArchiveFor(EngineMLXServe, makeMLXServeArchiveWithBin(t, "1.0.0", "#!/bin/sh\nsleep 300\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pm.SetBinaryPath(writeFakeRuntime(t, "sleep 300\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pm.LoadModel("gg"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		pm.mu.Lock()
+		kind := pm.curKind
+		pm.mu.Unlock()
+		if kind == EngineMLXServe {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	pm.mu.Lock()
+	kind, chain := pm.curKind, append([]EngineKind(nil), pm.chain...)
+	pm.mu.Unlock()
+	if kind != EngineMLXServe {
+		t.Fatalf("gguf default must pick mlx-serve first, saw %q", kind)
+	}
+	if len(chain) != 1 || chain[0] != EngineSplash {
+		t.Fatalf("the auto chain must keep splash as the gguf fallback: %v", chain)
+	}
+	pm.stop()
+}
+
 func TestTailBuf(t *testing.T) {
 	tb := newTailBuf(24)
 	_, _ = tb.Write([]byte("first line\nsecond line\n"))

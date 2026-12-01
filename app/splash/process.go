@@ -222,6 +222,12 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 		kind = EngineKindFrom(e)
 		pinned = string(kind)
 	}
+	// GGUF models default to mlx-serve: its --engine auto routes .gguf to
+	// the embedded llama.cpp/ds4 engines; the model modal can pin splash.
+	// The default (unpinned) keeps the auto chain — mlx-serve first.
+	if pinned == "" && strings.EqualFold(m.Format, "gguf") {
+		kind = EngineMLXServe
+	}
 	p.mu.Lock()
 	p.loadID = modelID
 	var chain []EngineKind

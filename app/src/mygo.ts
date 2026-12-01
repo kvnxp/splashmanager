@@ -74,6 +74,17 @@ export interface EngineInfo {
  */
 export type EngineKind = "splash" | "mlx-serve";
 
+/**
+ * EngineMetrics is the subset of mlx-serve's /metrics.json the dashboard
+ * shows (always enabled via --metrics). Numbers stay float64 — Prometheus
+ * gauges/counters/histogram sums are floats.
+ */
+export interface EngineMetrics {
+  counters: { prompt_tokens_total: number; prefill_tokens_total: number; prefix_cache_tokens_total: number; generation_tokens_total: number; requests_success_total: number; requests_failed_total: number; requests_cancelled_total: number; requests_rejected_total: number; prefix_cache_queries_total: number; prefix_cache_hits_total: number };
+  gauges: { requests_running: number; requests_waiting: number; requests_prefilling: number; gpu_utilization_pct: number; memory_mb: number; generation_tokens_live: number; weights_live_bytes: number; live_kv_bytes: number; hot_cache_bytes: number; mlx_cache_bytes: number; batched_group_size: number };
+  histograms: { time_to_first_token_seconds: { count: number; sum: number }; e2e_request_latency_seconds: { count: number; sum: number }; decode_time_seconds: { count: number; sum: number }; prefill_time_seconds: { count: number; sum: number } };
+}
+
 export interface Folder {
   id: number;
   path: string;
@@ -319,6 +330,13 @@ export const API = {
    * install phase of one engine kind.
    */
   engineInstallStatusFor: bind<[EngineKind], string>("API.EngineInstallStatusFor", (kind: EngineKind) => [kind]),
+  /**
+   * EngineMetrics fetches the managed engine's /metrics.json — meaningful for
+   * mlx-serve only (always on via --metrics); splash's dashboard data comes
+   * from /status. Returns the zero struct when the running engine is not
+   * mlx-serve.
+   */
+  engineMetrics: bind<[], EngineMetrics>("API.EngineMetrics", () => []),
   /** EnginePath returns the configured splash binary ("" when unset). */
   enginePath: bind<[], string>("API.EnginePath", () => []),
   /** Engines lists the engines the app can run, in display order. */
@@ -426,6 +444,11 @@ export const API = {
   pickFolder: bind<[], string>("API.PickFolder", () => []),
   /** PingSplash probes a URL's /health without changing the client. */
   pingSplash: bind<[string], void>("API.PingSplash", (base: string) => [base]),
+  /**
+   * ProcessEngineKind is the engine kind of the running attempt ("" when
+   * nothing runs) — the dashboard keys its metrics view off it.
+   */
+  processEngineKind: bind<[], string>("API.ProcessEngineKind", () => []),
   /**
    * ProcessError returns the last failure's engine output tail ("" when none) —
    * the UI shows it in the load-error modal.

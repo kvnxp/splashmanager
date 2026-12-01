@@ -4,7 +4,7 @@ import type { LoadProgress, SplashState } from "./mygo";
 // App state pushed from Go every 2 s (poll loop) or on demand.
 export type { SplashState };
 
-export const state: SplashState & { procStatus: string; procModel?: string; loadProgress?: LoadProgress } = {
+export const state: SplashState & { procStatus: string; procModel?: string; loadProgress?: LoadProgress; engineKind?: string } = {
   online: false,
   model: "",
   procStatus: "stopped",
@@ -18,7 +18,7 @@ export function onStateChange(fn: () => void) {
   listeners.add(fn);
 }
 
-export function setState(next: SplashState & { procStatus?: string; procModel?: string; loadProgress?: LoadProgress }) {
+export function setState(next: SplashState & { procStatus?: string; procModel?: string; loadProgress?: LoadProgress; engineKind?: string }) {
   Object.assign(state, next);
   for (const fn of listeners) fn();
 }
@@ -28,13 +28,14 @@ export function setState(next: SplashState & { procStatus?: string; procModel?: 
 export async function refreshStateNow() {
   const s = await API.getState().catch(() => undefined);
   if (!s) return;
-  const [procStatus, procModel, loadProgress] = await Promise.all([
+  const [procStatus, procModel, loadProgress, engineKind] = await Promise.all([
     API.processStatus().catch((e) => {
       console.error("processStatus:", e);
       return undefined;
     }),
     API.processServing().catch(() => undefined),
     API.loadProgress().catch(() => undefined),
+    API.processEngineKind().catch(() => undefined),
   ]);
   setState({
     online: s.online,
@@ -43,5 +44,6 @@ export async function refreshStateNow() {
     ...(procStatus !== undefined ? { procStatus } : {}),
     ...(procModel !== undefined ? { procModel } : {}),
     ...(loadProgress !== undefined ? { loadProgress } : {}),
+    ...(engineKind !== undefined ? { engineKind } : {}),
   });
 }

@@ -1,6 +1,7 @@
 import { h } from "../ui";
 import { state, onStateChange, type SplashState } from "../state";
-import type { ActiveRequest, GapCause, LoadProgress } from "../mygo";
+import type { ActiveRequest, EngineMetrics, GapCause, LoadProgress } from "../mygo";
+import { API } from "../mygo";
 import { Card } from "../components/card";
 import { Badge, type BadgeTone } from "../components/badge";
 import { StatusDot } from "../components/status-dot";
@@ -196,17 +197,86 @@ function sections(s: SplashState) {
   ];
 }
 
+// mlx-serve dashboard: the engine has no Splash /status — its always-on
+// /metrics.json (Prometheus) is the data source. Throughput and averages
+// derive from the counters/histogram sums: decode tok/s =
+// generation_tokens_total / decode_time_seconds.sum, TTFT avg = sum/count.
+function mlxSections(m: EngineMetrics | null, loading: boolean): HTMLElement[] {
+  if (loading) return [h("div", { class: "placeholder" }, "Reading /metrics.json…")];
+  if (!m) return [h("div", { class: "placeholder" }, "Metrics unavailable — the engine reports /metrics.json (mlx-serve runs with --metrics).")];
+  const c = m.counters;
+  const g = m.gauges;
+  const dec = m.histograms.decode_time_seconds;
+  const decodeTokS = dec.sum > 0 ? c.generation_tokens_total / dec.sum : null;
+  const pre = m.histograms.prefill_time_seconds;
+  const prefillTokS = pre.sum > 0 ? c.prefill_tokens_total / pre.sum : null;
+  const ttft = m.histograms.time_to_first_token_seconds;
+  const e2e = m.histograms.e2e_request_latency_seconds;
+  const hitRate = c.prefix_cache_queries_total > 0
+    ? pct(c.prefix_cache_hits_total / c.prefix_cache_queries_total)
+    : "—";
+  return [
+    Section("Performance", [
+      Card("Decode", tok(decodeTokS), `${num(c.generation_tokens_total)} tok total`),
+      Card("Prefill", tok(prefillTokS), `${num(c.prompt_tokens_total)} prompt tok`),
+      Card("TTFT avg", ttft.count > 0 ? ms(ttft.sum / ttft.count) : "—", `${num(ttft.count)} requests`),
+      Card("E2E latency avg", e2e.count > 0 ? ms(e2e.sum / e2e.count) : "—", `${num(e2e.count)} requests`),
+      Card("GPU", `${Math.round(g.gpu_utilization_pct)}%`, "utilization"),
+    ], "bolt", right(tok(decodeTokS))),
+    Section("Requests", [
+      Card("Running", num(g.requests_running),
+        `waiting ${num(g.requests_waiting)} · prefilling ${num(g.requests_prefilling)}`),
+      Card("Completed", num(c.requests_success_total),
+        `failed ${num(c.requests_failed_total)} · cancelled ${num(c.requests_cancelled_total)} · rejected ${num(c.requests_rejected_total)}`),
+      Card("Batch width", num(g.batched_group_size), "sequences decoded together"),
+    ], "list", right(`${num(g.requests_running)} active`)),
+    Section("Memory", [
+      Card("Memory", `${num(g.memory_mb)} MB`, `GPU ${Math.round(g.gpu_utilization_pct)}%`),
+      Card("Weights resident", bytes(g.weights_live_bytes), ""),
+      Card("KV live", bytes(g.live_kv_bytes), `hot cache ${bytes(g.hot_cache_bytes)}`),
+      Card("MLX cache", bytes(g.mlx_cache_bytes), ""),
+    ], "chip"),
+    Section("Prefix cache", [
+      Card("Hit rate", hitRate, `${num(c.prefix_cache_hits_total)} / ${num(c.prefix_cache_queries_total)} queries`),
+      Card("Cached tokens", num(c.prefix_cache_tokens_total), "tokens kept warm"),
+    ], "diamond"),
+  ];
+}
+
 export function DashboardView(): HTMLElement {
   let banner = liveBanner(state);
   const body = h("div", { class: "dashboard-body" }, ...sections(state));
   const root = h("section", { class: "view" }, header(state), banner, body);
+  // mlx-serve metrics: /metrics.json polled while the view is mounted —
+  // the interval self-clears once the view is detached from the document
+  let mlx: EngineMetrics | null = null;
+  let mlxLoading = false;
   const render = () => {
     const b = liveBanner(state);
     root.replaceChild(b, banner);
     banner = b;
-    body.replaceChildren(...sections(state));
+    body.replaceChildren(...(state.engineKind === "mlx-serve" ? mlxSections(mlx, mlxLoading) : sections(state)));
     root.replaceChild(header(state), root.querySelector(".view-header")!);
   };
+  const timer = window.setInterval(() => {
+    if (!root.isConnected) {
+      window.clearInterval(timer);
+      return;
+    }
+    if (state.engineKind !== "mlx-serve") {
+      if (mlx !== null) { mlx = null; render(); }
+      return;
+    }
+    mlxLoading = true;
+    void API.engineMetrics().then((m) => {
+      mlx = m;
+    }).catch(() => {
+      mlx = null;
+    }).finally(() => {
+      mlxLoading = false;
+      render();
+    });
+  }, 2000);
   onStateChange(render);
   return root;
 }

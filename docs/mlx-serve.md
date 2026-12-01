@@ -184,3 +184,14 @@ DYLD_LIBRARY_PATH="$PWD/lib" ./mlx-serve --help
 | Distribuido | — | `--dist` por RDMA Thunderbolt (pipeline/tensor) |
 | ANE | limitado | prefill/decode/image/video/audio por ANE |
 | Interfaz HTTP | Splash API | OpenAI/Anthropic/Ollama en `127.0.0.1:11234` |
+
+
+
+on metrics 
+
+this are json example but its incomplete data 
+current enpoint http://127.0.0.1:8006/metrics.json 
+
+{"counters":{"prompt_tokens_total":0,"prefill_tokens_total":0,"prefix_cache_tokens_total":0,"generation_tokens_total":0,"requests_success_total":0,"requests_cancelled_total":0,"requests_failed_total":0,"requests_rejected_total":0,"prefix_cache_queries_total":0,"prefix_cache_hits_total":0},"gauges":{"requests_running":1,"requests_waiting":0,"gpu_utilization_pct":90,"memory_mb":1720,"process_start_time_seconds":1796144169,"generation_tokens_live":239,"prefill_tokens_live":0,"prefill_tokens_expected":0,"requests_prefilling":0,"mlx_active_bytes":8,"mlx_cache_bytes":0,"ane_int8_bytes":0,"ane_layers":0,"ngram_warm_bytes":0,"weights_live_bytes":12041000128,"hot_cache_bytes":0,"live_kv_bytes":0,"hot_cache_parked_bytes":0,"hot_cache_checked_out_bytes":0,"hot_cache_evicted_billed_bytes":0,"hot_cache_evicted_live_bytes":0,"mlx_unattributed_bytes":0,"mlx_overbilled_bytes":12041000120,"batched_group_size":0},"decode_serial":{"spec_active":0,"head_release_pending":0,"grammar":0,"logprobs":0,"penalty":0,"embedded_engine":0,"arch":0,"pad_waste":0,"speech":0},"histograms":{"time_to_first_token_seconds":{"count":0,"sum":0,"bounds":[0.01,0.025,0.05,0.1,0.25,0.5,1,2.5,5,10,30.000000000000004,60.00000000000001,120.00000000000001,300,600],"bucket_counts":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},"e2e_request_latency_seconds":{"count":0,"sum":0,"bounds":[0.01,0.025,0.05,0.1,0.25,0.5,1,2.5,5,10,30.000000000000004,60.00000000000001,120.00000000000001,300,600],"bucket_counts":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},"prefill_time_seconds":{"count":0,"sum":0,"bounds":[0.01,0.025,0.05,0.1,0.25,0.5,1,2.5,5,10,30.000000000000004,60.00000000000001,120.00000000000001,300,600],"bucket_counts":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},"decode_time_seconds":{"count":0,"sum":0,"bounds":[0.01,0.025,0.05,0.1,0.25,0.5,1,2.5,5,10,30.000000000000004,60.00000000000001,120.00000000000001,300,600],"bucket_counts":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},"prompt_tokens":{"count":0,"sum":0,"bounds":[32,128,256,512,1024,2048,4096,8192],"bucket_counts":[0,0,0,0,0,0,0,0,0]},"output_tokens":{"count":0,"sum":0,"bounds":[32,128,256,512,1024,2048,4096,8192],"bucket_counts":[0,0,0,0,0,0,0,0,0]}},"sessions":[],"usage":[]}
+
+
