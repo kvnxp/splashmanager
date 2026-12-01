@@ -39,7 +39,7 @@ func TestRunStreamsEngineOutput(t *testing.T) {
 	quit := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go pm.run(script, nil, nil, ctx, quit)
+	go pm.run(script, nil, nil, make(chan struct{}), ctx, quit)
 
 	// wait for the two runs (retry-once) to finish
 	deadline := time.Now().Add(8 * time.Second)

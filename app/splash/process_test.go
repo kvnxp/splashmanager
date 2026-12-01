@@ -228,6 +228,119 @@ func mustAtoi(s string) int {
 	return n
 }
 
+// writeFakeRuntime lays out a minimal Splash runtime the launch resolution
+// accepts (install/launcher.py + a `splash` wrapper) whose wrapper runs the
+// given body.
+func writeFakeRuntime(t *testing.T, wrapperBody string) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "runtime")
+	if err := os.MkdirAll(filepath.Join(root, "install"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "install", "launcher.py"), []byte("print('ok')\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(root, "splash")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\n# splash fake wrapper\n"+wrapperBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return wrapper
+}
+
+func TestLoadModelFallsBackToMLXServe(t *testing.T) {
+	withEnginesRoot(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.UpsertModel(store.Model{ID: "m1", Path: filepath.Join(t.TempDir(), "m1")}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService("http://127.0.0.1:8000")
+	s.SetStore(st)
+	pm := s.pm
+
+	// mlx-serve is installed as a working fake (a sleeping script) so the
+	// fallback has somewhere to land
+	if _, err := s.API().InstallEngineFromArchiveFor(EngineMLXServe, makeMLXServeArchiveWithBin(t, "9.9.9", "#!/bin/sh\nsleep 300\n")); err != nil {
+		t.Fatal(err)
+	}
+	// splash_path points at a launcher that dies instantly — the chain is
+	// splash (fails) → mlx-serve (the managed install)
+	if err := pm.SetBinaryPath(writeFakeRuntime(t, "exit 1\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pm.LoadModel("m1"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		pm.mu.Lock()
+		kind, remaining := pm.curKind, len(pm.chain)
+		pm.mu.Unlock()
+		if kind == EngineMLXServe && remaining == 0 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	pm.mu.Lock()
+	kind, status, remaining := pm.curKind, pm.status, len(pm.chain)
+	pm.mu.Unlock()
+	if kind != EngineMLXServe {
+		t.Fatalf("fallback did not reach mlx-serve: kind=%q status=%q remaining=%d", kind, status, remaining)
+	}
+	if status != "starting" {
+		t.Fatalf("the fallback engine is not running: %q", status)
+	}
+	pm.stop()
+}
+
+func TestFallbackChainExhaustedFails(t *testing.T) {
+	withEnginesRoot(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.UpsertModel(store.Model{ID: "m1", Path: filepath.Join(t.TempDir(), "m1")}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService("http://127.0.0.1:8000")
+	s.SetStore(st)
+	pm := s.pm
+
+	// only a failing splash: mlx-serve is not installed, so the chain is
+	// splash (2 failed starts) → skip → exhausted
+	if err := pm.SetBinaryPath(writeFakeRuntime(t, "exit 1\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pm.LoadModel("m1"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		pm.mu.Lock()
+		remaining := len(pm.chain)
+		status := pm.status
+		pm.mu.Unlock()
+		if remaining == 0 && status == "failed" {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	pm.mu.Lock()
+	remaining, status := len(pm.chain), pm.status
+	pm.mu.Unlock()
+	if remaining != 0 || status != "failed" {
+		t.Fatalf("exhausted chain must end failed: remaining=%d status=%q", remaining, status)
+	}
+	if !strings.Contains(pm.triedSnapshot(), "mlx-serve not installed") {
+		t.Fatalf("the exhausted summary must name the skipped engine: %q", pm.triedSnapshot())
+	}
+	pm.stop()
+}
+
 func TestTailBuf(t *testing.T) {
 	tb := newTailBuf(24)
 	_, _ = tb.Write([]byte("first line\nsecond line\n"))
@@ -269,7 +382,7 @@ func TestRunResetsFailuresAfterReady(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	quit := make(chan struct{})
-	go pm.run(script, nil, nil, ctx, quit)
+	go pm.run(script, nil, nil, make(chan struct{}), ctx, quit)
 	restarts, seenFailed := 0, false
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
@@ -364,7 +477,7 @@ func TestRunPersistsEnginePID(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go pm.run(script, nil, nil, ctx, make(chan struct{}))
+	go pm.run(script, nil, nil, make(chan struct{}), ctx, make(chan struct{}))
 
 	var pidStr string
 	deadline := time.Now().Add(5 * time.Second)

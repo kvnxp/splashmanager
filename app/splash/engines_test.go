@@ -86,6 +86,12 @@ func makeArchive(t *testing.T, version string) string {
 // makeMLXServeArchive writes a fake mlx-serve release archive: a top folder
 // wrapping the native binary and its lib dir, gzipped as the release names it.
 func makeMLXServeArchive(t *testing.T, version string) string {
+	return makeMLXServeArchiveWithBin(t, version, "\xcf\xfa\xed\xfe"+strings.Repeat("x", 16))
+}
+
+// makeMLXServeArchiveWithBin writes a fake mlx-serve release archive whose
+// binary carries the given content — a shell script for exec-friendly tests.
+func makeMLXServeArchiveWithBin(t *testing.T, version, binContent string) string {
 	t.Helper()
 	top := "mlx-serve-bin-macos-arm64"
 	p := filepath.Join(t.TempDir(), top+".tar.gz")
@@ -106,7 +112,7 @@ func makeMLXServeArchive(t *testing.T, version string) string {
 	}
 	entry(top+"/", "", 0o755)
 	entry(top+"/release.json", fmt.Sprintf(`{"version": %q}`+"\n", version), 0o644)
-	entry(top+"/mlx-serve", "\xcf\xfa\xed\xfe"+strings.Repeat("x", 16), 0o755)
+	entry(top+"/mlx-serve", binContent, 0o755)
 	entry(top+"/lib/", "", 0o755)
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)

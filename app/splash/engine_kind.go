@@ -19,6 +19,25 @@ func EngineKinds() []EngineKind {
 	return []EngineKind{EngineSplash, EngineMLXServe}
 }
 
+// EngineOrder is the canonical fallback order: a load that fails on one
+// engine is handed to the next in this list (llama.cpp and future engines
+// append here when they land).
+func EngineOrder() []EngineKind {
+	return []EngineKind{EngineSplash, EngineMLXServe}
+}
+
+// EngineChain returns the fallback chain for a preferred kind: it first,
+// then the remaining engines in canonical order.
+func EngineChain(preferred EngineKind) []EngineKind {
+	chain := []EngineKind{preferred}
+	for _, k := range EngineOrder() {
+		if k != preferred {
+			chain = append(chain, k)
+		}
+	}
+	return chain
+}
+
 // Label returns the human name of the kind.
 func (k EngineKind) Label() string {
 	if k == EngineMLXServe {

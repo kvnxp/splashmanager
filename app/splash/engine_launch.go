@@ -1,6 +1,7 @@
 package splash
 
 import (
+	"fmt"
 	"path/filepath"
 	"strconv"
 
@@ -27,6 +28,9 @@ type EngineLaunch struct {
 func launchEngine(kind EngineKind, binPath, modelID, modelPath string, overrideFlags map[string]any, launchOpts map[string]string, port int, persistentTakesValue bool) (EngineLaunch, error) {
 	switch kind {
 	case EngineMLXServe:
+		if binPath == "" {
+			return EngineLaunch{}, fmt.Errorf("mlx-serve not installed — install it in Settings → Engine")
+		}
 		return launchMLXServe(binPath, modelPath, overrideFlags, launchOpts, port), nil
 	default:
 		bin, launchArgs, err := launchCmd(binPath)

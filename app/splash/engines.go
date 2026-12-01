@@ -65,6 +65,16 @@ func currentEngineVersion() string {
 	return filepath.Base(ln)
 }
 
+// mlxServeBin returns the managed mlx-serve binary for the current version
+// (engines/mlx-serve/current/mlx-serve), "" when mlx-serve is not installed.
+func mlxServeBin() string {
+	v := currentMLXServeVersion()
+	if v == "" {
+		return ""
+	}
+	return filepath.Join(mlxServeEnginesRoot(), v, "mlx-serve")
+}
+
 // currentMLXServeVersion is the mlx-serve version the current symlink points
 // at (the mlx-serve namespace lives under engines/mlx-serve).
 func currentMLXServeVersion() string {

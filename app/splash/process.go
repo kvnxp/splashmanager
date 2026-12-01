@@ -55,6 +55,16 @@ type ProcessManager struct {
 	quit    chan struct{}
 	deadCh  chan struct{} // closed by run() when the process is reaped
 	logSink func(line string)
+
+	// engine fallback: the load walks the chain when an engine gives up
+	chain    []EngineKind   // remaining candidates, preferred first
+	curKind  EngineKind     // kind of the running attempt
+	tried    []string       // per-engine skip/failure notes for the final error
+	pendPath string         // model dir of the pending load
+	pendOvr  map[string]any // per-model flags of the pending load
+	pendGL   map[string]string
+	pendPort int
+	stopSeq  int // bumped by stop(); guards the fallback handoff
 }
 
 // LoadProgress is the engine load's progress, parsed from its log lines.
@@ -176,9 +186,6 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	if err != nil {
 		return err
 	}
-	if p.binPath == "" {
-		return fmt.Errorf("splash binary path not configured (Settings → Engine)")
-	}
 	ovr, err := p.st.Overrides(modelID)
 	if err != nil {
 		log.Println("overrides:", err)
@@ -204,33 +211,142 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	if err != nil {
 		return err
 	}
+	// the load walks the engine fallback chain: the preferred kind (per-model
+	// override → general default → splash) first, then the rest in canonical
+	// order; an engine that is not installed is skipped, and an engine that
+	// keeps failing hands the load to the next one
 	kind := EngineKindFrom(p.st.EngineKind())
 	if e := stringDefault(ovr.Flags[store.OverrideEngine], ""); e != "" {
 		kind = EngineKindFrom(e)
 	}
-	plan, err := launchEngine(kind, p.binPath, modelID, m.Path, ovr.Flags, gl, port, true)
-	if err != nil {
-		return err
-	}
 	p.mu.Lock()
 	p.loadID = modelID
+	p.chain = EngineChain(kind)
+	p.tried = nil
+	p.curKind = ""
+	p.pendPath = m.Path
+	p.pendOvr = ovr.Flags
+	p.pendGL = gl
+	p.pendPort = port
+	p.mu.Unlock()
+
+	if !p.startChain() {
+		return fmt.Errorf("no usable engine for %s — %s", modelID, p.triedSnapshot())
+	}
+	return nil
+}
+
+// startChain walks the pending fallback chain, launching the first engine
+// whose launch plan resolves; engines that are not usable (not installed,
+// no launcher) are skipped and logged. The launched attempt carries the
+// rest of the chain with it: when it gives up, run() hands the load to the
+// next kind. False when nothing could start.
+func (p *ProcessManager) startChain() bool {
+	for {
+		p.mu.Lock()
+		if len(p.chain) == 0 || p.loadID == "" {
+			p.mu.Unlock()
+			return false
+		}
+		kind := p.chain[0]
+		p.chain = p.chain[1:]
+		modelID, modelPath, ovr, gl, port, seq := p.loadID, p.pendPath, p.pendOvr, p.pendGL, p.pendPort, p.stopSeq
+		p.mu.Unlock()
+		plan, err := launchEngine(kind, p.engineBinPath(kind), modelID, modelPath, ovr, gl, port, true)
+		if err != nil {
+			p.logf("skipping %s: %v", kind, err)
+			p.mu.Lock()
+			p.tried = append(p.tried, string(kind)+": "+err.Error())
+			p.mu.Unlock()
+			continue
+		}
+		p.launchPlan(kind, plan, modelID, seq)
+		return true
+	}
+}
+
+// launchPlan installs a resolved launch plan as the running attempt: state
+// resets, a fresh dead channel and the supervision goroutine. seq is the
+// stop() generation the decision was made under — a stop in between
+// discards the launch.
+func (p *ProcessManager) launchPlan(kind EngineKind, plan EngineLaunch, modelID string, seq int) {
+	p.mu.Lock()
+	if p.loadID != modelID || p.stopSeq != seq {
+		p.mu.Unlock()
+		return
+	}
+	p.curKind = kind
 	p.status = "starting"
 	p.lastErr = ""
 	p.stage, p.warmN, p.warmM = "starting", 0, 0
-	bin := plan.Bin
-	args := plan.Args
-	env := plan.Env
-	p.mu.Unlock()
-
+	deadCh := make(chan struct{})
+	p.deadCh = deadCh
 	ctx, cancel := context.WithCancel(context.Background())
-	p.mu.Lock()
 	p.cmd, p.cancel, p.quit = nil, cancel, make(chan struct{})
-	p.deadCh = make(chan struct{})
 	quit := p.quit
 	p.mu.Unlock()
 
-	go p.run(bin, args, env, ctx, quit)
-	return nil
+	go p.run(plan.Bin, plan.Args, plan.Env, deadCh, ctx, quit)
+}
+
+// engineBinPath is the executable the given kind runs: the splash runtime
+// for EngineSplash; for EngineMLXServe the configured path when it points
+// at an mlx-serve binary, else the managed install (so a load can fall back
+// to mlx-serve even while splash_path still points at the splash runtime).
+func (p *ProcessManager) engineBinPath(kind EngineKind) string {
+	if kind != EngineMLXServe {
+		return p.BinaryPath()
+	}
+	if bp := p.BinaryPath(); bp != "" && strings.Contains(filepath.Base(bp), "mlx-serve") {
+		return bp
+	}
+	return mlxServeBin()
+}
+
+// fallbackAfterFailure runs from the supervising run() when it gives up on
+// an engine (2 failed starts): hand the load to the next kind in the chain,
+// or record the final failure when nothing is left.
+func (p *ProcessManager) fallbackAfterFailure() {
+	p.mu.Lock()
+	modelID, cur, seq := p.loadID, p.curKind, p.stopSeq
+	remaining := len(p.chain)
+	p.mu.Unlock()
+	if modelID == "" {
+		return // unloaded meanwhile
+	}
+	if remaining == 0 {
+		p.mu.Lock()
+		p.tried = append(p.tried, string(cur)+": failed to stay up")
+		p.mu.Unlock()
+		p.logf("no other engine to fall back to — %s exhausted", cur)
+		return
+	}
+	p.mu.Lock()
+	p.tried = append(p.tried, string(cur)+": failed to stay up")
+	p.mu.Unlock()
+	p.logf("%s failed to stay up — falling back to the next engine", cur)
+	go func() {
+		time.Sleep(500 * time.Millisecond) // let the dead engine's port settle
+		p.mu.Lock()
+		same := p.loadID == modelID && p.stopSeq == seq
+		p.mu.Unlock()
+		if !same {
+			return // superseded by a newer load/unload
+		}
+		if !p.startChain() {
+			p.mu.Lock()
+			p.status = "failed"
+			p.mu.Unlock()
+			p.logf("all engines failed for %s — %s", modelID, p.triedSnapshot())
+		}
+	}()
+}
+
+// triedSnapshot copies the per-engine failure notes under the lock.
+func (p *ProcessManager) triedSnapshot() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return strings.Join(p.tried, "; ")
 }
 
 // UnloadModel stops the server, trying the soft path first
@@ -258,6 +374,7 @@ func (p *ProcessManager) stop() {
 	cmd, cancel, quit := p.cmd, p.cancel, p.quit
 	p.cmd, p.cancel = nil, nil
 	p.status = "stopped"
+	p.stopSeq++ // invalidates any in-flight fallback handoff
 	p.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -318,10 +435,13 @@ func isSplashProcess(pid int) bool {
 
 // run starts the engine (`splash serve --model <dir>` for the Splash kind,
 // `mlx-serve serve …` for the native one) and supervises it: backoff
-// restarts (1 s, 2 s, 4 s…), give up after 2 consecutive failures, status
-// transitions surfaced through Service state. env carries the engine's extra
-// requirements (DYLD_LIBRARY_PATH for the native mlx-serve binary).
-func (p *ProcessManager) run(bin string, args []string, env []string, ctx context.Context, quit chan struct{}) {
+// restarts (1 s, 2 s, 4 s…), give up after 2 consecutive failures — and at
+// the give-up the load falls back to the next engine in the chain, the final
+// failure only when nothing is left. env carries the engine's extra
+// requirements (DYLD_LIBRARY_PATH for the native mlx-serve binary). deadCh
+// is this attempt's own channel: closed on reap, never touching a
+// successor's state.
+func (p *ProcessManager) run(bin string, args []string, env []string, deadCh chan struct{}, ctx context.Context, quit chan struct{}) {
 	pid := 0
 	defer func() {
 		if pid != 0 && p.st != nil {
@@ -331,12 +451,9 @@ func (p *ProcessManager) run(bin string, args []string, env []string, ctx contex
 				_ = p.st.SetSetting("engine_pid", "")
 			}
 		}
-		p.mu.Lock()
-		if p.deadCh != nil {
-			close(p.deadCh)
-			p.deadCh = nil
+		if deadCh != nil {
+			close(deadCh)
 		}
-		p.mu.Unlock()
 	}()
 	backoff := time.Second
 	failures := 0
@@ -404,6 +521,7 @@ func (p *ProcessManager) run(bin string, args []string, env []string, ctx contex
 			p.mu.Unlock()
 			failures++
 			if failures >= 2 {
+				p.fallbackAfterFailure()
 				return
 			}
 			select {
@@ -436,6 +554,7 @@ func (p *ProcessManager) run(bin string, args []string, env []string, ctx contex
 		p.mu.Unlock()
 		failures++
 		if failures >= 2 {
+			p.fallbackAfterFailure()
 			return
 		}
 		select {
