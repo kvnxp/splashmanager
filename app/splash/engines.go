@@ -239,7 +239,7 @@ func (a API) applyCurrentEngine() error {
 	pm := a.svc.pm
 	a.svc.mu.RUnlock()
 	if pm == nil {
-		return nil
+		return fmt.Errorf("process manager not initialized")
 	}
 	return pm.SetBinaryPath(bin)
 }
@@ -252,7 +252,7 @@ func (a API) applyCurrentMLXServe() error {
 	pm := a.svc.pm
 	a.svc.mu.RUnlock()
 	if pm == nil {
-		return nil
+		return fmt.Errorf("process manager not initialized")
 	}
 	return pm.SetBinaryPath(bin)
 }
