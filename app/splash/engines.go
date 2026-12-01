@@ -413,7 +413,11 @@ func (a API) installWebFor(kind EngineKind, version string) {
 		return
 	}
 	set("installing " + version)
-	v, err := installArchiveIn(archive, "", enginesRootFor(kind))
+	// the web install already resolved the release tag — pass it as the
+	// version hint so archives without an embedded version (mlx-serve's
+	// fixed-name mlx-serve-bin-macos-arm64.tar.gz) land in a named folder
+	// instead of "unknown-<timestamp>".
+	v, err := installArchiveIn(archive, version, enginesRootFor(kind))
 	if err != nil {
 		fail(err)
 		return
