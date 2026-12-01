@@ -354,7 +354,8 @@ func (a API) installWebFor(kind EngineKind, version string) {
 		a.svc.engMsg[kind] = s
 		a.svc.engMu.Unlock()
 	}
-	logf := func(s string) { a.svc.pushLog("engine", s) }
+	kindLabel := string(kind)
+	logf := func(s string) { a.svc.pushLog("engine", kindLabel+": "+s) }
 	prog := func(pct int) {
 		a.svc.engMu.Lock()
 		a.svc.engProgress[kind] = pct
