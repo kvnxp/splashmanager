@@ -385,7 +385,9 @@ func (p *ProcessManager) UnloadModel() error {
 func (p *ProcessManager) stop() {
 	p.mu.Lock()
 	cmd, cancel, quit := p.cmd, p.cancel, p.quit
-	p.cmd, p.cancel = nil, nil
+	// quit is nil-ed once closed: stop() runs on every load/unload/quit and
+	// closing the same channel twice panics
+	p.cmd, p.cancel, p.quit = nil, nil, nil
 	p.status = "stopped"
 	p.stopSeq++ // invalidates any in-flight fallback handoff
 	p.mu.Unlock()

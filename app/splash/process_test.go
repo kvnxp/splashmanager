@@ -380,6 +380,37 @@ func TestPinnedEngineDoesNotFallBack(t *testing.T) {
 	pm.stop()
 }
 
+// stop runs on every load/unload/quit — repeated stops (Load → stop → Load →
+// stop → Unload → stop) must not panic closing an already-closed quit channel.
+func TestStopIdempotent(t *testing.T) {
+	withEnginesRoot(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.UpsertModel(store.Model{ID: "m1", Path: filepath.Join(t.TempDir(), "m1")}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService("http://127.0.0.1:8000")
+	s.SetStore(st)
+	pm := s.pm
+	if err := pm.SetBinaryPath(writeFakeRuntime(t, "exit 1\n")); err != nil {
+		t.Fatal(err)
+	}
+	// a load starts the supervisor (quit_A); every later stop closes the
+	// current quit exactly once
+	_ = pm.LoadModel("m1")
+	pm.stop()
+	pm.stop()
+	_ = pm.LoadModel("m1")
+	pm.stop()
+	pm.stop()
+	if err := pm.UnloadModel(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTailBuf(t *testing.T) {
 	tb := newTailBuf(24)
 	_, _ = tb.Write([]byte("first line\nsecond line\n"))
