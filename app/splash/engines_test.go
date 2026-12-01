@@ -87,7 +87,7 @@ func makeArchive(t *testing.T, version string) string {
 // wrapping the native binary and its lib dir, gzipped as the release names it.
 func makeMLXServeArchive(t *testing.T, version string) string {
 	t.Helper()
-	top := "mlx-serve-" + version + "-arm64-macos26"
+	top := "mlx-serve-bin-macos-arm64"
 	p := filepath.Join(t.TempDir(), top+".tar.gz")
 	f, err := os.Create(p)
 	if err != nil {

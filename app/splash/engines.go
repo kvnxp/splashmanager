@@ -42,7 +42,7 @@ var (
 	}
 	mlxServeLatestURL = "https://api.github.com/repos/ddalcu/mlx-serve/releases/latest"
 	mlxServeArchiveURLFor = func(v string) string {
-		return "https://github.com/ddalcu/mlx-serve/releases/download/" + v + "/mlx-serve-" + v + "-arm64-macos26.tar.gz"
+		return "https://github.com/ddalcu/mlx-serve/releases/download/" + v + "/mlx-serve-bin-macos-arm64.tar.gz"
 	}
 )
 
@@ -312,7 +312,7 @@ func (a API) browseEngineArchive(kind EngineKind) (string, error) {
 // engineArchiveMessage names the release archive one engine kind ships.
 func engineArchiveMessage(kind EngineKind) string {
 	if kind == EngineMLXServe {
-		return "A mlx-serve-<version>-arm64-macos26.tar.gz release archive."
+		return "A mlx-serve-bin-macos-arm64.tar.gz release archive."
 	}
 	return "A splash-<version>-arm64-macos26.tar.gz release archive."
 }
