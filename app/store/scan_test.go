@@ -1,10 +1,105 @@
 package store
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+// fakeGGUF builds a minimal but valid GGUF header: magic, version 2, zero
+// tensor count, one string KV per entry.
+func fakeGGUF(kvs ...[2]string) []byte {
+	b := append([]byte("GGUF"), 2, 0, 0, 0, 0, 0, 0, 0)
+	var kc [4]byte
+	binary.LittleEndian.PutUint32(kc[:], uint32(len(kvs)))
+	b = append(b, kc[:]...)
+	for _, kv := range kvs {
+		var n [8]byte
+		binary.LittleEndian.PutUint64(n[:], uint64(len(kv[0])))
+		b = append(b, n[:]...)
+		b = append(b, kv[0]...)
+		var t [4]byte
+		binary.LittleEndian.PutUint32(t[:], 8) // ggufTypeStr
+		b = append(b, t[:]...)
+		var v [8]byte
+		binary.LittleEndian.PutUint64(v[:], uint64(len(kv[1])))
+		b = append(b, v[:]...)
+		b = append(b, kv[1]...)
+	}
+	return b
+}
+
+func TestScanFolderHFHubCacheLayout(t *testing.T) {
+	// ~/models/unslothStudio/hub — HF hub cache: the ggufs live in
+	// models--org--repo/snapshots/<commit-hash>/ and the scanner must name
+	// the model org/repo with family/quant from the gguf itself.
+	root := t.TempDir()
+	snap := filepath.Join(root, "hub", "models--unslothStudio--Qwen3-30B-GGUF", "snapshots", "abc123def")
+	if err := os.MkdirAll(snap, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(snap, "Qwen3-30B-Q4_K_M.gguf"), fakeGGUF([2]string{"general.architecture", "qwen3"}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := ScanFolder(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 1 {
+		t.Fatalf("want 1 model, got %+v", ms)
+	}
+	m := ms[0]
+	if m.ID != "unslothStudio/Qwen3-30B-GGUF" {
+		t.Fatalf("id must be org/repo, not the commit hash: %+v", m)
+	}
+	if m.Family != "qwen3" || m.Quant != "Q4_K_M" {
+		t.Fatalf("family/quant wrong: %+v", m)
+	}
+	if m.Format != "gguf" {
+		t.Fatalf("format wrong: %+v", m)
+	}
+}
+
+func TestScanFolderSplitShardOnlyRepo(t *testing.T) {
+	// a repo with only split shards still counts — shard 1 holds the header
+	root := t.TempDir()
+	snap := filepath.Join(root, "models--org--Big-Model-GGUF", "snapshots", "hash1")
+	if err := os.MkdirAll(snap, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fake := fakeGGUF([2]string{"general.architecture", "llama"})
+	for _, name := range []string{"Big-Model-Q8_0-00001-of-00003.gguf", "Big-Model-Q8_0-00002-of-00003.gguf", "Big-Model-Q8_0-00003-of-00003.gguf"} {
+		if err := os.WriteFile(filepath.Join(snap, name), fake, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ms, err := ScanFolder(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 1 {
+		t.Fatalf("split-only repo must yield 1 model, got %+v", ms)
+	}
+	if ms[0].ID != "org/Big-Model-GGUF" || ms[0].Quant != "Q8_0" || ms[0].Family != "llama" {
+		t.Fatalf("wrong model: %+v", ms[0])
+	}
+}
+
+func TestGGUFQuantFromFilename(t *testing.T) {
+	cases := map[string]string{
+		"Qwen3-30B-A3B-UD-Q4_K_XL.gguf": "Q4_K_XL",
+		"model-Q8_0.gguf":               "Q8_0",
+		"IQ4_XS.gguf":                   "IQ4_XS",
+		"mistral-7b-v0.3.Q4_K_M.gguf":   "Q4_K_M",
+		"Qwen3-30B-F16.gguf":            "F16",
+	}
+	for name, want := range cases {
+		if got := ggufQuant(name, nil); got != want {
+			t.Errorf("%s: want %q, got %q", name, want, got)
+		}
+	}
+}
 
 func TestScanFolderFindsSymlinkedModel(t *testing.T) {
 	root := t.TempDir()

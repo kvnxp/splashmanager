@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -200,6 +201,10 @@ func ScanFolder(folder string) ([]Model, error) {
 				continue
 			}
 			if fi.IsDir() {
+				// HF hub cache internals hold blobs/refs, not models
+				if e.Name() == "blobs" || e.Name() == "refs" {
+					continue
+				}
 				if p != folder && looksLikeModelDir(p) {
 					if !seen[p] {
 						seen[p] = true
@@ -275,12 +280,15 @@ func inspectDir(d string) *Model {
 			return &Model{ID: name, Family: c.ModelType, Quant: quant, Path: d, Size: size, Format: "mlx"}
 		}
 	}
-	// GGUF dir: single file or HF split shards.
+	// GGUF dir: single file, HF split shards (-0000K-of-0000N), or both.
+	// Prefer a standalone gguf; a repo with only split shards still counts —
+	// shard 1 carries the header metadata.
 	entries, err := os.ReadDir(d)
 	if err != nil {
 		return nil
 	}
-	var first string
+	first := ""
+	firstShard := ""
 	for _, e := range entries {
 		if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ".gguf") {
 			n := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
@@ -288,7 +296,13 @@ func inspectDir(d string) *Model {
 				first = filepath.Join(d, e.Name())
 				break
 			}
+			if firstShard == "" {
+				firstShard = filepath.Join(d, e.Name())
+			}
 		}
+	}
+	if first == "" {
+		first = firstShard
 	}
 	if first == "" {
 		return nil
@@ -301,9 +315,78 @@ func inspectGGUF(path string) *Model {
 	if err != nil {
 		return nil
 	}
-	m := &Model{Path: filepath.Dir(path), Format: "gguf", ID: filepath.Base(filepath.Dir(path))}
-	_ = kvs
+	id := hfHubRepoID(path)
+	if id == "" {
+		id = filepath.Base(filepath.Dir(path))
+	}
+	if id == "" {
+		id = strings.TrimSuffix(filepath.Base(path), ".gguf")
+	}
+	m := &Model{Path: filepath.Dir(path), Format: "gguf", ID: id, Family: ggufFamily(kvs), Quant: ggufQuant(path, kvs)}
 	return m
+}
+
+// hfHubRepoID walks up from a gguf path looking for the HF hub cache repo
+// dir ("models--org--repo") and returns "org/repo" — the meaningful name for
+// snapshot dirs whose own basename is a commit hash. Empty when absent.
+func hfHubRepoID(path string) string {
+	dir := filepath.Dir(path)
+	for {
+		base := filepath.Base(dir)
+		if strings.HasPrefix(base, "models--") {
+			name := strings.TrimPrefix(base, "models--")
+			if org, repo, ok := strings.Cut(name, "--"); ok && org != "" && repo != "" {
+				return org + "/" + repo
+			}
+			return name
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+// ggufFamily reads the model family from the header's general.architecture.
+func ggufFamily(kvs []GGUFKV) string {
+	for _, kv := range kvs {
+		if kv.Name == "general.architecture" {
+			if s, ok := kv.Value.(string); ok {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+var ggufQuantRe = regexp.MustCompile(`(?i)(?:^|[-_.])(iq[0-9]_[a-z0-9]{2,4}|q[0-9](?:_[a-z0-9]+)+|bf16|f16|f32|q[0-9])(?:$|[-_.])`)
+
+// ggufFileTypes maps the GGUF header's general.file_type enum (llama.cpp
+// LLAMA_FTYPE) to its quant label, used when the filename carries none.
+var ggufFileTypes = map[uint32]string{
+	0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0",
+	8: "Q5_0", 9: "Q5_1", 10: "Q2_K", 11: "Q3_K_S", 12: "Q3_K_M",
+	13: "Q3_K_L", 14: "Q4_K_S", 15: "Q4_K_M", 16: "Q5_K_S", 17: "Q5_K_M",
+	18: "Q6_K", 19: "IQ2_XXS", 20: "IQ2_XS", 21: "Q2_K_S", 22: "IQ3_XXS",
+	23: "IQ3_XS", 24: "IQ3_S", 25: "IQ3_M", 26: "IQ4_XS", 27: "IQ4_NL",
+}
+
+// ggufQuant derives the quant label: the filename token first (Q4_K_M,
+// IQ4_XS, … — the way unsloth and most publishers name ggufs), else the
+// header's general.file_type enum.
+func ggufQuant(path string, kvs []GGUFKV) string {
+	if m := ggufQuantRe.FindStringSubmatch(filepath.Base(path)); m != nil {
+		return strings.ToUpper(m[1])
+	}
+	for _, kv := range kvs {
+		if kv.Name == "general.file_type" {
+			if v, ok := kv.Value.(uint32); ok {
+				return ggufFileTypes[v]
+			}
+		}
+	}
+	return ""
 }
 
 func dirSize(root string) int64 {
