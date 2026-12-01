@@ -87,9 +87,40 @@ func (c *SplashClient) Health(ctx context.Context) error {
 // parent of model dirs), so MLX and GGUF models load by path via
 // POST /v1/load-model. The POST blocks until the load completes; the
 // engine-side model id is the path's basename (verified against the live
-// engine).
+// engine). The shared client's 3 s poll timeout would kill the request
+// mid-load — this call runs on its own client, the context carries the
+// budget.
 func (c *SplashClient) LoadModelByPath(ctx context.Context, path string) error {
-	return c.doMethod(ctx, http.MethodPost, "/v1/load-model", map[string]string{"model": path}, nil)
+	b, err := json.Marshal(map[string]string{"model": path})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v1/load-model", bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		// mlx-serve errors carry {"error":{"message": …}} — prefer the
+		// message over the raw body for the UI's error modal
+		detail := strings.TrimSpace(string(body))
+		var e struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(body, &e) == nil && e.Error.Message != "" {
+			detail = e.Error.Message
+		}
+		return fmt.Errorf("load-model: HTTP %d: %s", resp.StatusCode, detail)
+	}
+	return nil
 }
 
 // Status returns the typed /status snapshot.
