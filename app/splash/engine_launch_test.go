@@ -25,7 +25,7 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	plan, err := launchEngine(EngineMLXServe, bin, "qwen3.6", "/models/qwen3.6", map[string]any{
+	plan, err := launchEngine(EngineMLXServe, bin, "qwen3.6", "/models/qwen3.6", "mlx", map[string]any{
 		"max_context":   "32768",
 		"idle_release":  "3600",
 		"draft_path":    "/drafts/dflash2",
@@ -46,12 +46,15 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 		"--idle-evict-secs 3600",
 		"--drafter /drafts/dflash2",
 		"--kv-quant 8 --kv-attn-mode fused",
-		"--engine llama",
 		"--no-vision",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in %q", want, joined)
 		}
+	}
+	// the gguf engine selector is meaningless for safetensors — never passed
+	if strings.Contains(joined, "--engine") {
+		t.Errorf("gguf_engine must not map for an MLX model: %q", joined)
 	}
 	// the model dir is NOT passed: mlx-serve discovers models as siblings of
 	// a --model-dir parent, so a model dir discovers nothing — the model
@@ -64,11 +67,32 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 	}
 }
 
+func TestLaunchEngineMLXServeGGUF(t *testing.T) {
+	// a GGUF runs on the embedded llama.cpp: its KV quant is a separate
+	// flag (--llama-kv-quant), and the MLX-only attention path never rides
+	bin := filepath.Join(t.TempDir(), "mlx-serve")
+	plan := launchMLXServe(bin, "/models/gg", "gguf", map[string]any{
+		"kv_quant":    "8",
+		"gguf_engine": "llama",
+	}, nil, 8000)
+	joined := strings.Join(plan.Args, " ")
+	for _, want := range []string{"--llama-kv-quant q8", "--engine llama"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in %q", want, joined)
+		}
+	}
+	for _, banned := range []string{"--kv-quant ", "--kv-attn-mode"} {
+		if strings.Contains(joined, banned) {
+			t.Errorf("gguf must not carry the MLX KV flags (%s): %q", banned, joined)
+		}
+	}
+}
+
 func TestLaunchEngineMLXServeDefaultsOmit(t *testing.T) {
 	// unset/defaults map to no flag: idle off, auto engine selector, no
 	// quantization, no drafter
 	bin := filepath.Join(t.TempDir(), "mlx-serve")
-	plan := launchMLXServe(bin, "/models/x", map[string]any{
+	plan := launchMLXServe(bin, "/models/x", "mlx", map[string]any{
 		"idle_release": "off",
 	}, nil, 8000)
 	joined := strings.Join(plan.Args, " ")
@@ -78,7 +102,7 @@ func TestLaunchEngineMLXServeDefaultsOmit(t *testing.T) {
 		}
 	}
 	// the attention path never rides without a quant mode
-	plan = launchMLXServe(bin, "/models/x", map[string]any{"kv_attn_mode": "fused"}, nil, 8000)
+	plan = launchMLXServe(bin, "/models/x", "mlx", map[string]any{"kv_attn_mode": "fused"}, nil, 8000)
 	if strings.Contains(strings.Join(plan.Args, " "), "--kv-attn-mode") {
 		t.Fatalf("kv-attn-mode without kv-quant must be dropped: %v", plan.Args)
 	}
@@ -114,7 +138,7 @@ func TestEngineMetricsParse(t *testing.T) {
 
 func TestLaunchEngineSplashKeepsLauncher(t *testing.T) {
 	// the Splash kind still resolves through the runtime launcher
-	plan, err := launchEngine(EngineSplash, filepath.Join(t.TempDir(), "missing"), "m", "/models/x", nil, nil, 8000, false)
+	plan, err := launchEngine(EngineSplash, filepath.Join(t.TempDir(), "missing"), "m", "/models/x", "mlx", nil, nil, 8000, false)
 	if err == nil {
 		t.Fatalf("expected the missing runtime to fail the splash launch: %+v", plan)
 	}
@@ -126,17 +150,17 @@ func TestLaunchMLXServeModelType(t *testing.T) {
 		t.Fatal(err)
 	}
 	// a pure LLM runs without the vision encoder
-	plan := launchMLXServe(bin, "/models/x", map[string]any{"model_type": "llm"}, nil, 8000)
+	plan := launchMLXServe(bin, "/models/x", "mlx", map[string]any{"model_type": "llm"}, nil, 8000)
 	if got := strings.Join(plan.Args, " "); !strings.Contains(got, "--no-vision") {
 		t.Fatalf("llm tag should add --no-vision: %q", got)
 	}
 	// a VLM keeps vision on (no flag)
-	plan = launchMLXServe(bin, "/models/x", map[string]any{"model_type": "vlm"}, nil, 8000)
+	plan = launchMLXServe(bin, "/models/x", "mlx", map[string]any{"model_type": "vlm"}, nil, 8000)
 	if got := strings.Join(plan.Args, " "); strings.Contains(got, "--no-vision") {
 		t.Fatalf("vlm tag must not add --no-vision: %q", got)
 	}
 	// no tag → default behavior, no flag
-	plan = launchMLXServe(bin, "/models/x", map[string]any{}, nil, 8000)
+	plan = launchMLXServe(bin, "/models/x", "mlx", map[string]any{}, nil, 8000)
 	if got := strings.Join(plan.Args, " "); strings.Contains(got, "--no-vision") {
 		t.Fatalf("empty tag must not add --no-vision: %q", got)
 	}

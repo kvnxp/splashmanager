@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"splashmanager/store"
 )
@@ -25,13 +26,13 @@ type EngineLaunch struct {
 // runs the native mlx-serve binary directly, which serves the HTTP surface
 // itself. persistentTakesValue asks the launcher whether --persistent-cache
 // takes a spelled value (older engines) or is a bare flag.
-func launchEngine(kind EngineKind, binPath, modelID, modelPath string, overrideFlags map[string]any, launchOpts map[string]string, port int, persistentTakesValue bool) (EngineLaunch, error) {
+func launchEngine(kind EngineKind, binPath, modelID, modelPath, format string, overrideFlags map[string]any, launchOpts map[string]string, port int, persistentTakesValue bool) (EngineLaunch, error) {
 	switch kind {
 	case EngineMLXServe:
 		if binPath == "" {
 			return EngineLaunch{}, fmt.Errorf("mlx-serve not installed — install it in Settings → Engine")
 		}
-		return launchMLXServe(binPath, modelPath, overrideFlags, launchOpts, port), nil
+		return launchMLXServe(binPath, modelPath, format, overrideFlags, launchOpts, port), nil
 	default:
 		bin, launchArgs, err := launchCmd(binPath)
 		if err != nil {
@@ -49,7 +50,8 @@ func launchEngine(kind EngineKind, binPath, modelID, modelPath string, overrideF
 // 0); the model loads by path via /v1/load-model after the server listens.
 // It binds loopback (the engine defaults to 0.0.0.0 — LAN-wide); its dylibs
 // live in <dir>/lib.
-func launchMLXServe(binPath, modelPath string, overrideFlags map[string]any, launchOpts map[string]string, port int) EngineLaunch {
+func launchMLXServe(binPath, modelPath, format string, overrideFlags map[string]any, launchOpts map[string]string, port int) EngineLaunch {
+	gguf := strings.EqualFold(format, "gguf")
 	env := []string{}
 	if binPath != "" {
 		env = append(env, "DYLD_LIBRARY_PATH="+filepath.Join(filepath.Dir(binPath), "lib"))
@@ -73,17 +75,24 @@ func launchMLXServe(binPath, modelPath string, overrideFlags map[string]any, lau
 	if v := stringDefault(overrideFlags["draft_path"], launchOpts["draft_path"]); v != "" {
 		args = append(args, "--drafter", v)
 	}
-	// KV quantization speaks {off, 4, 8} (splash speaks {int8, bf16}); the
-	// attention path only rides along with a quant mode (docs: kv-attn-mode
-	// is the read path for quantized KV)
+	// KV quantization speaks {off, 4, 8} (splash speaks {int8, bf16}). For
+	// GGUF the quant rides on the embedded llama.cpp (its own flag — the
+	// MLX --kv-quant does not reach it, the context line kept reporting
+	// "KV F16"); safetensors take --kv-quant plus the attention path (docs:
+	// kv-attn-mode is the read path for quantized KV)
 	if v := stringDefault(overrideFlags["kv_quant"], launchOpts["kv_quant"]); v == "4" || v == "8" {
-		args = append(args, "--kv-quant", v)
-		if a := stringDefault(overrideFlags["kv_attn_mode"], launchOpts["kv_attn_mode"]); a != "" && a != "auto" {
-			args = append(args, "--kv-attn-mode", a)
+		if gguf {
+			args = append(args, "--llama-kv-quant", "q"+v)
+		} else {
+			args = append(args, "--kv-quant", v)
+			if a := stringDefault(overrideFlags["kv_attn_mode"], launchOpts["kv_attn_mode"]); a != "" && a != "auto" {
+				args = append(args, "--kv-attn-mode", a)
+			}
 		}
 	}
-	// the .gguf engine selector: auto (the default) omits
-	if v := stringDefault(overrideFlags["gguf_engine"], launchOpts["gguf_engine"]); v == "ds4" || v == "llama" {
+	// the .gguf engine selector: auto (the default) omits — and it only
+	// maps for gguf models (safetensors ignore the selector)
+	if v := stringDefault(overrideFlags["gguf_engine"], launchOpts["gguf_engine"]); (v == "ds4" || v == "llama") && gguf {
 		args = append(args, "--engine", v)
 	}
 	// embeddings: cap the per-input token ceiling for /v1/embeddings

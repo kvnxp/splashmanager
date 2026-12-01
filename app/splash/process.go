@@ -62,6 +62,7 @@ type ProcessManager struct {
 	engineID string         // the engine's own id for the loaded model (mlx-serve: the dir basename)
 	tried    []string       // per-engine skip/failure notes for the final error
 	pendPath string         // model dir of the pending load
+	pendFormat string       // format of the pending load (mlx | gguf) — steers engine-specific flag mappings
 	pendOvr  map[string]any // per-model flags of the pending load
 	pendGL   map[string]string
 	pendPort int
@@ -240,6 +241,7 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	p.tried = nil
 	p.curKind = ""
 	p.pendPath = m.Path
+	p.pendFormat = m.Format
 	p.pendOvr = ovr.Flags
 	p.pendGL = gl
 	p.pendPort = port
@@ -270,9 +272,9 @@ func (p *ProcessManager) startChain() bool {
 		}
 		kind := p.chain[0]
 		p.chain = p.chain[1:]
-		modelID, modelPath, ovr, gl, port, seq := p.loadID, p.pendPath, p.pendOvr, p.pendGL, p.pendPort, p.stopSeq
+		modelID, modelPath, modelFormat, ovr, gl, port, seq := p.loadID, p.pendPath, p.pendFormat, p.pendOvr, p.pendGL, p.pendPort, p.stopSeq
 		p.mu.Unlock()
-		plan, err := launchEngine(kind, p.engineBinPath(kind), modelID, modelPath, ovr, gl, port, true)
+		plan, err := launchEngine(kind, p.engineBinPath(kind), modelID, modelPath, modelFormat, ovr, gl, port, true)
 		if err != nil {
 			p.logf("skipping %s: %v", kind, err)
 			p.mu.Lock()
@@ -360,6 +362,20 @@ func (p *ProcessManager) loadMLXModel(ctx context.Context, quit chan struct{}, m
 		return
 	}
 	engineID := filepath.Base(modelPath)
+	// the engine names the loaded model its own way — a HF hub snapshot
+	// loads by path but registers under its repo id ("unsloth/gpt-oss-20b-GGUF",
+	// NOT the snapshot hash a basename guess yields) — ask /v1/models for
+	// the served entry instead of guessing
+	mctx, mcancel := context.WithTimeout(ctx, 10*time.Second)
+	defer mcancel()
+	if models, err := p.svc.client.Models(mctx); err == nil {
+		for _, mi := range models {
+			if mi.Served && mi.ID != "" {
+				engineID = mi.ID
+				break
+			}
+		}
+	}
 	p.mu.Lock()
 	if p.loadID != modelID || p.stopSeq != seq {
 		p.mu.Unlock()
