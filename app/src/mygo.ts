@@ -152,6 +152,22 @@ export interface MemoryAccount {
   shrinks: number;
 }
 
+/**
+ * MemoryMeta is the architecture geometry + RAM snapshot the modal's RAM
+ * estimator computes from: KV bytes/token = 2 (K+V) × kv_heads × key_len ×
+ * bytes-per-elem (the selected quantization), scaled by layers and sequences.
+ */
+export interface MemoryMeta {
+  weights_bytes: number;
+  layers: number;
+  heads: number;
+  kv_heads: number;
+  key_len: number;
+  value_len: number;
+  native_ctx: number;
+  ram_bytes: number;
+}
+
 export interface Model {
   id: string;
   family: string;
@@ -161,6 +177,7 @@ export interface Model {
   format: string;
   scanned_ms: number;
   served: boolean;
+  meta: string;
 }
 
 /**
@@ -430,6 +447,12 @@ export const API = {
    * hw.memsize), 0 when it cannot be read — used for the Memory-limit presets.
    */
   machineMemory: bind<[], number>("API.MachineMemory", () => []),
+  /**
+   * ModelMemoryMeta returns one model's architecture geometry (from the scan:
+   * the GGUF header or the MLX config.json) plus the Mac's physical RAM —
+   * the frontend turns that into the model+context estimate.
+   */
+  modelMemoryMeta: bind<[string], MemoryMeta>("API.ModelMemoryMeta", (modelID: string) => [modelID]),
   /** ModelProfiles returns {modelID: profileID} assignments. */
   modelProfiles: bind<[], Record<string, string>>("API.ModelProfiles", () => []),
   /**

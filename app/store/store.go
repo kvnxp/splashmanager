@@ -32,6 +32,7 @@ type Model struct {
 	Format  string `json:"format"` // mlx | gguf
 	Scanned int64  `json:"scanned_ms"`
 	Served  bool   `json:"served"`
+	Meta    string `json:"meta"` // JSON geometry: layers, kv_heads, heads, key_len, value_len, native_ctx
 }
 
 // Override is a per-model serve option set, stored as JSON flags.
@@ -186,19 +187,56 @@ create table if not exists models (
   size integer not null default 0,
   format text not null default '',
   scanned integer not null default 0,
-  served integer not null default 0
+  served integer not null default 0,
+  meta text not null default ''
 );
 create table if not exists overrides (
   model_id text primary key,
   flags text not null default '{}'
 );
-create table if not exists profiles (
+	create table if not exists profiles (
   id text primary key,
   name text not null,
   fields text not null default '{}'
 );
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.ensureColumns()
+}
+
+// ensureColumns adds columns newer app versions read but older databases
+// lack — pragma table_info per table, alter once, idempotent on every open.
+func (s *Store) ensureColumns() error {
+	rows, err := s.db.Query(`pragma table_info(models)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	hasMeta := false
+	for rows.Next() {
+		var cid int
+		var name string
+		var typ string
+		var notNull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == "meta" {
+			hasMeta = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !hasMeta {
+		if _, err := s.db.Exec(`alter table models add column meta text not null default ''`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DataDir returns the app data dir: ~/splashmanager — everything the app
@@ -314,14 +352,14 @@ func (s *Store) UpsertModel(m Model) error {
 	if _, err := s.db.Exec("delete from models where id = ? and path <> ?", m.ID, m.Path); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`insert into models (id, family, quant, path, size, format, scanned) values (?, ?, ?, ?, ?, ?, ?)
-on conflict(path) do update set id = excluded.id, family = excluded.family, quant = excluded.quant, size = excluded.size, format = excluded.format, scanned = excluded.scanned`,
-		m.ID, m.Family, m.Quant, m.Path, m.Size, m.Format, time.Now().UnixMilli())
+	_, err := s.db.Exec(`insert into models (id, family, quant, path, size, format, scanned, meta) values (?, ?, ?, ?, ?, ?, ?, ?)
+on conflict(path) do update set id = excluded.id, family = excluded.family, quant = excluded.quant, size = excluded.size, format = excluded.format, scanned = excluded.scanned, meta = excluded.meta`,
+		m.ID, m.Family, m.Quant, m.Path, m.Size, m.Format, time.Now().UnixMilli(), m.Meta)
 	return err
 }
 
 func (s *Store) Models() ([]Model, error) {
-	rows, err := s.db.Query("select id, family, quant, path, size, format, scanned, served from models order by id")
+	rows, err := s.db.Query("select id, family, quant, path, size, format, scanned, served, meta from models order by id")
 	if err != nil {
 		return nil, err
 	}
@@ -330,7 +368,7 @@ func (s *Store) Models() ([]Model, error) {
 	for rows.Next() {
 		var m Model
 		var served int
-		if err := rows.Scan(&m.ID, &m.Family, &m.Quant, &m.Path, &m.Size, &m.Format, &m.Scanned, &served); err != nil {
+		if err := rows.Scan(&m.ID, &m.Family, &m.Quant, &m.Path, &m.Size, &m.Format, &m.Scanned, &served, &m.Meta); err != nil {
 			return nil, err
 		}
 		m.Served = served != 0

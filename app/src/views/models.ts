@@ -6,7 +6,7 @@ import { Toast } from "../components/toast";
 import { editorModal } from "./profiles";
 import type { Profile } from "../mygo";
 import { bytes, stageLabel } from "../format";
-import type { Model, ModelInfo } from "../mygo";
+import type { Model, ModelInfo, MemoryMeta } from "../mygo";
 import { API } from "../mygo";
 
 // isDraft marks a DFlash2 draft (the same pattern the detail modal uses
@@ -623,7 +623,52 @@ async function detailModal(m: Model) {
     if (servingNow()) markChange(k);
     else void autoSave();
     onVisibilityChange();
+    renderEstimate();
   };
+
+  // RAM estimator: model weights + KV cache at the chosen context vs the
+  // Mac's physical RAM. Geometry (layers/kv_heads/key_len) comes from the
+  // scan (GGUF header or MLX config.json); KV bytes/token = 2 (K+V) ×
+  // kv_heads × key_len × bytes/elem from the quantization the modal has
+  // selected; sequences: mlx-serve serves GGUF over 4 llama.cpp sequences,
+  // everything else starts at 1.
+  let memMeta: MemoryMeta | null = null;
+  const estimateLine = h("div", { class: "muted", style: "font-size:0.75rem;margin-top:4px" });
+  const GB = (n: number) => `${(n / 1073741824).toFixed(1)} GB`;
+  const kvBytesPerElem = () => {
+    if (engine.read() === "mlx-serve") {
+      const q = kvQuant.read();
+      if (q === "8") return 1.0625; // llama.cpp/mlx 8-bit block: 34 B per 32 elems
+      if (q === "4") return 0.5625; // 4-bit block: 0.5625 B per elem
+      return 2; // native bf16/f16 (conservative)
+    }
+    if (kvFormat.read() === "int8") return 1.0625;
+    return 2; // bf16 or the engine default
+  };
+  const renderEstimate = () => {
+    const meta = memMeta;
+    if (!meta || !meta.layers || !meta.kv_heads || !meta.key_len) {
+      estimateLine.textContent = "";
+      estimateLine.style.color = "";
+      return;
+    }
+    const ctxStr = ctx.read();
+    const nativeCtx = meta.native_ctx > 0 ? meta.native_ctx : 4096;
+    const ctxTokens = /^\d+$/.test(ctxStr) ? parseInt(ctxStr, 10) : nativeCtx;
+    const seqs = engine.read() === "mlx-serve" && m.format === "gguf" ? 4 : 1;
+    // per layer: 2 (K+V) × kv_heads × key_len × bytes/elem — scaled by
+    // layers, context tokens and sequences (conservative: models with
+    // sliding-window layers overestimate, which is the safe side)
+    const kv = 2 * meta.layers * meta.kv_heads * meta.key_len * kvBytesPerElem() * ctxTokens * seqs;
+    const total = meta.weights_bytes + kv;
+    const seqNote = seqs > 1 ? ` (${seqs} seq)` : "";
+    estimateLine.textContent = `≈ ${GB(meta.weights_bytes)} modelo + ${GB(kv)} contexto${seqNote} = ${GB(total)} de ${GB(meta.ram_bytes)} RAM`;
+    estimateLine.style.color = meta.ram_bytes > 0 && total > meta.ram_bytes * 0.85 ? "var(--error)" : "";
+  };
+  void API.modelMemoryMeta(m.id).then((mm) => {
+    memMeta = mm;
+    renderEstimate();
+  }).catch(() => { /* no geometry — no estimate */ });
   for (const [k, f] of SERVE_FIELDS) {
     const selEl = f.input.querySelector("select") as HTMLSelectElement | null;
     if (selEl) {
@@ -633,6 +678,10 @@ async function detailModal(m: Model) {
     const customEl = f.input.querySelector("input") as HTMLInputElement | null;
     if (customEl) customEl.onchange = () => { onFieldChange(k); };
   }
+
+  // the RAM estimate lives under the Max context control — the field the
+  // user tunes against memory
+  ctx.input.append(estimateLine);
 
   const body = h(
     "div",

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -696,6 +697,60 @@ func (a API) LoadProgress() LoadProgress {
 	}
 	return pm.LoadProgress()
 }
+
+// MemoryMeta is the architecture geometry + RAM snapshot the modal's RAM
+// estimator computes from: KV bytes/token = 2 (K+V) × kv_heads × key_len ×
+// bytes-per-elem (the selected quantization), scaled by layers and sequences.
+type MemoryMeta struct {
+	WeightsBytes int64 `json:"weights_bytes"`
+	Layers       int64 `json:"layers"`
+	Heads        int64 `json:"heads"`
+	KVHeads      int64 `json:"kv_heads"`
+	KeyLen       int64 `json:"key_len"`
+	ValueLen     int64 `json:"value_len"`
+	NativeCtx    int64 `json:"native_ctx"`
+	RAMBytes     int64 `json:"ram_bytes"`
+}
+
+// ModelMemoryMeta returns one model's architecture geometry (from the scan:
+// the GGUF header or the MLX config.json) plus the Mac's physical RAM —
+// the frontend turns that into the model+context estimate.
+func (a API) ModelMemoryMeta(modelID string) (MemoryMeta, error) {
+	var out MemoryMeta
+	st, err := a.store()
+	if err != nil {
+		return out, err
+	}
+	ms, err := st.Models()
+	if err != nil {
+		return out, err
+	}
+	for _, m := range ms {
+		if m.ID == modelID {
+			out.WeightsBytes = m.Size
+			if m.Meta != "" {
+				if err := json.Unmarshal([]byte(m.Meta), &out); err != nil {
+					return out, err
+				}
+			}
+			break
+		}
+	}
+	// physical RAM: hw.memsize (the app targets macOS; a read failure just
+	// leaves RAMBytes 0 and the estimate shows without the RAM comparison)
+	out.RAMBytes, _ = physicalRAM()
+	return out, nil
+}
+
+// physicalRAM returns the Mac's physical RAM in bytes (0 on failure) —
+// cached: hw.memsize does not change within a boot.
+var physicalRAM = sync.OnceValues(func() (int64, error) {
+	out, err := exec.Command("sysctl", "-n", "hw.memsize").Output()
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+})
 
 // ProcessEngineKind is the engine kind of the running attempt ("" when
 // nothing runs) — the dashboard keys its metrics view off it.

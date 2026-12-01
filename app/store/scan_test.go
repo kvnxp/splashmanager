@@ -2,32 +2,89 @@ package store
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
+
 // fakeGGUF builds a minimal but valid GGUF header: magic, version 2, zero
-// tensor count, one string KV per entry.
-func fakeGGUF(kvs ...[2]string) []byte {
+// tensor count, one KV per entry (typed: strings, numbers, bools).
+func fakeGGUF(kvs ...GGUFKV) []byte {
 	b := append([]byte("GGUF"), 2, 0, 0, 0, 0, 0, 0, 0)
 	var kc [4]byte
 	binary.LittleEndian.PutUint32(kc[:], uint32(len(kvs)))
 	b = append(b, kc[:]...)
 	for _, kv := range kvs {
 		var n [8]byte
-		binary.LittleEndian.PutUint64(n[:], uint64(len(kv[0])))
+		binary.LittleEndian.PutUint64(n[:], uint64(len(kv.Name)))
 		b = append(b, n[:]...)
-		b = append(b, kv[0]...)
+		b = append(b, kv.Name...)
+		typ := uint32(8) // string
+		var val []byte
+		switch v := kv.Value.(type) {
+		case string:
+			val = []byte(v)
+		case uint32:
+			typ = 4 // u32
+			var t [4]byte
+			binary.LittleEndian.PutUint32(t[:], v)
+			val = t[:]
+		case uint64:
+			typ = 10 // u64
+			var t [8]byte
+			binary.LittleEndian.PutUint64(t[:], v)
+			val = t[:]
+		case float64:
+			typ = 6 // f32
+			var t [4]byte
+			binary.LittleEndian.PutUint32(t[:], uint32(v))
+			val = t[:]
+		case bool:
+			typ = 7 // bool
+			if v {
+				val = []byte{1}
+			} else {
+				val = []byte{0}
+			}
+		default:
+			panic("fakeGGUF: unsupported value type")
+		}
 		var t [4]byte
-		binary.LittleEndian.PutUint32(t[:], 8) // ggufTypeStr
+		binary.LittleEndian.PutUint32(t[:], typ)
 		b = append(b, t[:]...)
-		var v [8]byte
-		binary.LittleEndian.PutUint64(v[:], uint64(len(kv[1])))
-		b = append(b, v[:]...)
-		b = append(b, kv[1]...)
+		var ln [8]byte
+		binary.LittleEndian.PutUint64(ln[:], uint64(len(val)))
+		b = append(b, ln[:]...)
+		b = append(b, val...)
 	}
 	return b
+}
+
+// GGUF arch params extract into the meta JSON the RAM estimator reads —
+// KV bytes/token = 2 × kv_heads × key_len × bytes/elem.
+func TestGGUFMetaGeometry(t *testing.T) {
+	arch := "llama"
+	kvs := []GGUFKV{
+		{Name: "general.architecture", Value: arch},
+		{Name: arch + ".block_count", Value: uint32(32)},
+		{Name: arch + ".attention.head_count", Value: uint32(32)},
+		{Name: arch + ".attention.head_count_kv", Value: uint32(8)},
+		{Name: arch + ".attention.key_length", Value: uint32(128)},
+		{Name: arch + ".attention.value_length", Value: uint32(128)},
+		{Name: arch + ".context_length", Value: uint32(131072)},
+	}
+	var m ModelMeta
+	if err := json.Unmarshal([]byte(ggufMeta(kvs)), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Layers != 32 || m.KVHeads != 8 || m.KeyLen != 128 || m.NativeCtx != 131072 {
+		t.Fatalf("geometry: %+v", m)
+	}
+	if kv := 2 * m.KVHeads * m.KeyLen * 2; kv != 4096 {
+		t.Fatalf("KV bytes/token at F16: %d, want 4096", kv)
+	}
 }
 
 func TestScanFolderHFHubCacheLayout(t *testing.T) {
@@ -39,7 +96,7 @@ func TestScanFolderHFHubCacheLayout(t *testing.T) {
 	if err := os.MkdirAll(snap, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(snap, "Qwen3-30B-Q4_K_M.gguf"), fakeGGUF([2]string{"general.architecture", "qwen3"}), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(snap, "Qwen3-30B-Q4_K_M.gguf"), fakeGGUF(GGUFKV{Name: "general.architecture", Value: "qwen3"}), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ms, err := ScanFolder(root)
@@ -68,7 +125,7 @@ func TestScanFolderSplitShardOnlyRepo(t *testing.T) {
 	if err := os.MkdirAll(snap, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fake := fakeGGUF([2]string{"general.architecture", "llama"})
+	fake := fakeGGUF(GGUFKV{Name: "general.architecture", Value: "llama"})
 	for _, name := range []string{"Big-Model-Q8_0-00001-of-00003.gguf", "Big-Model-Q8_0-00002-of-00003.gguf", "Big-Model-Q8_0-00003-of-00003.gguf"} {
 		if err := os.WriteFile(filepath.Join(snap, name), fake, 0o644); err != nil {
 			t.Fatal(err)

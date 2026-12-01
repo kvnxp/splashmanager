@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bufio"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -22,51 +23,63 @@ type GGUFKV struct {
 }
 
 // Read the header key/value pairs of a GGUF file (the metadata Splash reads
-// with a few range requests; we read the head directly). Returns the KVs up
-// to a sane limit. Magic: <4s I I (version, tensor_count, kv_count).
+// with a few range requests; we read the head directly). Scalar KVs are
+// collected; array KVs are skipped (string arrays read through, scalar
+// arrays seeked past) so the architecture params are found wherever the
+// writer put them. Magic: <4s I I (version, tensor_count, kv_count).
 func ReadGGUFHeader(path string) ([]GGUFKV, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	br := bufio.NewReader(f)
 
 	var magic [4]byte
-	if _, err := io.ReadFull(f, magic[:]); err != nil {
+	if _, err := io.ReadFull(br, magic[:]); err != nil {
 		return nil, err
 	}
 	if string(magic[:]) != "GGUF" {
 		return nil, fmt.Errorf("not a GGUF file: %s", path)
 	}
 	var u32 [4]byte
-	if _, err := io.ReadFull(f, u32[:]); err != nil {
+	if _, err := io.ReadFull(br, u32[:]); err != nil {
 		return nil, err
 	}
 	version := binary.LittleEndian.Uint32(u32[:])
 	if version < 2 {
 		return nil, fmt.Errorf("unsupported GGUF version %d", version)
 	}
-	if _, err := io.ReadFull(f, u32[:]); err != nil {
-		return nil, err
-	}
-	binary.LittleEndian.Uint32(u32[:]) // tensor count, unused
-	if _, err := io.ReadFull(f, u32[:]); err != nil {
-		return nil, err
-	}
-	kvCount := binary.LittleEndian.Uint32(u32[:])
 
 	var u64 [8]byte
 	readU32 := func() (uint32, error) {
-		if _, err := io.ReadFull(f, u32[:]); err != nil {
+		if _, err := io.ReadFull(br, u32[:]); err != nil {
 			return 0, err
 		}
 		return binary.LittleEndian.Uint32(u32[:]), nil
 	}
 	readU64 := func() (uint64, error) {
-		if _, err := io.ReadFull(f, u64[:]); err != nil {
+		if _, err := io.ReadFull(br, u64[:]); err != nil {
 			return 0, err
 		}
 		return binary.LittleEndian.Uint64(u64[:]), nil
+	}
+	// v2 counts (tensor_count, kv_count) are u32; v3 widened them to u64 —
+	// reading v3 counts as u32 desaligns the reader (kv_count reads the
+	// upper half of tensor_count and comes out 0)
+	readCount := func() (uint64, error) {
+		if version >= 3 {
+			return readU64()
+		}
+		v, err := readU32()
+		return uint64(v), err
+	}
+	if _, err := readCount(); err != nil { // tensor count, unused
+		return nil, err
+	}
+	kvCount, err := readCount()
+	if err != nil {
+		return nil, err
 	}
 	readStr := func() (string, error) {
 		n, err := readU64()
@@ -77,7 +90,7 @@ func ReadGGUFHeader(path string) ([]GGUFKV, error) {
 			return "", fmt.Errorf("gguf string too long: %d", n)
 		}
 		b := make([]byte, n)
-		if _, err := io.ReadFull(f, b); err != nil {
+		if _, err := io.ReadFull(br, b); err != nil {
 			return "", err
 		}
 		return string(b), nil
@@ -101,7 +114,7 @@ func ReadGGUFHeader(path string) ([]GGUFKV, error) {
 	kvSize := map[uint32]int{ggufTypeU8: 1, ggufTypeI8: 1, ggufTypeU16: 2, ggufTypeI16: 2, ggufTypeU32: 4, ggufTypeI32: 4, ggufTypeF32: 4, ggufTypeBool: 1, ggufTypeU64: 8, ggufTypeI64: 8, ggufTypeF64: 8}
 
 	var kvs []GGUFKV
-	for i := uint32(0); i < kvCount; i++ {
+	for i := uint64(0); i < kvCount; i++ {
 		key, err := readStr()
 		if err != nil {
 			return kvs, err
@@ -148,20 +161,40 @@ func ReadGGUFHeader(path string) ([]GGUFKV, error) {
 			}
 			kvs = append(kvs, GGUFKV{key, v != 0})
 		case ggufTypeArr:
-			// skip arrays: elem type + count + bytes
-			if _, err := readU32(); err != nil { // elem type
+			// skip the array: string elements read through (tokenizer
+			// vocabularies), scalar elements seeked past
+			elemType, err := readU32()
+			if err != nil {
 				return kvs, err
 			}
-			if _, err := readU64(); err != nil { // count
+			count, err := readU64()
+			if err != nil {
 				return kvs, err
 			}
-			return kvs, nil // stop at first array; enough for identification
+			switch elemType {
+			case ggufTypeStr:
+				for j := uint64(0); j < count; j++ {
+					if _, err := readStr(); err != nil {
+						return kvs, err
+					}
+				}
+			case ggufTypeArr:
+				return kvs, nil // nested arrays: stop, enough collected
+			default:
+				sz, ok := kvSize[elemType]
+				if !ok {
+					return kvs, fmt.Errorf("gguf: unknown array elem type %d", elemType)
+				}
+				if _, err := br.Discard(int(count) * sz); err != nil {
+					return kvs, err
+				}
+			}
 		default:
 			sz, ok := kvSize[typ]
 			if !ok {
 				return kvs, fmt.Errorf("gguf: unknown type %d", typ)
 			}
-			if _, err := f.Seek(int64(sz), io.SeekCurrent); err != nil {
+			if _, err := br.Discard(sz); err != nil {
 				return kvs, err
 			}
 		}
@@ -176,6 +209,106 @@ type MLXConfig struct {
 		Bits  int     `json:"bits"`
 		Group float64 `json:"group_size"`
 	} `json:"quantization"`
+	NumHiddenLayers       int `json:"num_hidden_layers"`
+	NumKeyValueHeads      int `json:"num_key_value_heads"`
+	NumAttentionHeads     int `json:"num_attention_heads"`
+	HeadDim               int `json:"head_dim"`
+	HiddenSize            int `json:"hidden_size"`
+	MaxPositionEmbeddings int `json:"max_position_embeddings"`
+}
+
+// ModelMeta is the architecture geometry the RAM estimator needs: the KV
+// cache costs ≈ 2 (K+V) × kv_heads × key_len × bytes/elem per token, scaled
+// by layers and sequences.
+type ModelMeta struct {
+	Layers    int64 `json:"layers"`
+	Heads     int64 `json:"heads"`
+	KVHeads   int64 `json:"kv_heads"`
+	KeyLen    int64 `json:"key_len"`
+	ValueLen  int64 `json:"value_len"`
+	NativeCtx int64 `json:"native_ctx"`
+}
+
+// ggufNum reads one numeric KV from the header (u32/u64/f32/f64/bool all
+// normalize to int64).
+func ggufNum(kvs []GGUFKV, name string) int64 {
+	for _, kv := range kvs {
+		if kv.Name != name {
+			continue
+		}
+		switch v := kv.Value.(type) {
+		case uint32:
+			return int64(v)
+		case uint64:
+			return int64(v)
+		case float64:
+			return int64(v)
+		case bool:
+			if v {
+				return 1
+			}
+			return 0
+		}
+	}
+	return 0
+}
+
+// ggufMeta extracts the architecture geometry from the GGUF header KVs
+// (namespaced by general.architecture) as the model's meta JSON.
+func ggufMeta(kvs []GGUFKV) string {
+	arch := ggufFamily(kvs)
+	if arch == "" {
+		return ""
+	}
+	m := ModelMeta{
+		Layers:    ggufNum(kvs, arch+".block_count"),
+		Heads:     ggufNum(kvs, arch+".attention.head_count"),
+		KVHeads:   ggufNum(kvs, arch+".attention.head_count_kv"),
+		KeyLen:    ggufNum(kvs, arch+".attention.key_length"),
+		ValueLen:  ggufNum(kvs, arch+".attention.value_length"),
+		NativeCtx: ggufNum(kvs, arch+".context_length"),
+	}
+	if m.KVHeads == 0 {
+		m.KVHeads = m.Heads // MHA: one KV head per attention head
+	}
+	if m.KeyLen == 0 {
+		m.KeyLen = m.ValueLen
+	}
+	if m.Layers == 0 || m.KVHeads == 0 || m.KeyLen == 0 {
+		return "" // incomplete geometry — no estimate
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// mlxMeta extracts the same geometry from an MLX config.json.
+func mlxMeta(c MLXConfig) string {
+	kvHeads := c.NumKeyValueHeads
+	if kvHeads == 0 {
+		kvHeads = c.NumAttentionHeads
+	}
+	keyLen := c.HeadDim
+	if keyLen == 0 && c.NumAttentionHeads > 0 {
+		keyLen = c.HiddenSize / c.NumAttentionHeads
+	}
+	if c.NumHiddenLayers == 0 || kvHeads == 0 || keyLen == 0 {
+		return ""
+	}
+	b, err := json.Marshal(ModelMeta{
+		Layers:    int64(c.NumHiddenLayers),
+		Heads:     int64(c.NumAttentionHeads),
+		KVHeads:   int64(kvHeads),
+		KeyLen:    int64(keyLen),
+		ValueLen:  int64(keyLen),
+		NativeCtx: int64(c.MaxPositionEmbeddings),
+	})
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // ScanFolder walks one configured folder and returns the models it holds.
@@ -277,7 +410,7 @@ func inspectDir(d string) *Model {
 			if c.Quantization != nil {
 				quant = fmt.Sprintf("%d-bit", c.Quantization.Bits)
 			}
-			return &Model{ID: name, Family: c.ModelType, Quant: quant, Path: d, Size: size, Format: "mlx"}
+			return &Model{ID: name, Family: c.ModelType, Quant: quant, Path: d, Size: size, Format: "mlx", Meta: mlxMeta(c)}
 		}
 	}
 	// GGUF dir: single file, HF split shards (-0000K-of-0000N), or both.
@@ -322,7 +455,7 @@ func inspectGGUF(path string) *Model {
 	if id == "" {
 		id = strings.TrimSuffix(filepath.Base(path), ".gguf")
 	}
-	m := &Model{Path: filepath.Dir(path), Format: "gguf", ID: id, Family: ggufFamily(kvs), Quant: ggufQuant(path, kvs), Size: dirSize(filepath.Dir(path))}
+	m := &Model{Path: filepath.Dir(path), Format: "gguf", ID: id, Family: ggufFamily(kvs), Quant: ggufQuant(path, kvs), Size: dirSize(filepath.Dir(path)), Meta: ggufMeta(kvs)}
 	return m
 }
 
