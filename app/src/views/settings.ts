@@ -100,8 +100,26 @@ async function engineSection() {
     }
   } }, "Test");
   const portRow = settingRow("Port", "The port the engine binds to when a model loads — local only (127.0.0.1); the app polls it and the API relay forwards requests here. If it is in use, the next free port is picked and saved automatically.", [portInput, testBtn, testResult]);
+  // the general default engine: loads use it unless the model overrides it
+  // (model modal → Engine). Restoring it here — the reorganization into
+  // per-kind cards had dropped the selector and a persisted "mlx-serve"
+  // default could no longer be switched back.
+  const engineDefs = await API.engines().catch(() => []);
+  const defaultKind = (await API.defaultEngine().catch(() => "splash")) || "splash";
+  const kindSel = h("select", { class: "select" }) as HTMLSelectElement;
+  for (const e of engineDefs) {
+    kindSel.append(h("option", { value: e.kind, selected: e.kind === defaultKind || undefined }, `${e.label}${e.kind === defaultKind ? " · default" : ""}`));
+  }
+  kindSel.onchange = async () => {
+    try {
+      await API.setEngine(kindSel.value);
+      Toast(`Default engine: ${kindSel.value}`);
+    } catch (e) { alert(String(e)); }
+  };
+  const kindRow = settingRow("Default engine", "The engine new model loads use unless the model overrides it (model modal → Engine). A failing load falls back to the next installed engine automatically.", kindSel);
   const portCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" },
     h("div", { class: "sidebar-section", style: "padding-left:0" }, "COMMON"),
+    kindRow,
     portRow
   );
 
