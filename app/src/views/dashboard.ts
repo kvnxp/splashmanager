@@ -62,8 +62,10 @@ function requestRow(r: ActiveRequest) {
 
 // Full-width banner: the model (served, or the one loading) and what the
 // engine is doing with it right now (load progress, then one row per
-// active request, stacked).
-function liveBanner(s: DashState) {
+// active request, stacked). Splash reads its /status rows; mlx-serve and
+// llama.cpp have no per-request status API, so the banner shows what they
+// do report: running/prefilling gauges and the log-parsed prefill.
+function liveBanner(s: DashState, mlx: EngineMetrics | null, lcpp: LlamaMetrics | null, lcppReq: LlamaRequest | null) {
   const st = s.status;
   const loading = s.procStatus === "starting" && !!s.procModel;
   const model = loading ? s.procModel! : s.model || st?.instance?.model?.replace(/^local\//, "") || "—";
@@ -76,6 +78,38 @@ function liveBanner(s: DashState) {
       h("div", { class: "progress live-progress", "aria-label": "load progress" },
         h("div", { class: `progress-bar${pctV === null ? " indeterminate" : ""}`, style: pctV !== null ? `width:${pctV}%` : undefined })),
       h("span", { class: "live-stats" }, `${stageLabel(p?.stage ?? "starting")}${pctV !== null ? ` · ${pctV}%` : ""}`)));
+  } else if (state.engineKind === "llama-cpp") {
+    const req = lcppReq;
+    if (req && req.phase === "prefill") {
+      const pctV = Math.min(100, Math.round(req.progress * 100));
+      rows.push(h("div", { class: "live-row" },
+        Badge(`prefill${req.task ? ` #${req.task}` : ""}`, "neutral"),
+        h("div", { class: "progress live-progress", "aria-label": "prefill progress" },
+          h("div", { class: "progress-bar", style: `width:${pctV}%` })),
+        h("span", { class: "live-stats" },
+          `${num(req.tok_s)} tok/s · ${num(req.tokens)} tok · ${pctV}%`)));
+    } else if (llamaLast.live != null) {
+      rows.push(h("div", { class: "live-row" },
+        Badge("decode", "ok"),
+        h("div", { class: "progress live-progress", "aria-label": "decode progress" },
+          h("div", { class: "progress-bar indeterminate" })),
+        h("span", { class: "live-stats" },
+          `${tok(llamaLast.live)} · ${lcpp ? num(lcpp.predicted_tokens_total) : "?"} tok total`)));
+    } else {
+      rows.push(h("div", { class: "live-row muted" }, "no active requests"));
+    }
+  } else if (state.engineKind === "mlx-serve") {
+    const g = mlx?.gauges;
+    if (g && (g.requests_running > 0 || g.requests_prefilling > 0)) {
+      rows.push(h("div", { class: "live-row" },
+        Badge(g.requests_prefilling > 0 ? "prefill" : "decode", g.requests_prefilling > 0 ? "neutral" : "ok"),
+        h("div", { class: "progress live-progress", "aria-label": "engine activity" },
+          h("div", { class: "progress-bar indeterminate" })),
+        h("span", { class: "live-stats" },
+          `${num(g.requests_running)} running · ${num(g.requests_prefilling)} prefilling`)));
+    } else {
+      rows.push(h("div", { class: "live-row muted" }, "no active requests"));
+    }
   } else {
     for (const id of lastSample.keys())
       if (!(st?.active_requests ?? []).some((r) => r.id === id)) lastSample.delete(id);
@@ -299,7 +333,7 @@ function llamaSections(m: LlamaMetrics | null, loading: boolean, llamaReq: Llama
 }
 
 export function DashboardView(): HTMLElement {
-  let banner = liveBanner(state);
+  let banner = liveBanner(state, null, null, null);
   const body = h("div", { class: "dashboard-body" }, ...sections(state));
   const root = h("section", { class: "view" }, header(state), banner, body);
   // mlx-serve metrics: /metrics.json polled while the view is mounted —
@@ -310,7 +344,7 @@ export function DashboardView(): HTMLElement {
   let lcppReq: LlamaRequest | null = null;
   let lcppLoading = false;
   const render = () => {
-    const b = liveBanner(state);
+    const b = liveBanner(state, mlx, lcpp, lcppReq);
     root.replaceChild(b, banner);
     banner = b;
     if (state.engineKind === "mlx-serve") body.replaceChildren(...mlxSections(mlx, mlxLoading));
