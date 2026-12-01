@@ -341,6 +341,45 @@ func TestFallbackChainExhaustedFails(t *testing.T) {
 	pm.stop()
 }
 
+func TestPinnedEngineDoesNotFallBack(t *testing.T) {
+	withEnginesRoot(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.UpsertModel(store.Model{ID: "m1", Path: filepath.Join(t.TempDir(), "m1")}); err != nil {
+		t.Fatal(err)
+	}
+	// the model pins mlx-serve — even though a working mlx-serve is NOT
+	// installed and splash IS usable, the pinned failure must not hand the
+	// load to splash
+	if err := st.SetOverride(store.Override{ModelID: "m1", Flags: map[string]any{store.OverrideEngine: "mlx-serve"}}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService("http://127.0.0.1:8000")
+	s.SetStore(st)
+	pm := s.pm
+	if err := pm.SetBinaryPath(writeFakeRuntime(t, "sleep 300\n")); err != nil {
+		t.Fatal(err)
+	}
+	err = pm.LoadModel("m1")
+	if err == nil || !strings.Contains(err.Error(), "no usable engine") {
+		t.Fatalf("a pinned engine that is not installed must fail the load, got %v", err)
+	}
+	pm.mu.Lock()
+	remaining, status, tried := len(pm.chain), pm.status, strings.Join(pm.tried, "; ")
+	pm.mu.Unlock()
+	// splash was usable but pinned out: nothing may be running
+	if remaining != 0 || status != "failed" {
+		t.Fatalf("want an exhausted chain in failed state, got remaining=%d status=%q", remaining, status)
+	}
+	if !strings.Contains(tried, "mlx-serve not installed") {
+		t.Fatalf("the summary must name the pinned engine: %q", tried)
+	}
+	pm.stop()
+}
+
 func TestTailBuf(t *testing.T) {
 	tb := newTailBuf(24)
 	_, _ = tb.Write([]byte("first line\nsecond line\n"))

@@ -211,17 +211,25 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	if err != nil {
 		return err
 	}
-	// the load walks the engine fallback chain: the preferred kind (per-model
-	// override → general default → splash) first, then the rest in canonical
-	// order; an engine that is not installed is skipped, and an engine that
-	// keeps failing hands the load to the next one
+	// fallback is an auto-mode feature: with no per-model engine override the
+	// load walks the whole chain (general default first, then the rest in
+	// canonical order); a pinned engine (explicit override) runs alone — an
+	// engine that is not installed is skipped either way
 	kind := EngineKindFrom(p.st.EngineKind())
+	pinned := ""
 	if e := stringDefault(ovr.Flags[store.OverrideEngine], ""); e != "" {
 		kind = EngineKindFrom(e)
+		pinned = string(kind)
 	}
 	p.mu.Lock()
 	p.loadID = modelID
-	p.chain = EngineChain(kind)
+	var chain []EngineKind
+	if pinned == "" {
+		chain = EngineChain(kind)
+	} else {
+		chain = []EngineKind{kind}
+	}
+	p.chain = chain
 	p.tried = nil
 	p.curKind = ""
 	p.pendPath = m.Path
@@ -231,7 +239,12 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	p.mu.Unlock()
 
 	if !p.startChain() {
-		return fmt.Errorf("no usable engine for %s — %s", modelID, p.triedSnapshot())
+		err := fmt.Errorf("no usable engine for %s — %s", modelID, p.triedSnapshot())
+		p.mu.Lock()
+		p.status = "failed"
+		p.lastErr = err.Error()
+		p.mu.Unlock()
+		return err
 	}
 	return nil
 }

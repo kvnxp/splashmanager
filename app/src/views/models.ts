@@ -469,7 +469,7 @@ async function detailModal(m: Model) {
   const engine = choiceField(engineVal, [
     { value: "splash", label: "Splash" },
     { value: "mlx-serve", label: "MLX-serve" },
-  ], "engine kind", true, "Engine default");
+  ], "engine kind", true, "Auto · Default");
   const typeVal = (await API.getModelType(m.id).catch(() => ""));
   const mtype = choiceField(typeVal, [
     { value: "llm", label: "LLM" },
@@ -536,7 +536,7 @@ async function detailModal(m: Model) {
       h("div", { class: "setting-row", style: "align-items:flex-start" },
         h("div", { class: "setting-text" },
           h("div", { class: "setting-title" }, "Engine"),
-          h("div", { class: "setting-desc" }, "Which inference engine serves this model — the Splash runtime (launcher → native engine) or the standalone MLX-serve native server.")),
+          h("div", { class: "setting-desc" }, "Auto = the general default engine first, falling back to the next installed engine when one fails. Picking Splash or MLX-serve pins this model — a pinned engine that fails fails the load (no fallback).")),
         h("div", { class: "setting-control" }, engine.input),
       ),
       h("div", { class: "setting-row", style: "align-items:flex-start" },
