@@ -535,6 +535,12 @@ func (a API) RemoveEngineVersion(kind EngineKind, version string) (string, error
 	if err := os.RemoveAll(filepath.Join(root, version)); err != nil {
 		return replacedBy, err
 	}
+	// clear the install status message so the UI doesn't show a stale
+	// "installed X.Y" badge after the version is gone.
+	a.svc.engMu.Lock()
+	a.svc.engMsg[kind] = ""
+	a.svc.engProgress[kind] = 0
+	a.svc.engMu.Unlock()
 	return replacedBy, nil
 }
 
@@ -546,6 +552,11 @@ func (a API) clearEngine() {
 	if pm != nil {
 		_ = pm.SetBinaryPath("")
 	}
+	a.svc.engMu.Lock()
+	for k := range a.svc.engMsg {
+		a.svc.engMsg[k] = ""
+	}
+	a.svc.engMu.Unlock()
 }
 
 // downloadVerified fetches url into dest and checks it against the sha256
