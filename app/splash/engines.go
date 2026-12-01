@@ -44,6 +44,7 @@ var (
 	mlxServeArchiveURLFor = func(v string) string {
 		return "https://github.com/ddalcu/mlx-serve/releases/download/" + v + "/mlx-serve-bin-macos-arm64.tar.gz"
 	}
+	llamaCppReleasesURL = "https://api.github.com/repos/ggml-org/llama.cpp/releases"
 )
 
 // InstalledEngine is one engine version under the engines root.
@@ -121,10 +122,89 @@ func (a API) LatestEngineVersionFor(kind EngineKind) (string, error) {
 
 // latestEngineVersionURL names one engine kind's release source.
 func latestEngineVersionURL(kind EngineKind) string {
-	if kind == EngineMLXServe {
+	switch kind {
+	case EngineMLXServe:
 		return mlxServeLatestURL
+	case EngineLlamaCpp:
+		return llamaCppReleasesURL
 	}
 	return githubLatestURL
+}
+
+// llamaCppArchiveURLFor resolves the macos-arm64 release asset download URL
+// for one llama.cpp tag via the release API.
+func llamaCppArchiveURLFor(version string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, llamaCppReleasesURL+"/tags/"+version, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("llama.cpp release %s: HTTP %d", version, resp.StatusCode)
+	}
+	var rel struct {
+		Assets []struct {
+			Name               string `json:"name"`
+			BrowserDownloadURL string `json:"browser_download_url"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&rel); err != nil {
+		return "", err
+	}
+	for _, a := range rel.Assets {
+		if strings.Contains(a.Name, "macos-arm64") && strings.HasSuffix(a.Name, ".tar.gz") {
+			return a.BrowserDownloadURL, nil
+		}
+	}
+	return "", fmt.Errorf("llama.cpp release %s: no macos-arm64 asset", version)
+}
+
+// LatestLlamaCppVersion walks the llama.cpp releases (newest first) and
+// returns the newest tag that ships a macos-arm64 binary — releases/latest
+// (a plain version tag) carries no binaries. API-bound for the UI.
+func (a API) LatestLlamaCppVersion() (string, error) {
+	return latestLlamaCppVersion()
+}
+
+// latestLlamaCppVersion is the implementation (see above).
+func latestLlamaCppVersion() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, llamaCppReleasesURL+"?per_page=15", nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("releases: HTTP %d", resp.StatusCode)
+	}
+	var rels []struct {
+		TagName string `json:"tag_name"`
+		Assets  []struct {
+			Name string `json:"name"`
+		} `json:"assets"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&rels); err != nil {
+		return "", err
+	}
+	for _, rel := range rels {
+		for _, a := range rel.Assets {
+			if strings.Contains(a.Name, "macos-arm64") && strings.HasSuffix(a.Name, ".tar.gz") {
+				return rel.TagName, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("no macos-arm64 release asset found")
 }
 
 // InstalledEngines lists the managed Splash engine versions, newest first.
@@ -155,8 +235,11 @@ func (a API) InstalledEnginesFor(kind EngineKind) []InstalledEngine {
 // kindNamespace returns the engines-root child directory that holds one
 // engine kind's versions, or "" for the flat per-version layout (Splash).
 func kindNamespace(kind EngineKind) string {
-	if kind == EngineMLXServe {
+	switch kind {
+	case EngineMLXServe:
 		return "mlx-serve"
+	case EngineLlamaCpp:
+		return "llama-cpp"
 	}
 	return ""
 }
@@ -187,10 +270,36 @@ func isEngineNamespace(name string, except EngineKind) bool {
 
 // currentEngineVersionFor is the kind's current-version symlink base name.
 func currentEngineVersionFor(kind EngineKind) string {
-	if kind == EngineMLXServe {
+	switch kind {
+	case EngineMLXServe:
 		return currentMLXServeVersion()
+	case EngineLlamaCpp:
+		return currentLlamaCppVersion()
 	}
 	return currentEngineVersion()
+}
+
+// currentLlamaCppVersion is the llama.cpp version the current symlink points
+// at (the llama.cpp namespace lives under engines/llama-cpp).
+func currentLlamaCppVersion() string {
+	ln, err := os.Readlink(filepath.Join(llamaCppEnginesRoot(), "current"))
+	if err != nil {
+		return ""
+	}
+	return filepath.Base(ln)
+}
+
+// llamaCppEnginesRoot is the llama.cpp engine's managed namespace.
+func llamaCppEnginesRoot() string { return filepath.Join(enginesRoot(), "llama-cpp") }
+
+// llamaCppBin returns the managed llama-server binary for the current
+// version, "" when llama.cpp is not installed.
+func llamaCppBin() string {
+	v := currentLlamaCppVersion()
+	if v == "" {
+		return ""
+	}
+	return filepath.Join(llamaCppEnginesRoot(), v, "llama-server")
 }
 
 // installArchive extracts a release archive into the engines root, makes it
@@ -297,6 +406,19 @@ func (a API) applyCurrentMLXServe() error {
 	return pm.SetBinaryPath(bin)
 }
 
+// applyCurrentLlamaCpp points the app at the current managed llama-server
+// binary (persists splash_path for future loads).
+func (a API) applyCurrentLlamaCpp() error {
+	bin := filepath.Join(llamaCppEnginesRoot(), "current", "llama-server")
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return fmt.Errorf("process manager not initialized")
+	}
+	return pm.SetBinaryPath(bin)
+}
+
 // InstallEngineFromArchive installs a local release archive and makes it
 // current.
 func (a API) InstallEngineFromArchive(archive string) (string, error) {
@@ -318,6 +440,12 @@ func (a API) InstallEngineFromArchiveFor(kind EngineKind, archive string) (strin
 	}
 	if kind == EngineMLXServe {
 		if err := a.applyCurrentMLXServe(); err != nil {
+			return v, err
+		}
+		return v, nil
+	}
+	if kind == EngineLlamaCpp {
+		if err := a.applyCurrentLlamaCpp(); err != nil {
 			return v, err
 		}
 		return v, nil
@@ -418,9 +546,12 @@ func (a API) installWebFor(kind EngineKind, version string) {
 	if version == "" {
 		var v string
 		var err error
-		if kind == EngineMLXServe {
+		switch kind {
+		case EngineMLXServe:
 			v, err = a.LatestEngineVersionFor(kind)
-		} else {
+		case EngineLlamaCpp:
+			v, err = latestLlamaCppVersion()
+		default:
 			v, err = a.LatestEngineVersionFor(EngineSplash)
 		}
 		if err != nil {
@@ -436,17 +567,24 @@ func (a API) installWebFor(kind EngineKind, version string) {
 		return
 	}
 	defer os.RemoveAll(tmp)
-	var archive string
-	if kind == EngineMLXServe {
-		archive = filepath.Join(tmp, filepath.Base(mlxServeArchiveURLFor(version)))
-	} else {
-		archive = filepath.Join(tmp, filepath.Base(archiveURLFor(version)))
-	}
-	var dlURL string
-	if kind == EngineMLXServe {
+	var archive, dlURL string
+	switch kind {
+	case EngineMLXServe:
 		dlURL = mlxServeArchiveURLFor(version)
-	} else {
+		archive = filepath.Join(tmp, filepath.Base(dlURL))
+	case EngineLlamaCpp:
+		// the asset name embeds the tag (llama-b12900-…); resolved via the
+		// release API — a plain pattern guess would 404 on renamed assets
+		u, err := llamaCppArchiveURLFor(version)
+		if err != nil {
+			fail(err)
+			return
+		}
+		dlURL = u
+		archive = filepath.Join(tmp, filepath.Base(u))
+	default:
 		dlURL = archiveURLFor(version)
+		archive = filepath.Join(tmp, filepath.Base(dlURL))
 	}
 	cancel := func() bool {
 		a.svc.engMu.Lock()
@@ -536,6 +674,9 @@ func (a API) SetEngineVersion(kind EngineKind, version string) error {
 	}
 	if kind == EngineMLXServe {
 		return a.applyCurrentMLXServe()
+	}
+	if kind == EngineLlamaCpp {
+		return a.applyCurrentLlamaCpp()
 	}
 	return a.applyCurrentEngine()
 }

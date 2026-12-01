@@ -522,24 +522,89 @@ async function engineSection() {
   };
   dlRow.append(dlToggle);
 
-  // the Engine section splits into 3 tabs: General (common knobs),
+  // --- llama.cpp card (install, versions, status) ---
+  const lcppCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" });
+  const renderLcpp = async () => {
+    const kind = "llama-cpp";
+    const status = await API.engineInstallStatusFor(kind).catch(() => "");
+    const busy = /^(starting|downloading|installing)/.test(status);
+    const versions = await API.installedEnginesFor(kind).catch(() => [] as InstalledEngine[]);
+    const latest = await API.latestLlamaCppVersion().catch(() => "");
+    const haveLatest = versions.some((e) => e.version === latest);
+    const install = h("button", { class: "btn btn-primary", disabled: busy || haveLatest, onclick: async () => {
+      try {
+        await API.installEngineWebFor(kind, "");
+        Toast("Install started — progress in Logs");
+        void renderLcpp();
+      } catch (e) { alert(String(e)); }
+    } }, haveLatest ? "Installed" : "Install latest");
+    const cancel = h("button", { class: "btn btn-danger", disabled: !busy, onclick: async () => {
+      try {
+        await API.cancelEngineInstallFor(kind);
+        Toast("Install cancelled");
+        void renderLcpp();
+      } catch (e) { alert(String(e)); }
+    } }, "Cancel");
+    const browse = h("button", { class: "btn", onclick: async () => {
+      try {
+        const v = await API.browseEngineArchive(kind);
+        if (v) {
+          Toast(`Installed ${v}`);
+          void renderLcpp();
+        }
+      } catch (e) { alert(String(e)); }
+    } }, "Browse…");
+    lcppCard.replaceChildren(
+      h("div", { class: "sidebar-section", style: "padding-left:0" }, "LLAMA.CPP"),
+      settingRow("Engine", "llama-server (llama.cpp): loads GGUF models at startup with its own OpenAI surface. Reads the context from the model's native window (gpt-oss: 131072).", [busy ? cancel : install, browse]),
+      ...(versions.length > 0
+        ? [
+            h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED VERSIONS"),
+            ...versions.map((e) => settingRow(
+              e.version,
+              `${(e.size / 1048576).toFixed(0)} MB`,
+              [
+                ...(e.current ? [Badge("current", "ok")] : []),
+                h("button", { class: "btn btn-danger", onclick: async () => {
+                  if (!confirm(`Remove llama.cpp ${e.version}?`)) return;
+                  try {
+                    const switched = await API.removeEngineVersion(kind, e.version);
+                    Toast(switched ? `Removed ${e.version} — engine: ${switched}` : `Removed ${e.version}`);
+                    void renderLcpp();
+                  } catch (err) { alert(String(err)); }
+                } }, "Remove"),
+              ],
+            )),
+          ]
+        : []),
+      ...(status ? [settingRow("Install status", "Progress streams to the Logs view.",
+        [Badge(status.replace(/^.*: /, ""), busy ? "warn" : status.startsWith("installed") ? "ok" : "error")],
+        ...(busy ? [{ warn: "warn" }] : []))] : []),
+    );
+    if (busy) setTimeout(() => { void renderLcpp(); }, 1500);
+  };
+  void renderLcpp();
+
+  // the Engine section splits into tabs: General (common knobs),
   // Splash (its card trio) and MLX-serve (install + engine options)
   const dlCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" }, dlRow);
   const splashNote = h("p", { class: "muted", style: "font-size:0.75rem;margin:0 0 0.5rem" },
     "The Splash runtime used to load models (`splash serve --model-dir … --draft-model …`). Accepts the `splash` launcher, install/launcher.py, the engine binary, the runtime root, or Splash.app — the runtime's launcher prepares the model and spawns the engine.");
   const tabs = h("div", { class: "row", style: "gap:6px;margin-bottom:0.75rem" });
   const tabBody = h("div", {});
-  type EngineTab = "general" | "splash" | "mlx-serve";
+  type EngineTab = "general" | "splash" | "mlx-serve" | "llama-cpp";
   let tab: EngineTab = "general";
   const TABS: { id: EngineTab; label: string }[] = [
     { id: "general", label: "General" },
     { id: "splash", label: "Splash" },
     { id: "mlx-serve", label: "MLX-serve" },
+    { id: "llama-cpp", label: "llama.cpp" },
   ];
   const renderTabBody = () => {
     if (tab === "general") tabBody.replaceChildren(portCard, dlCard);
     else if (tab === "splash") tabBody.replaceChildren(splashCard, splashNote);
-    else tabBody.replaceChildren(mlxCard, mlxOptionsCard);
+    else if (tab === "mlx-serve") tabBody.replaceChildren(mlxCard, mlxOptionsCard);
+    else tabBody.replaceChildren(lcppCard);
   };
   const renderTabs = () => {
     tabs.replaceChildren(...TABS.map((t) =>

@@ -502,6 +502,14 @@ async function detailModal(m: Model) {
     { value: "ds4", label: "ds4" },
     { value: "llama", label: "llama.cpp" },
   ], "", true, "Auto · Default");
+  // llama.cpp parallel sequences — the KV is allocated per sequence, so
+  // this is the big memory lever for GGUF models on llama.cpp
+  const llamaParallel = choiceField(flags.llama_parallel, [
+    { value: "1", label: "1 (lowest memory)" },
+    { value: "2", label: "2" },
+    { value: "4", label: "4" },
+    { value: "8", label: "8" },
+  ], "e.g. 4", true, "1 · Default");
   let draftPath = typeof flags.draft_path === "string" ? flags.draft_path : "";
   const draftLabel = () => draftPath || "Family default — the released draft from the Hugging Face cache.";
 
@@ -523,6 +531,7 @@ async function detailModal(m: Model) {
     set("kv_attn_mode", kvAttnMode.read());
     set("embedding_max_length", embeddingMaxLength.read());
     set("gguf_engine", ggufEngine.read());
+    set("llama_parallel", llamaParallel.read());
     set("draft_path", draftPath);
     set("engine", engine.read());
     set("model_type", mtype.read());
@@ -547,6 +556,7 @@ async function detailModal(m: Model) {
     ["state_format", stateFormat], ["expert_memory", expert], ["ple_memory", ple],
     ["kv_quant", kvQuant], ["kv_attn_mode", kvAttnMode],
     ["embedding_max_length", embeddingMaxLength], ["gguf_engine", ggufEngine],
+    ["llama_parallel", llamaParallel],
     ["engine", engine], ["model_type", mtype],
   ];
   const baseline = new Map<string, string>(SERVE_FIELDS.map(([k, f]) => [k, f.read()]));
@@ -782,6 +792,7 @@ async function detailModal(m: Model) {
       h("dt", { "data-field": "kv_quant" }, "KV cache", infoTip("KV cache (MLX-serve)", "KV cache quantization — 4-bit and 8-bit shrink the cache. MLX-serve-only: Splash quantizes with 8-bit/bf16 instead. For GGUF models it maps to the embedded llama.cpp KV quant.")), h("dd", { "data-field": "kv_quant" }, kvQuant.input),
       h("dt", { "data-field": "kv_attn_mode" }, "KV attention path", infoTip("KV attention path", "Read path for quantized KV — Dense reads it dense, Fused fuses the projections. Only applies with 4-bit/8-bit quantization.")), h("dd", { "data-field": "kv_attn_mode" }, kvAttnMode.input),
       h("dt", { "data-field": "embedding_max_length" }, "Embedding max length", infoTip("Embedding max length", "Per-input token ceiling for /v1/embeddings — inputs over it answer 400, no truncation. Embeddings-type models only.")), h("dd", { "data-field": "embedding_max_length" }, embeddingMaxLength.input),
+      h("dt", { "data-field": "llama_parallel" }, "Parallel sequences", infoTip("Parallel sequences", "llama.cpp decodes up to N requests together — each holds a FULL context of KV from load. 1 = lowest memory (the default); raising it multiplies the KV cost. llama.cpp only.")), h("dd", { "data-field": "llama_parallel" }, llamaParallel.input),
       h("dt", { "data-field": "gguf_engine" }, "GGUF engine", infoTip("GGUF engine", "Which embedded engine runs .gguf inputs — Auto reads the file's architecture (ds4 quants go to the embedded ds4 engine, the rest to llama.cpp). GGUF models on MLX-serve only.")), h("dd", { "data-field": "gguf_engine" }, ggufEngine.input),
     ),
     h("div", { class: "row", style: "margin-top:14px" },
@@ -808,15 +819,17 @@ async function detailModal(m: Model) {
   // needs the embeddings type, gguf_engine needs a gguf model)
   const updateVisibility = () => {
     const mlx = engine.read() === "mlx-serve";
+    const lcpp = engine.read() === "llama-cpp";
     const show = (k: string, on: boolean) => {
       body.querySelectorAll(`[data-field="${k}"]`).forEach((el) => { (el as HTMLElement).style.display = on ? "" : "none"; });
     };
-    show("kv_format", !mlx);
-    show("state_format", !mlx);
-    show("expert_memory", !mlx);
-    show("ple_memory", !mlx);
-    show("kv_quant", mlx);
+    show("kv_format", !mlx && !lcpp);
+    show("state_format", !mlx && !lcpp);
+    show("expert_memory", !mlx && !lcpp);
+    show("ple_memory", !mlx && !lcpp);
+    show("kv_quant", mlx || lcpp);
     show("kv_attn_mode", mlx && (kvQuant.read() === "4" || kvQuant.read() === "8"));
+    show("llama_parallel", lcpp);
     show("model_type", mlx);
     show("embedding_max_length", mlx && mtype.read() === "embeddings");
     show("gguf_engine", mlx && m.format === "gguf");

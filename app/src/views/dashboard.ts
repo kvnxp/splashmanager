@@ -255,7 +255,9 @@ export function DashboardView(): HTMLElement {
     const b = liveBanner(state);
     root.replaceChild(b, banner);
     banner = b;
-    body.replaceChildren(...(state.engineKind === "mlx-serve" ? mlxSections(mlx, mlxLoading) : sections(state)));
+    if (state.engineKind === "mlx-serve") body.replaceChildren(...mlxSections(mlx, mlxLoading));
+    else if (state.engineKind === "llama-cpp") body.replaceChildren(h("div", { class: "placeholder" }, "llama.cpp serving — engine metrics at its own /metrics endpoint (Prometheus format)."));
+    else body.replaceChildren(...sections(state));
     root.replaceChild(header(state), root.querySelector(".view-header")!);
   };
   const timer = window.setInterval(() => {

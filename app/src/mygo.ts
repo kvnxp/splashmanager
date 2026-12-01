@@ -72,7 +72,7 @@ export interface EngineInfo {
  * engine means adding one constant here, one entry in EngineKinds and one
  * launch branch — the manager and the UI key off it.
  */
-export type EngineKind = "splash" | "mlx-serve";
+export type EngineKind = "splash" | "mlx-serve" | "llama-cpp";
 
 /**
  * EngineMetrics is the subset of mlx-serve's /metrics.json the dashboard
@@ -422,6 +422,12 @@ export const API = {
    * error.
    */
   latestEngineVersionFor: bind<[EngineKind], string>("API.LatestEngineVersionFor", (kind: EngineKind) => [kind]),
+  /**
+   * LatestLlamaCppVersion walks the llama.cpp releases (newest first) and
+   * returns the newest tag that ships a macos-arm64 binary — releases/latest
+   * (a plain version tag) carries no binaries. API-bound for the UI.
+   */
+  latestLlamaCppVersion: bind<[], string>("API.LatestLlamaCppVersion", () => []),
   /** LaunchOptions returns the general launch options (Settings → General). */
   launchOptions: bind<[], Record<string, string>>("API.LaunchOptions", () => []),
   /** ListHFModels returns one page of HuggingFace models, most-downloaded first. */

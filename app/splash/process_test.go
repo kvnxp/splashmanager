@@ -469,8 +469,8 @@ func TestGGUFDefaultsToMLXServe(t *testing.T) {
 	if kind != EngineMLXServe {
 		t.Fatalf("gguf default must pick mlx-serve first, saw %q", kind)
 	}
-	if len(chain) != 1 || chain[0] != EngineSplash {
-		t.Fatalf("the auto chain must keep splash as the gguf fallback: %v", chain)
+	if len(chain) != 2 || chain[0] != EngineSplash || chain[1] != EngineLlamaCpp {
+		t.Fatalf("the auto chain must keep the other engines as the gguf fallback: %v", chain)
 	}
 	pm.stop()
 }

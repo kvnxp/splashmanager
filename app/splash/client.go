@@ -927,6 +927,7 @@ func (a API) Engines() []EngineDef {
 	return []EngineDef{
 		{Kind: string(EngineSplash), Label: "Splash", Description: "The Splash runtime: launcher → native engine → HTTP server."},
 		{Kind: string(EngineMLXServe), Label: "MLX-serve", Description: "The standalone native MLX server (engine/mlx-serve) with its own OpenAI/Anthropic/Ollama surface."},
+		{Kind: string(EngineLlamaCpp), Label: "llama.cpp", Description: "llama-server (llama.cpp): loads GGUF models at startup, native OpenAI surface."},
 	}
 }
 
@@ -1351,7 +1352,7 @@ func (s *Service) RunPollLoop(ctx context.Context, tick chan<- SplashState) {
 // format (the process itself never knows when the engine finished loading).
 func (s *Service) markReady() {
 	s.mu.RLock()
-	online, model, pm := s.online, s.model, s.pm
+	online, model, pm, models := s.online, s.model, s.pm, s.models
 	s.mu.RUnlock()
 	if pm == nil || pm.Serving() == "" {
 		return
@@ -1359,6 +1360,19 @@ func (s *Service) markReady() {
 	if online && model != "" && pm.Serving() == model {
 		pm.SetReady()
 		return
+	}
+	// llama.cpp names its model with --alias (the app's registry id) and its
+	// /v1/models carries no served flag — list presence flips the attempt
+	pm.mu.Lock()
+	kind := pm.curKind
+	pm.mu.Unlock()
+	if kind == EngineLlamaCpp && online {
+		for _, m := range models {
+			if m.ID == pm.Serving() {
+				pm.SetReady()
+				return
+			}
+		}
 	}
 	if pm.LoadProgress().Stage == "ready" {
 		pm.SetReady()
@@ -1383,6 +1397,11 @@ func (s *Service) EngineModelID(appID string) string {
 	}
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
+	// llama.cpp serves under the --alias (the app's id) — identity mapping,
+	// no rewrite needed
+	if pm.loadID == appID && pm.curKind == EngineLlamaCpp {
+		return appID
+	}
 	if pm.loadID == appID && pm.curKind == EngineMLXServe && pm.engineID != "" {
 		return pm.engineID
 	}

@@ -9,7 +9,7 @@ import (
 )
 
 func TestEngineKinds(t *testing.T) {
-	if got := EngineKinds(); len(got) != 2 || got[0] != EngineSplash || got[1] != EngineMLXServe {
+	if got := EngineKinds(); len(got) != 3 || got[0] != EngineSplash || got[1] != EngineMLXServe || got[2] != EngineLlamaCpp {
 		t.Fatalf("kinds: %+v", got)
 	}
 	if EngineSplash.Label() != "Splash" || EngineMLXServe.Label() != "MLX-serve" {

@@ -398,6 +398,29 @@ func splitShardMatch(base string) string {
 	return ""
 }
 
+// GgufFileIn picks the GGUF file a serving engine should load from a model
+// directory: a standalone gguf first, else the first split shard (llama.cpp
+// auto-loads the remaining shards). "" when the dir has no gguf.
+func GgufFileIn(d string) string {
+	entries, err := os.ReadDir(d)
+	if err != nil {
+		return ""
+	}
+	firstShard := ""
+	for _, e := range entries {
+		if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ".gguf") {
+			n := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
+			if splitShardMatch(n) == "" {
+				return filepath.Join(d, e.Name())
+			}
+			if firstShard == "" {
+				firstShard = filepath.Join(d, e.Name())
+			}
+		}
+	}
+	return firstShard
+}
+
 func inspectDir(d string) *Model {
 	name := filepath.Base(d)
 	if cfg, err := os.Open(filepath.Join(d, "config.json")); err == nil {

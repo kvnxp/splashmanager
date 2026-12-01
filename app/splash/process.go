@@ -430,13 +430,27 @@ func (p *ProcessManager) loadFailed(modelID string, detail string) {
 // at an mlx-serve binary, else the managed install (so a load can fall back
 // to mlx-serve even while splash_path still points at the splash runtime).
 func (p *ProcessManager) engineBinPath(kind EngineKind) string {
-	if kind != EngineMLXServe {
-		return p.BinaryPath()
+	if bp := p.BinaryPath(); bp != "" {
+		switch kind {
+		case EngineMLXServe:
+			if strings.Contains(filepath.Base(bp), "mlx-serve") {
+				return bp
+			}
+			return mlxServeBin()
+		case EngineLlamaCpp:
+			if strings.Contains(filepath.Base(bp), "llama-server") {
+				return bp
+			}
+			return llamaCppBin()
+		}
 	}
-	if bp := p.BinaryPath(); bp != "" && strings.Contains(filepath.Base(bp), "mlx-serve") {
-		return bp
+	switch kind {
+	case EngineMLXServe:
+		return mlxServeBin()
+	case EngineLlamaCpp:
+		return llamaCppBin()
 	}
-	return mlxServeBin()
+	return p.BinaryPath()
 }
 
 // fallbackAfterFailure runs from the supervising run() when it gives up on

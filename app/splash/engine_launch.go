@@ -33,6 +33,11 @@ func launchEngine(kind EngineKind, binPath, modelID, modelPath, format string, o
 			return EngineLaunch{}, fmt.Errorf("mlx-serve not installed — install it in Settings → Engine")
 		}
 		return launchMLXServe(binPath, modelPath, format, overrideFlags, launchOpts, port), nil
+	case EngineLlamaCpp:
+		if binPath == "" {
+			return EngineLaunch{}, fmt.Errorf("llama.cpp not installed — install it in Settings → Engine")
+		}
+		return launchLlamaCpp(binPath, modelID, modelPath, format, overrideFlags, launchOpts, port)
 	default:
 		bin, launchArgs, err := launchCmd(binPath)
 		if err != nil {
@@ -143,4 +148,39 @@ func launchMLXServe(binPath, modelPath, format string, overrideFlags map[string]
 		args = append(args, "--prefix-cache-entries", v)
 	}
 	return EngineLaunch{Kind: EngineMLXServe, Bin: binPath, Args: args, Env: env}
+}
+
+// launchLlamaCpp builds the llama-server argv for a GGUF model: the model
+// loads AT STARTUP from the gguf file (llama.cpp has no load-model API), the
+// alias names it after the app's registry id so /v1/models reports it and
+// the poll loop reaches ready.
+func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags map[string]any, launchOpts map[string]string, port int) (EngineLaunch, error) {
+	gguf := store.GgufFileIn(modelPath)
+	if gguf == "" {
+		return EngineLaunch{}, fmt.Errorf("no .gguf file in %s", modelPath)
+	}
+	if !strings.EqualFold(format, "gguf") {
+		return EngineLaunch{}, fmt.Errorf("llama.cpp serves .gguf models only")
+	}
+	args := []string{"--host", "127.0.0.1", "--port", strconv.Itoa(port), "--metrics", "--no-webui",
+		"--model", gguf, "--alias", modelID}
+	// context: empty/auto omits — llama.cpp derives it from the gguf
+	// (gpt-oss declares its native 131072, unlike mlx-serve's clamp)
+	if v := stringDefault(overrideFlags["max_context"], launchOpts["max_context"]); v != "" && v != "auto" {
+		args = append(args, "-c", v)
+	}
+	// KV quantization: {off,4,8} → --cache-type-k/v q8_0/q4_0
+	if v := stringDefault(overrideFlags["kv_quant"], launchOpts["kv_quant"]); v == "8" || v == "4" {
+		q := "q8_0"
+		if v == "4" {
+			q = "q4_0"
+		}
+		args = append(args, "--cache-type-k", q, "--cache-type-v", q)
+	}
+	// parallel sequences: llama.cpp defaults to 1 (unlike mlx-serve's 4) —
+	// the KV is allocated per sequence, so this is the big memory lever
+	if v := stringDefault(overrideFlags["llama_parallel"], launchOpts["llama_parallel"]); v != "" {
+		args = append(args, "-np", v)
+	}
+	return EngineLaunch{Kind: EngineLlamaCpp, Bin: binPath, Args: args}, nil
 }
