@@ -513,10 +513,14 @@ func (a API) clearEngine() {
 func downloadVerified(url, dest string, logf func(string)) error {
 	var want string
 	if resp, err := http.Get(url + ".sha256"); err == nil {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		resp.Body.Close()
-		if f := strings.Fields(string(body)); len(f) > 0 {
-			want = f[0]
+		if resp.StatusCode == http.StatusOK {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			resp.Body.Close()
+			if f := strings.Fields(string(body)); len(f) > 0 {
+				want = f[0]
+			}
+		} else {
+			resp.Body.Close()
 		}
 	}
 	resp, err := http.Get(url)
