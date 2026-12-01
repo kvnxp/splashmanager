@@ -199,6 +199,7 @@ async function engineSection() {
     const offline = !latest;
     const installStatus = await API.engineInstallStatusFor(kind).catch(() => "");
     const busy = /^(starting|downloading|installing) /.test(installStatus);
+    const progressSplash = busy ? await API.engineInstallProgressFor(kind).catch(() => 0) : 0;
     const autoUpdateOn = await API.autoUpdateEngine().catch(() => true);
     const autoUpdateToggle = h("input", { class: "switch", type: "checkbox" }) as HTMLInputElement;
     autoUpdateToggle.checked = autoUpdateOn;
@@ -274,19 +275,31 @@ async function engineSection() {
           void renderSplash();
         } catch (e) { alert(String(e)); }
       } }, "Install latest");
+      const cancel = h("button", { class: "btn btn-danger", disabled: !busy, onclick: async () => {
+        try {
+          await API.cancelEngineInstallFor("splash");
+          Toast("Install cancelled");
+          void renderSplash();
+        } catch (e) { alert(String(e)); }
+      } }, "Cancel");
       splashCard.replaceChildren(
         h("div", { class: "sidebar-section", style: "padding-left:0" }, "SPLASH"),
         h("div", { class: "setting-row" },
           h("div", { class: "setting-text" },
             h("div", { class: "setting-title" }, "No engine configured"),
             h("div", { class: "setting-desc" }, "Install the latest Splash runtime from the release source, or point at any Splash runtime: its `splash` launcher, install/launcher.py, the engine binary (engine/splash), the runtime root folder, or Splash.app itself.")),
-          h("div", { class: "setting-control" }, installLatest, change)),
+          h("div", { class: "setting-control" }, busy ? cancel : installLatest, change)),
         h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "UPDATES"),
         settingRow("Latest version", offline ? "Could not reach the release source (offline?)." : "Latest release on the source (paperniuk/splash).",
           [offline ? Badge("offline", "warn") : Badge(`Splash ${latest}`, "ok"), downloadBtn]),
         settingRow("Install from archive", "Pick a local splash-<version>-arm64-macos26.tar.gz release archive.", browseBtn),
         ...(installStatus ? [settingRow("Install status", "Progress streams to the Logs view.",
-          Badge(installStatus.replace(/^.*: /, ""), busy ? "warn" : installStatus.startsWith("installed") ? "ok" : "error"))] : []),
+          Badge(installStatus.replace(/^.*: /, ""), busy ? "warn" : installStatus.startsWith("installed") ? "ok" : "error")),
+          ...(busy ? [h("div", { class: "setting-row" },
+            h("div", { class: "setting-text" }, h("div", { class: "setting-desc" }, `Downloading… ${progressSplash}%`)),
+            h("div", { class: "setting-control" },
+              h("progress", { class: "progress-bar", value: progressSplash, max: 100 })))] : []),
+        ] : []),
         settingRow("Auto-update", "Check for a new Splash engine on startup and install it automatically. You will be notified when a new version is available.", [autoUpdateToggle]),
         h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED ENGINES"),
         ...enginesRows,
@@ -324,9 +337,16 @@ async function engineSection() {
         settingRow("Install status", "Progress streams to the Logs view.",
           Badge(installStatus.replace(/^.*: /, ""), busy ? "warn" : installStatus.startsWith("installed") ? "ok" : "error")),
         ...(busy ? [h("div", { class: "setting-row" },
-          h("div", { class: "setting-text" }, h("div", { class: "setting-desc" }, "Downloading…")),
+          h("div", { class: "setting-text" }, h("div", { class: "setting-desc" }, `Downloading… ${progressSplash}%`)),
           h("div", { class: "setting-control" },
-            h("progress", { class: "progress-bar", value: 0, max: 100 })))] : []),
+            h("progress", { class: "progress-bar", value: progressSplash, max: 100 }),
+            h("button", { class: "btn btn-danger", onclick: async () => {
+              try {
+                await API.cancelEngineInstallFor("splash");
+                Toast("Install cancelled");
+                void renderSplash();
+              } catch (e) { alert(String(e)); }
+            } }, "Cancel")))] : []),
       ] : []),
       // installed engines
       h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED ENGINES"),
@@ -390,12 +410,26 @@ async function engineSection() {
   };
   void pollSplash();
 
+  // poll while an mlx-serve install runs; auto-refresh when it settles
+  const pollMLX = () => {
+    const check = async () => {
+      const st = await API.engineInstallStatusFor("mlx-serve").catch(() => "");
+      if (/^(starting|downloading|installing) /.test(st)) {
+        void renderMLX();
+        setTimeout(check, 1500);
+      }
+    };
+    check();
+  };
+  void pollMLX();
+
   // --- MLX-serve card (engine management: install, versions, status) ---
   const mlxCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" });
   const renderMLX = async () => {
     const kind = "mlx-serve";
     const status = await API.engineInstallStatusFor(kind).catch(() => "");
     const busyMlx = /^(starting|downloading|installing) /.test(status);
+    const progressMlx = busyMlx ? await API.engineInstallProgressFor(kind).catch(() => 0) : 0;
     const versions = await API.installedEnginesFor(kind).catch(() => [] as InstalledEngine[]);
     const installed = versions.some((e) => e.kind === "mlx-serve");
     const install = h("button", { class: "btn btn-primary", disabled: busyMlx || installed, onclick: async () => {
@@ -405,6 +439,13 @@ async function engineSection() {
         void renderMLX();
       } catch (e) { alert(String(e)); }
     } }, installed ? "Installed" : "Install latest");
+    const cancel = h("button", { class: "btn btn-danger", disabled: !busyMlx, onclick: async () => {
+      try {
+        await API.cancelEngineInstallFor("mlx-serve");
+        Toast("Install cancelled");
+        void renderMLX();
+      } catch (e) { alert(String(e)); }
+    } }, "Cancel");
     const browse = h("button", { class: "btn", onclick: async () => {
       try {
         const v = await API.browseEngineArchive(kind);
@@ -417,7 +458,7 @@ async function engineSection() {
 
     mlxCard.replaceChildren(
       h("div", { class: "sidebar-section", style: "padding-left:0" }, "MLX-SERVE"),
-      settingRow("Engine", "The standalone native MLX server (engine/mlx-serve): its own OpenAI/Anthropic/Ollama surface on 127.0.0.1:<port>, model dir ~/.mlx-serve/models, subcommands run/pull/list/serve/worker/dist-probe/launch/plugin.", [install, browse]),
+      settingRow("Engine", "The standalone native MLX server (engine/mlx-serve): its own OpenAI/Anthropic/Ollama surface on 127.0.0.1:<port>, model dir ~/.mlx-serve/models, subcommands run/pull/list/serve/worker/dist-probe/launch/plugin.", [busyMlx ? cancel : install, browse]),
       ...(versions.length > 0
         ? [
             h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED VERSIONS"),
@@ -431,36 +472,24 @@ async function engineSection() {
                   try {
                     const switched = await API.removeEngineVersion("mlx-serve", e.version);
                     Toast(switched ? `Removed ${e.version} — engine: ${switched}` : `Removed ${e.version}`);
-// poll while an install runs; auto-refresh when it settles
-  const pollMLX = () => {
-    const check = async () => {
-      const st = await API.engineInstallStatusFor("mlx-serve").catch(() => "");
-      if (/^(starting|downloading|installing) /.test(st)) {
-        void renderMLX();
-        setTimeout(check, 1500);
-      }
-    };
-    check();
-  };
-  void renderMLX();
-  void pollMLX();
+                    void renderMLX();
                   } catch (err) { alert(String(err)); }
                 } }, "Remove"),
               ],
             )),
           ]
         : []),
-      ...(status ? [
-        settingRow("Install status", "Progress streams to the Logs view.",
-          Badge(status.replace(/^.*: /, ""), busyMlx ? "warn" : status.startsWith("installed") ? "ok" : "error")),
+      ...(status ? [settingRow("Install status", "Progress streams to the Logs view.",
+        Badge(status.replace(/^.*: /, ""), busyMlx ? "warn" : status.startsWith("installed") ? "ok" : "error")),
         ...(busyMlx ? [h("div", { class: "setting-row" },
-          h("div", { class: "setting-text" }, h("div", { class: "setting-desc" }, "Downloading…")),
+          h("div", { class: "setting-text" }, h("div", { class: "setting-desc" }, `Downloading… ${progressMlx}%`)),
           h("div", { class: "setting-control" },
-            h("progress", { class: "progress-bar", value: 0, max: 100 })))] : []),
+            h("progress", { class: "progress-bar", value: progressMlx, max: 100 })))] : []),
       ] : []),
     );
   };
   void renderMLX();
+  void pollMLX();
 
   // Allow downloads
   const saved = await (async () => {

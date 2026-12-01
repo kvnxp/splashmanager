@@ -280,6 +280,11 @@ export const API = {
    * release archive and installs the picked one, returning its version.
    */
   browseEngineArchive: bind<[EngineKind], string>("API.BrowseEngineArchive", (kind: EngineKind) => [kind]),
+  /**
+   * CancelEngineInstallFor requests cancellation of an in-flight install for
+   * one engine kind.
+   */
+  cancelEngineInstallFor: bind<[EngineKind], void>("API.CancelEngineInstallFor", (kind: EngineKind) => [kind]),
   /** DataDir returns the app data dir (next to the database) for UI display. */
   dataDir: bind<[], string>("API.DataDir", () => []),
   /** DefaultEngine returns the general default engine kind ("" → the default). */
@@ -299,6 +304,11 @@ export const API = {
   downloadKeys: bind<[], DownloadKeys>("API.DownloadKeys", () => []),
   /** DownloadModel downloads every file of a provider model repo into destDir. */
   downloadModel: bind<[string, string, string], void>("API.DownloadModel", (provider: string, repo: string, destDir: string) => [provider, repo, destDir]),
+  /**
+   * EngineInstallProgressFor returns the current download progress (0-100)
+   * for one engine kind.
+   */
+  engineInstallProgressFor: bind<[EngineKind], number>("API.EngineInstallProgressFor", (kind: EngineKind) => [kind]),
   /**
    * EngineInstallStatus returns "" when idle, else the current or last install
    * phase.

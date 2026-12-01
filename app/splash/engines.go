@@ -345,6 +345,8 @@ func (a API) installWebFor(kind EngineKind, version string) {
 	defer func() {
 		a.svc.engMu.Lock()
 		a.svc.engBusy[kind] = false
+		a.svc.engProgress[kind] = 0
+		a.svc.engCancel[kind] = false
 		a.svc.engMu.Unlock()
 	}()
 	set := func(s string) {
@@ -353,7 +355,18 @@ func (a API) installWebFor(kind EngineKind, version string) {
 		a.svc.engMu.Unlock()
 	}
 	logf := func(s string) { a.svc.pushLog("engine", s) }
+	prog := func(pct int) {
+		a.svc.engMu.Lock()
+		a.svc.engProgress[kind] = pct
+		a.svc.engMu.Unlock()
+	}
 	fail := func(err error) { set("failed: " + err.Error()) }
+
+	// reset state
+	a.svc.engMu.Lock()
+	a.svc.engProgress[kind] = 0
+	a.svc.engCancel[kind] = false
+	a.svc.engMu.Unlock()
 
 	if version == "" {
 		var v string
@@ -388,7 +401,13 @@ func (a API) installWebFor(kind EngineKind, version string) {
 	} else {
 		dlURL = archiveURLFor(version)
 	}
-	if err := downloadVerified(dlURL, archive, logf); err != nil {
+	cancel := func() bool {
+		a.svc.engMu.Lock()
+		c := a.svc.engCancel[kind]
+		a.svc.engMu.Unlock()
+		return c
+	}
+	if err := downloadVerified(dlURL, archive, logf, prog, cancel); err != nil {
 		fail(err)
 		return
 	}
@@ -422,6 +441,27 @@ func (a API) EngineInstallStatusFor(kind EngineKind) string {
 	a.svc.engMu.Lock()
 	defer a.svc.engMu.Unlock()
 	return a.svc.engMsg[kind]
+}
+
+// EngineInstallProgressFor returns the current download progress (0-100)
+// for one engine kind.
+func (a API) EngineInstallProgressFor(kind EngineKind) int {
+	a.svc.engMu.Lock()
+	defer a.svc.engMu.Unlock()
+	return a.svc.engProgress[kind]
+}
+
+// CancelEngineInstallFor requests cancellation of an in-flight install for
+// one engine kind.
+func (a API) CancelEngineInstallFor(kind EngineKind) error {
+	a.svc.engMu.Lock()
+	if !a.svc.engBusy[kind] {
+		a.svc.engMu.Unlock()
+		return fmt.Errorf("no install in progress")
+	}
+	a.svc.engCancel[kind] = true
+	a.svc.engMu.Unlock()
+	return nil
 }
 
 // SetCurrentEngine makes version current and points the app at it.
@@ -510,7 +550,9 @@ func (a API) clearEngine() {
 
 // downloadVerified fetches url into dest and checks it against the sha256
 // published at url+".sha256" (logged, not fatal, when none is published).
-func downloadVerified(url, dest string, logf func(string)) error {
+// progress is called with each new whole-percent download progress.
+// cancel is called each read iteration; if it returns true the download is aborted.
+func downloadVerified(url, dest string, logf func(string), progress func(int), cancel func() bool) error {
 	var want string
 	if resp, err := http.Get(url + ".sha256"); err == nil {
 		if resp.StatusCode == http.StatusOK {
@@ -554,8 +596,14 @@ func downloadVerified(url, dest string, logf func(string)) error {
 				if pct/10 > lastBand {
 					lastBand = pct / 10
 					logf(fmt.Sprintf("engine download %d%%", pct))
+					progress(pct)
 				}
 			}
+		}
+		if cancel != nil && cancel() {
+			f.Close()
+			os.Remove(dest)
+			return fmt.Errorf("cancelled")
 		}
 		if rerr == io.EOF {
 			break

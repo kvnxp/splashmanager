@@ -140,9 +140,11 @@ type Service struct {
 	models []ModelInfo
 	errStr string
 
-	engMu   sync.Mutex
-	engBusy map[EngineKind]bool
-	engMsg  map[EngineKind]string
+	engMu     sync.Mutex
+	engBusy   map[EngineKind]bool
+	engMsg    map[EngineKind]string
+	engProgress map[EngineKind]int
+	engCancel map[EngineKind]bool
 
 	autoMu sync.Mutex
 	autoID string // model id whose on-demand load is in flight, "" when idle
@@ -150,9 +152,11 @@ type Service struct {
 
 func NewService(base string) *Service {
 	return &Service{
-		client:   NewSplashClient(base),
-		engBusy:  map[EngineKind]bool{},
-		engMsg:   map[EngineKind]string{},
+		client:      NewSplashClient(base),
+		engBusy:     map[EngineKind]bool{},
+		engMsg:      map[EngineKind]string{},
+		engProgress: map[EngineKind]int{},
+		engCancel:   map[EngineKind]bool{},
 	}
 }
 
