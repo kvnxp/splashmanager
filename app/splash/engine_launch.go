@@ -3,6 +3,8 @@ package splash
 import (
 	"path/filepath"
 	"strconv"
+
+	"splashmanager/store"
 )
 
 // EngineLaunch is the resolved command for serving one model with one
@@ -53,6 +55,13 @@ func launchMLXServe(binPath, modelPath string, overrideFlags map[string]any, lau
 	}
 	if v := stringDefault(overrideFlags["max_context"], launchOpts["max_context"]); v != "" && v != "auto" {
 		args = append(args, "--ctx-size", v)
+	}
+	// the model's type tag steers how it is served: a pure-text LLM runs
+	// without the vision encoder (docs/mlx-serve.md --no-vision), a VLM keeps
+	// vision enabled (the default), embeddings need no extra flag.
+	switch stringDefault(overrideFlags[store.OverrideModelType], launchOpts[store.OverrideModelType]) {
+	case store.ModelTypeLLM:
+		args = append(args, "--no-vision")
 	}
 	return EngineLaunch{Kind: EngineMLXServe, Bin: binPath, Args: args, Env: env}
 }

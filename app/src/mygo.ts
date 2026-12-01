@@ -335,6 +335,8 @@ export const API = {
    * general default).
    */
   getEngineOverride: bind<[string], string>("API.GetEngineOverride", (modelID: string) => [modelID]),
+  /** GetModelType returns the per-model type tag ("" = the engine decides). */
+  getModelType: bind<[string], string>("API.GetModelType", (modelID: string) => [modelID]),
   /** GetOverride returns the per-model serve-option overrides. */
   getOverride: bind<[string], Override>("API.GetOverride", (modelID: string) => [modelID]),
   /** GetState returns the latest polled snapshot (no network call). */
@@ -412,6 +414,11 @@ export const API = {
   machineMemory: bind<[], number>("API.MachineMemory", () => []),
   /** ModelProfiles returns {modelID: profileID} assignments. */
   modelProfiles: bind<[], Record<string, string>>("API.ModelProfiles", () => []),
+  /**
+   * ModelTypes lists the model type tags the UI can attach to a model (they
+   * steer engine flags at launch).
+   */
+  modelTypes: bind<[], string[]>("API.ModelTypes", () => []),
   /**
    * PickFolder opens the native folder picker and returns the path ("" when
    * canceled).
@@ -505,6 +512,8 @@ export const API = {
   setEngineVersion: bind<[EngineKind, string], void>("API.SetEngineVersion", (kind: EngineKind, version: string) => [kind, version]),
   /** SetModelProfile assigns (or clears, with ""/"general") a model's profile. */
   setModelProfile: bind<[string, string], void>("API.SetModelProfile", (modelID: string, profileID: string) => [modelID, profileID]),
+  /** SetModelType persists the per-model type tag. */
+  setModelType: bind<[string, string], void>("API.SetModelType", (modelID: string, t: string) => [modelID, t]),
   /** SetOverride persists the per-model serve-option overrides. */
   setOverride: bind<[string, Record<string, unknown>], void>("API.SetOverride", (modelID: string, flags: Record<string, unknown>) => [modelID, flags]),
   /**

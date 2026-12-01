@@ -739,6 +739,43 @@ func (a API) SetEngineOverride(modelID, kind string) error {
 	return st.SetOverride(store.Override{ModelID: modelID, Flags: flags})
 }
 
+// ModelTypes lists the model type tags the UI can attach to a model (they
+// steer engine flags at launch).
+func (a API) ModelTypes() []string {
+	return []string{store.ModelTypeLLM, store.ModelTypeVLM, store.ModelTypeEmbeddings}
+}
+
+// GetModelType returns the per-model type tag ("" = the engine decides).
+func (a API) GetModelType(modelID string) (string, error) {
+	st, err := a.store()
+	if err != nil {
+		return "", err
+	}
+	ovr, err := st.Overrides(modelID)
+	if err != nil {
+		return "", err
+	}
+	return stringDefault(ovr.Flags[store.OverrideModelType], ""), nil
+}
+
+// SetModelType persists the per-model type tag.
+func (a API) SetModelType(modelID, t string) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	ovr, err := st.Overrides(modelID)
+	if err != nil {
+		return err
+	}
+	flags := ovr.Flags
+	if flags == nil {
+		flags = map[string]any{}
+	}
+	flags[store.OverrideModelType] = t
+	return st.SetOverride(store.Override{ModelID: modelID, Flags: flags})
+}
+
 // AutoUpdateEngine reports whether auto-update checks run on startup.
 func (a API) AutoUpdateEngine() bool {
 	st, err := a.store()

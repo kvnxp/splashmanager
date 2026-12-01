@@ -464,6 +464,12 @@ async function detailModal(m: Model) {
     { value: "splash", label: "Splash" },
     { value: "mlx-serve", label: "MLX-serve" },
   ], "engine kind", true, "Engine default");
+  const typeVal = (await API.getModelType(m.id).catch(() => ""));
+  const mtype = choiceField(typeVal, [
+    { value: "llm", label: "LLM" },
+    { value: "vlm", label: "VLM" },
+    { value: "embeddings", label: "Embeddings" },
+  ], "model type", true, "Auto");
   let draftPath = typeof flags.draft_path === "string" ? flags.draft_path : "";
   const draftLabel = () => draftPath || "Family default — the released draft from the Hugging Face cache.";
 
@@ -485,6 +491,12 @@ async function detailModal(m: Model) {
           h("div", { class: "setting-title" }, "Engine"),
           h("div", { class: "setting-desc" }, "Which inference engine serves this model — the Splash runtime (launcher → native engine) or the standalone MLX-serve native server.")),
         h("div", { class: "setting-control" }, engine.input),
+      ),
+      h("div", { class: "setting-row", style: "align-items:flex-start" },
+        h("div", { class: "setting-text" },
+          h("div", { class: "setting-title" }, "Type"),
+          h("div", { class: "setting-desc" }, "What this model is — a pure-text LLM runs on MLX-serve without the vision encoder (--no-vision, saves memory), a VLM keeps vision enabled, embeddings are served for /v1/embeddings.")),
+        h("div", { class: "setting-control" }, mtype.input),
       ),
     ),
     h("h3", { style: "margin:16px 0 6px" }, "Profile"),
@@ -558,6 +570,7 @@ async function detailModal(m: Model) {
         if (ple.read()) flagsNext.ple_memory = ple.read();
         if (draftPath) flagsNext.draft_path = draftPath;
         if (engine.read()) flagsNext.engine = engine.read();
+        if (mtype.read()) flagsNext.model_type = mtype.read();
         await API.setOverride(m.id, flagsNext);
       } }, "Save options"),
       h("button", { class: "btn btn-primary", onclick: async () => {

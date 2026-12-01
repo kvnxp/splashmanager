@@ -53,3 +53,25 @@ func TestLaunchEngineSplashKeepsLauncher(t *testing.T) {
 		t.Fatalf("expected the missing runtime to fail the splash launch: %+v", plan)
 	}
 }
+
+func TestLaunchMLXServeModelType(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "mlx-serve")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// a pure LLM runs without the vision encoder
+	plan := launchMLXServe(bin, "/models/x", map[string]any{"model_type": "llm"}, nil, 8000)
+	if got := strings.Join(plan.Args, " "); !strings.Contains(got, "--no-vision") {
+		t.Fatalf("llm tag should add --no-vision: %q", got)
+	}
+	// a VLM keeps vision on (no flag)
+	plan = launchMLXServe(bin, "/models/x", map[string]any{"model_type": "vlm"}, nil, 8000)
+	if got := strings.Join(plan.Args, " "); strings.Contains(got, "--no-vision") {
+		t.Fatalf("vlm tag must not add --no-vision: %q", got)
+	}
+	// no tag → default behavior, no flag
+	plan = launchMLXServe(bin, "/models/x", map[string]any{}, nil, 8000)
+	if got := strings.Join(plan.Args, " "); strings.Contains(got, "--no-vision") {
+		t.Fatalf("empty tag must not add --no-vision: %q", got)
+	}
+}

@@ -57,6 +57,15 @@ const (
 	OverrideStateFormat = "state_format" // → --state-format
 	OverrideDraftPath   = "draft_path"   // → --draft-model (local DFlash2 draft dir)
 	OverrideEngine      = "engine"       // → engine kind (splash | mlx-serve)
+	OverrideModelType   = "model_type"   // → model type tag (llm | vlm | embeddings)
+)
+
+// model type tags the UI can attach to a model; they steer engine flags
+// (an mlx-serve pure LLM runs with the vision encoder disabled).
+const (
+	ModelTypeLLM        = "llm"
+	ModelTypeVLM        = "vlm"
+	ModelTypeEmbeddings = "embeddings"
 )
 
 // EngineKindSetting is the general default engine kind written by
