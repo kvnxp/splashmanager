@@ -243,6 +243,13 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	p.pendPath = m.Path
 	p.pendFormat = m.Format
 	p.pendOvr = ovr.Flags
+	// engine-level mlx-serve options ride the launch options map (the
+	// launch reads them by key; per-model overrides still win)
+	for k, v := range p.st.MLXOptions() {
+		if v != "" {
+			gl[k] = v
+		}
+	}
 	p.pendGL = gl
 	p.pendPort = port
 	p.mu.Unlock()

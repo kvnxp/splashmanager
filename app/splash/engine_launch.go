@@ -106,5 +106,41 @@ func launchMLXServe(binPath, modelPath, format string, overrideFlags map[string]
 	case store.ModelTypeLLM:
 		args = append(args, "--no-vision")
 	}
+	// engine-level options (Settings → Engine → MLX-serve, merged into the
+	// launch options at LoadModel — unset values omit the engine default)
+	if v := stringDefault(overrideFlags["os_reserve_gib"], launchOpts["os_reserve_gib"]); v != "" {
+		args = append(args, "--os-reserve-gib", v)
+	}
+	if stringDefault(overrideFlags["skip_mem_preflight"], launchOpts["skip_mem_preflight"]) == "on" {
+		args = append(args, "--skip-mem-preflight")
+	}
+	if v := stringDefault(overrideFlags["max_resident_mem"], launchOpts["max_resident_mem"]); v != "" {
+		args = append(args, "--max-resident-mem", v)
+	}
+	if v := stringDefault(overrideFlags["wired_margin_gib"], launchOpts["wired_margin_gib"]); v != "" {
+		args = append(args, "--wired-margin-gib", v)
+	}
+	// warmup strategy: eager (the default) omits
+	switch stringDefault(overrideFlags["warmup"], launchOpts["warmup"]) {
+	case "full":
+		args = append(args, "--warmup-full")
+	case "skip":
+		args = append(args, "--no-warmup-eager")
+	}
+	if v := stringDefault(overrideFlags["prefill_chunk"], launchOpts["prefill_chunk"]); v != "" {
+		args = append(args, "--prefill-chunk", v)
+	}
+	if v := stringDefault(overrideFlags["timeout"], launchOpts["timeout"]); v != "" {
+		args = append(args, "--timeout", v)
+	}
+	if v := stringDefault(overrideFlags["log_level"], launchOpts["log_level"]); v != "" {
+		args = append(args, "--log-level", v)
+	}
+	if v := stringDefault(overrideFlags["max_resident_models"], launchOpts["max_resident_models"]); v != "" {
+		args = append(args, "--max-resident-models", v)
+	}
+	if v := stringDefault(overrideFlags["prefix_cache_entries"], launchOpts["prefix_cache_entries"]); v != "" {
+		args = append(args, "--prefix-cache-entries", v)
+	}
 	return EngineLaunch{Kind: EngineMLXServe, Bin: binPath, Args: args, Env: env}
 }

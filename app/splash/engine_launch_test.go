@@ -26,13 +26,23 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan, err := launchEngine(EngineMLXServe, bin, "qwen3.6", "/models/qwen3.6", "mlx", map[string]any{
-		"max_context":   "32768",
-		"idle_release":  "3600",
-		"draft_path":    "/drafts/dflash2",
-		"kv_quant":      "8",
-		"kv_attn_mode":  "fused",
-		"gguf_engine":   "llama",
-		"model_type":    "llm",
+		"max_context":          "32768",
+		"idle_release":         "3600",
+		"draft_path":           "/drafts/dflash2",
+		"kv_quant":             "8",
+		"kv_attn_mode":         "fused",
+		"gguf_engine":          "llama",
+		"model_type":           "llm",
+		"os_reserve_gib":       "2",
+		"skip_mem_preflight":   "on",
+		"wired_margin_gib":     "16",
+		"max_resident_mem":     "24GB",
+		"warmup":               "full",
+		"prefill_chunk":        "2048",
+		"timeout":              "0",
+		"log_level":            "debug",
+		"max_resident_models":  "2",
+		"prefix_cache_entries": "64",
 	}, map[string]string{"max_tokens": "512"}, 8123, false)
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +57,17 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 		"--drafter /drafts/dflash2",
 		"--kv-quant 8 --kv-attn-mode fused",
 		"--no-vision",
+		"--os-reserve-gib 2",
+		"--skip-mem-preflight",
+		"--skip-mem-preflight",
+		"--wired-margin-gib 16",
+		"--max-resident-mem 24GB",
+		"--warmup-full",
+		"--prefill-chunk 2048",
+		"--timeout 0",
+		"--log-level debug",
+		"--max-resident-models 2",
+		"--prefix-cache-entries 64",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in %q", want, joined)
@@ -96,7 +117,7 @@ func TestLaunchEngineMLXServeDefaultsOmit(t *testing.T) {
 		"idle_release": "off",
 	}, nil, 8000)
 	joined := strings.Join(plan.Args, " ")
-	for _, banned := range []string{"--idle-evict-secs", "--drafter", "--kv-quant", "--kv-attn-mode", "--engine", "--embedding-max-length", "--no-vision", "--ctx-size"} {
+	for _, banned := range []string{"--idle-evict-secs", "--drafter", "--kv-quant", "--kv-attn-mode", "--engine", "--embedding-max-length", "--no-vision", "--ctx-size", "--os-reserve-gib", "--skip-mem-preflight", "--max-resident-mem", "--wired-margin-gib", "--warmup-full", "--no-warmup-eager", "--prefill-chunk", "--timeout", "--log-level", "--max-resident-models", "--prefix-cache-entries"} {
 		if strings.Contains(joined, banned) {
 			t.Errorf("default must omit %s: %q", banned, joined)
 		}

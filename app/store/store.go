@@ -87,6 +87,30 @@ func (s *Store) SetEngineKind(kind string) error {
 	return s.SetSetting(EngineKindSetting, kind)
 }
 
+// MLXOptionsSetting holds the mlx-serve engine-level options (memory, GPU,
+// runtime) as a JSON string map — Settings → Engine → MLX-serve.
+const MLXOptionsSetting = "mlx_options"
+
+// MLXOptions returns the mlx-serve engine options map ({} when unset).
+func (s *Store) MLXOptions() map[string]string {
+	out := map[string]string{}
+	v, err := s.GetSetting(MLXOptionsSetting)
+	if err != nil || v == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(v), &out)
+	return out
+}
+
+// SetMLXOptions persists the mlx-serve engine options map.
+func (s *Store) SetMLXOptions(o map[string]string) error {
+	b, err := json.Marshal(o)
+	if err != nil {
+		return err
+	}
+	return s.SetSetting(MLXOptionsSetting, string(b))
+}
+
 // EngineAutoUpdateSetting persists whether auto-update checks run on startup.
 const EngineAutoUpdateSetting = "engine_autoupdate"
 

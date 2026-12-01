@@ -451,6 +451,13 @@ export const API = {
    */
   machineMemory: bind<[], number>("API.MachineMemory", () => []),
   /**
+   * ProcessEngineKind is the engine kind of the running attempt ("" when
+   * nothing runs) — the dashboard keys its metrics view off it.
+   * MlxOptions returns the mlx-serve engine-level options map (Settings →
+   * Engine → MLX-serve; {} when unset).
+   */
+  mlxOptions: bind<[], Record<string, string>>("API.MlxOptions", () => []),
+  /**
    * ModelMemoryMeta returns one model's architecture geometry (from the scan:
    * the GGUF header or the MLX config.json) plus the Mac's physical RAM —
    * the frontend turns that into the model+context estimate.
@@ -470,10 +477,6 @@ export const API = {
   pickFolder: bind<[], string>("API.PickFolder", () => []),
   /** PingSplash probes a URL's /health without changing the client. */
   pingSplash: bind<[string], void>("API.PingSplash", (base: string) => [base]),
-  /**
-   * ProcessEngineKind is the engine kind of the running attempt ("" when
-   * nothing runs) — the dashboard keys its metrics view off it.
-   */
   processEngineKind: bind<[], string>("API.ProcessEngineKind", () => []),
   /**
    * ProcessError returns the last failure's engine output tail ("" when none) —
@@ -559,6 +562,8 @@ export const API = {
    * app at it.
    */
   setEngineVersion: bind<[EngineKind, string], void>("API.SetEngineVersion", (kind: EngineKind, version: string) => [kind, version]),
+  /** SetMlxOptions persists the mlx-serve engine-level options map. */
+  setMlxOptions: bind<[Record<string, string>], void>("API.SetMlxOptions", (o: Record<string, string>) => [o]),
   /** SetModelProfile assigns (or clears, with ""/"general") a model's profile. */
   setModelProfile: bind<[string, string], void>("API.SetModelProfile", (modelID: string, profileID: string) => [modelID, profileID]),
   /** SetModelType persists the per-model type tag. */

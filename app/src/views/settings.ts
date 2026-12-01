@@ -448,6 +448,60 @@ async function engineSection() {
   void renderMLX();
   void pollMLX();
 
+  // MLX-serve engine options (Settings → Engine → MLX-serve → options):
+  // memory/GPU + runtime knobs, auto-saved into one JSON store setting —
+  // they merge into the launch options at LoadModel. Empty = engine default
+  // (the flag is omitted).
+  const mlxOptionsCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" });
+  const mlxOpts: Record<string, string> = await API.mlxOptions().catch(() => ({}));
+  const saveOpt = async (k: string, v: string) => {
+    if (v) mlxOpts[k] = v; else delete mlxOpts[k];
+    try {
+      await API.setMlxOptions({ ...mlxOpts });
+      Toast("MLX-serve options saved");
+    } catch (e) { alert(String(e)); }
+  };
+  const numInput = (k: string, opts: { min?: number; max?: number; placeholder: string; width?: string } = { placeholder: "" }) => {
+    const inp = h("input", { class: "input", type: "number", min: opts.min ?? undefined, max: opts.max ?? undefined, placeholder: opts.placeholder, value: mlxOpts[k] ?? "", style: `width:${opts.width ?? "110px"}` }) as HTMLInputElement;
+    inp.onchange = () => { void saveOpt(k, inp.value.trim()); };
+    return inp;
+  };
+  const textInput = (k: string, placeholder: string) => {
+    const inp = h("input", { class: "input", type: "text", placeholder, value: mlxOpts[k] ?? "", style: "width:180px" }) as HTMLInputElement;
+    inp.onchange = () => { void saveOpt(k, inp.value.trim()); };
+    return inp;
+  };
+  const selectInput = (k: string, def: string, options: [string, string][]) => {
+    const sel = h("select", { class: "select" },
+      h("option", { value: "" }, def),
+      ...options.map(([v, l]) => h("option", { value: v, selected: mlxOpts[k] === v || undefined }, l)),
+    ) as HTMLSelectElement;
+    sel.value = mlxOpts[k] ?? "";
+    sel.onchange = () => { void saveOpt(k, sel.value); };
+    return sel;
+  };
+  const switchInput = (k: string) => {
+    const sw = h("input", { class: "switch", type: "checkbox" }) as HTMLInputElement;
+    sw.checked = mlxOpts[k] === "on";
+    sw.onchange = () => { void saveOpt(k, sw.checked ? "on" : ""); };
+    return sw;
+  };
+  mlxOptionsCard.replaceChildren(
+    h("div", { class: "sidebar-section", style: "padding-left:0" }, "MEMORY & GPU"),
+    settingRow("OS reserve (GiB)", "RAM the engine keeps out of its memory plan for macOS — empty = engine default (1/8 of RAM, 2–8 GB), 0 = no reserve.", numInput("os_reserve_gib", { min: 0, max: 64, placeholder: "auto" })),
+    settingRow("Skip memory preflight", "Load without checking free RAM first. A real over-commit can crash the server.", switchInput("skip_mem_preflight")),
+    settingRow("Max resident memory", "Cap of resident bytes across loaded models — empty = engine default (auto), 0 = disabled, or a size like 24GB.", textInput("max_resident_mem", "auto · 0 · e.g. 24GB")),
+    settingRow("Wired margin (GiB)", "How far a memory plan may go under the GPU wired limit — empty = engine default (8).", numInput("wired_margin_gib", { min: 2, max: 32, placeholder: "8" })),
+    h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "RUNTIME"),
+    settingRow("Warmup", "Compile Metal kernels before a model reports ready (full) or skip the eager warmup (skip). Empty = engine default (eager).", selectInput("warmup", "Eager · Default", [["full", "Full — kernels before ready"], ["skip", "Skip the eager warmup"]])),
+    settingRow("Prefill chunk", "Max tokens per prefill batch — empty = engine default (auto-shrinks when memory is tight). Lower = smaller compute buffers.", numInput("prefill_chunk", { min: 1, placeholder: "auto" })),
+    settingRow("Request timeout (s)", "Abort a request after N seconds without a token — empty = engine default (300), 0 = never.", numInput("timeout", { min: 0, placeholder: "300" })),
+    settingRow("Default max tokens", "Generation cap when the client omits max_tokens — the engine default is 100 (low). Empty = keep 100.", numInput("max_tokens", { min: 1, placeholder: "100" })),
+    settingRow("Log level", "Engine log verbosity.", selectInput("log_level", "info · Default", [["warn", "warn"], ["error", "error"], ["debug", "debug"]])),
+    settingRow("Max resident models", "How many models stay loaded in memory at once — empty = engine default (3).", numInput("max_resident_models", { min: 1, placeholder: "3" })),
+    settingRow("Prefix cache entries", "LRU capacity of the hot prefix cache (KV reuse across prompts) — empty = engine default (32), 0 = no reuse.", numInput("prefix_cache_entries", { min: 0, placeholder: "32" })),
+  );
+
   // Allow downloads
   const saved = await (async () => {
     try { return await API.launchOptions(); } catch { return {}; }
@@ -468,14 +522,38 @@ async function engineSection() {
   };
   dlRow.append(dlToggle);
 
-  return h("div", {},
-    portCard,
-    splashCard,
-    mlxCard,
-    h("div", { class: "settings-card", style: "margin-bottom:0.75rem" }, dlRow),
-    h("p", { class: "muted", style: "font-size:0.75rem;margin:0 0 0.5rem" },
-      "The Splash runtime used to load models (`splash serve --model-dir … --draft-model …`). Accepts the `splash` launcher, install/launcher.py, the engine binary, the runtime root, or Splash.app — the runtime's launcher prepares the model and spawns the engine."),
-  );
+  // the Engine section splits into 3 tabs: General (common knobs),
+  // Splash (its card trio) and MLX-serve (install + engine options)
+  const dlCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" }, dlRow);
+  const splashNote = h("p", { class: "muted", style: "font-size:0.75rem;margin:0 0 0.5rem" },
+    "The Splash runtime used to load models (`splash serve --model-dir … --draft-model …`). Accepts the `splash` launcher, install/launcher.py, the engine binary, the runtime root, or Splash.app — the runtime's launcher prepares the model and spawns the engine.");
+  const tabs = h("div", { class: "row", style: "gap:6px;margin-bottom:0.75rem" });
+  const tabBody = h("div", {});
+  type EngineTab = "general" | "splash" | "mlx-serve";
+  let tab: EngineTab = "general";
+  const TABS: { id: EngineTab; label: string }[] = [
+    { id: "general", label: "General" },
+    { id: "splash", label: "Splash" },
+    { id: "mlx-serve", label: "MLX-serve" },
+  ];
+  const renderTabBody = () => {
+    if (tab === "general") tabBody.replaceChildren(portCard, dlCard);
+    else if (tab === "splash") tabBody.replaceChildren(splashCard, splashNote);
+    else tabBody.replaceChildren(mlxCard, mlxOptionsCard);
+  };
+  const renderTabs = () => {
+    tabs.replaceChildren(...TABS.map((t) =>
+      h("button", {
+        class: `tab${t.id === tab ? " tab-active" : ""}`,
+        role: "tab",
+        "aria-selected": t.id === tab ? "true" : "false",
+        onclick: () => { tab = t.id; renderTabs(); renderTabBody(); },
+      }, t.label)));
+  };
+  renderTabs();
+  renderTabBody();
+
+  return h("div", {}, tabs, tabBody);
 }
 
 async function networkSection() {

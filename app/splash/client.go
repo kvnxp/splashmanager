@@ -775,6 +775,25 @@ var physicalRAM = sync.OnceValues(func() (int64, error) {
 
 // ProcessEngineKind is the engine kind of the running attempt ("" when
 // nothing runs) — the dashboard keys its metrics view off it.
+// MlxOptions returns the mlx-serve engine-level options map (Settings →
+// Engine → MLX-serve; {} when unset).
+func (a API) MlxOptions() (map[string]string, error) {
+	st, err := a.store()
+	if err != nil {
+		return nil, err
+	}
+	return st.MLXOptions(), nil
+}
+
+// SetMlxOptions persists the mlx-serve engine-level options map.
+func (a API) SetMlxOptions(o map[string]string) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	return st.SetMLXOptions(o)
+}
+
 func (a API) ProcessEngineKind() string {
 	a.svc.mu.RLock()
 	pm := a.svc.pm
