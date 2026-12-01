@@ -336,8 +336,10 @@ type Choice = { label: string; value: string };
 // Dropdown with standard presets plus a "Custom…" option that reveals a
 // free-text input — the official choice pattern (app-ui.md). defaultLabel
 // names the engine default in the first (omit-flag) option, e.g.
-// "After 10 minutes · Default".
-function choiceField(saved: unknown, choices: Choice[], placeholder: string, allowDefault: boolean, defaultLabel?: string): { input: HTMLElement; read: () => string } {
+// "After 10 minutes · Default". onchange fires on both the select and the
+// custom input (change event, so typing does not save per keystroke) — the
+// model modal uses it for auto-save.
+function choiceField(saved: unknown, choices: Choice[], placeholder: string, allowDefault: boolean, defaultLabel?: string, onchange?: () => void): { input: HTMLElement; read: () => string } {
   const savedStr = saved != null ? String(saved) : "";
   const isPreset = choices.some((c) => c.value === savedStr);
   const sel = h("select", { class: "select" },
@@ -353,7 +355,11 @@ function choiceField(saved: unknown, choices: Choice[], placeholder: string, all
   else if (allowDefault) sel.value = "";
   else sel.value = choices[0]?.value ?? "";
   custom.hidden = sel.value !== "__custom";
-  sel.onchange = () => { custom.hidden = sel.value !== "__custom"; };
+  sel.onchange = () => {
+    custom.hidden = sel.value !== "__custom";
+    onchange?.();
+  };
+  custom.onchange = () => onchange?.();
 
   const read = () => (sel.value === "__custom" ? custom.value.trim() : sel.value);
   return { input: h("div", { class: "choice-field" }, sel, custom), read };
@@ -473,6 +479,47 @@ async function detailModal(m: Model) {
   let draftPath = typeof flags.draft_path === "string" ? flags.draft_path : "";
   const draftLabel = () => draftPath || "Family default — the released draft from the Hugging Face cache.";
 
+  // auto-save: every control writes its own change through — no Save button.
+  // collectFlags overlays the field reads onto the stored override (unknown
+  // keys survive); a field back at Default removes its key (engine default).
+  const collectFlags = (): Record<string, unknown> => {
+    const next: Record<string, unknown> = { ...flags };
+    const set = (k: string, v: string) => {
+      if (v) next[k] = v; else delete next[k];
+    };
+    set("max_context", ctx.read());
+    set("idle_release", idleRelease.read());
+    set("kv_format", kvFormat.read());
+    set("state_format", stateFormat.read());
+    set("expert_memory", expert.read());
+    set("ple_memory", ple.read());
+    set("draft_path", draftPath);
+    set("engine", engine.read());
+    set("model_type", mtype.read());
+    return next;
+  };
+  const autoSave = async () => {
+    const next = collectFlags();
+    try {
+      await API.setOverride(m.id, next);
+      flags = next;
+      Toast("Options saved");
+    } catch (e) { alert(String(e)); }
+  };
+
+  // wire the auto-save to every control (defined above): the select keeps
+  // its own change handler (custom-visibility toggle) — chain autoSave
+  // after it; the custom text input saves on change (blur)
+  for (const f of [ctx, idleRelease, kvFormat, stateFormat, expert, ple, engine, mtype]) {
+    const selEl = f.input.querySelector("select") as HTMLSelectElement | null;
+    if (selEl) {
+      const prev = selEl.onchange;
+      selEl.onchange = (ev) => { prev?.call(selEl, ev); void autoSave(); };
+    }
+    const customEl = f.input.querySelector("input") as HTMLInputElement | null;
+    if (customEl) customEl.onchange = () => { void autoSave(); };
+  }
+
   const body = h(
     "div",
     {},
@@ -560,19 +607,6 @@ async function detailModal(m: Model) {
       h("dt", {}, "PLe memory", infoTip("PLe memory", "PLE n-gram table RAM (Qwen3.8-Flash-Next). Default = engine default; Custom = exact bytes.")), h("dd", {}, ple.input),
     ),
     h("div", { class: "row", style: "margin-top:14px" },
-      h("button", { class: "btn", onclick: async () => {
-        const flagsNext: Record<string, unknown> = {};
-        if (ctx.read()) flagsNext.max_context = ctx.read();
-        if (idleRelease.read()) flagsNext.idle_release = idleRelease.read();
-        if (kvFormat.read()) flagsNext.kv_format = kvFormat.read();
-        if (stateFormat.read()) flagsNext.state_format = stateFormat.read();
-        if (expert.read()) flagsNext.expert_memory = expert.read();
-        if (ple.read()) flagsNext.ple_memory = ple.read();
-        if (draftPath) flagsNext.draft_path = draftPath;
-        if (engine.read()) flagsNext.engine = engine.read();
-        if (mtype.read()) flagsNext.model_type = mtype.read();
-        await API.setOverride(m.id, flagsNext);
-      } }, "Save options"),
       h("button", { class: "btn btn-primary", onclick: async () => {
         try { await API.loadModel(m.id); m2.close(); } catch (e) { alert(String(e)); }
       } }, "Load"),
