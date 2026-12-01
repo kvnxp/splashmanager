@@ -322,7 +322,7 @@ func inspectGGUF(path string) *Model {
 	if id == "" {
 		id = strings.TrimSuffix(filepath.Base(path), ".gguf")
 	}
-	m := &Model{Path: filepath.Dir(path), Format: "gguf", ID: id, Family: ggufFamily(kvs), Quant: ggufQuant(path, kvs)}
+	m := &Model{Path: filepath.Dir(path), Format: "gguf", ID: id, Family: ggufFamily(kvs), Quant: ggufQuant(path, kvs), Size: dirSize(filepath.Dir(path))}
 	return m
 }
 
