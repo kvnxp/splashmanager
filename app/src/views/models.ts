@@ -475,11 +475,29 @@ async function detailModal(m: Model) {
   // auto/off) — Default omits the flag (engine default), Custom is bytes.
   const expert = choiceField(flags.expert_memory, [], "e.g. 4294967296", true, "Engine default");
   const ple = choiceField(flags.ple_memory, [], "e.g. 4294967296", true, "Engine default");
-  const engineVal = (await API.getEngineOverride(m.id).catch(() => "")) || "splash";
-  const engine = choiceField(engineVal, [
-    { value: "splash", label: "Splash" },
-    { value: "mlx-serve", label: "MLX-serve" },
-  ], "engine kind", true, "Auto · Default");
+  // Engine options follow the model's format: Splash serves MLX models,
+  // MLX-serve serves MLX and GGUF, llama.cpp serves GGUF only. A stored
+  // engine outside the format's list stays visible (correctable). The
+  // effective engine (what the load will actually use) resolves Auto to
+  // the format's default.
+  const engineVal = await API.getEngineOverride(m.id).catch(() => "");
+  const ENGINE_LABELS: Record<string, string> = { "splash": "Splash", "mlx-serve": "MLX-serve", "llama-cpp": "llama.cpp" };
+  const engineChoices = m.format === "gguf"
+    ? [
+        { value: "mlx-serve", label: "MLX-serve" },
+        { value: "llama-cpp", label: "llama.cpp" },
+      ]
+    : [
+        { value: "splash", label: "Splash" },
+        { value: "mlx-serve", label: "MLX-serve" },
+      ];
+  if (engineVal && !engineChoices.some((c) => c.value === engineVal)) {
+    engineChoices.unshift({ value: engineVal, label: ENGINE_LABELS[engineVal] ?? engineVal });
+  }
+  const engine = choiceField(engineVal, engineChoices, "engine kind", true, "Auto · Default");
+  // what Auto resolves to: the GGUF default is mlx-serve (its --engine auto
+  // routes .gguf), everything else falls to the general default (splash)
+  const effEngine = () => engine.read() || (m.format === "gguf" ? "mlx-serve" : "splash");
   const typeVal = (await API.getModelType(m.id).catch(() => ""));
   const mtype = choiceField(typeVal, [
     { value: "llm", label: "LLM" },
@@ -646,7 +664,7 @@ async function detailModal(m: Model) {
   const estimateLine = h("div", { class: "muted", style: "font-size:0.75rem;margin-top:4px" });
   const GB = (n: number) => `${(n / 1073741824).toFixed(1)} GB`;
   const kvBytesPerElem = () => {
-    if (engine.read() === "mlx-serve") {
+    if (effEngine() === "mlx-serve") {
       const q = kvQuant.read();
       if (q === "8") return 1.0625; // llama.cpp/mlx 8-bit block: 34 B per 32 elems
       if (q === "4") return 0.5625; // 4-bit block: 0.5625 B per elem
@@ -665,7 +683,7 @@ async function detailModal(m: Model) {
     const ctxStr = ctx.read();
     const nativeCtx = meta.native_ctx > 0 ? meta.native_ctx : 4096;
     const ctxTokens = /^\d+$/.test(ctxStr) ? parseInt(ctxStr, 10) : nativeCtx;
-    const seqs = engine.read() === "mlx-serve" && m.format === "gguf" ? 4 : 1;
+    const seqs = effEngine() === "mlx-serve" && m.format === "gguf" ? 4 : 1;
     // per layer: 2 (K+V) × kv_heads × key_len × bytes/elem — scaled by
     // layers, context tokens and sequences (conservative: models with
     // sliding-window layers overestimate, which is the safe side)
@@ -715,7 +733,7 @@ async function detailModal(m: Model) {
       h("div", { class: "setting-row", style: "align-items:flex-start" },
         h("div", { class: "setting-text" },
           h("div", { class: "setting-title" }, "Engine"),
-          h("div", { class: "setting-desc" }, "Auto = the general default engine first, falling back to the next installed engine when one fails. Picking Splash or MLX-serve pins this model — a pinned engine that fails fails the load (no fallback).")),
+          h("div", { class: "setting-desc" }, "Engines follow the model format: Splash serves MLX, MLX-serve serves MLX and GGUF, llama.cpp serves GGUF. Auto = the format's default engine first, falling back to the next installed engine when one fails; picking a specific engine pins it (a pinned failure fails the load).")),
         h("div", { class: "setting-control" }, engine.input),
       ),
       h("div", { "data-field": "model_type", class: "setting-row", style: "align-items:flex-start" },
@@ -818,8 +836,8 @@ async function detailModal(m: Model) {
   // their gate (kv_attn_mode needs a quant mode, embedding_max_length
   // needs the embeddings type, gguf_engine needs a gguf model)
   const updateVisibility = () => {
-    const mlx = engine.read() === "mlx-serve";
-    const lcpp = engine.read() === "llama-cpp";
+    const mlx = effEngine() === "mlx-serve";
+    const lcpp = effEngine() === "llama-cpp";
     const show = (k: string, on: boolean) => {
       body.querySelectorAll(`[data-field="${k}"]`).forEach((el) => { (el as HTMLElement).style.display = on ? "" : "none"; });
     };
