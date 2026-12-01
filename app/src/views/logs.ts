@@ -17,7 +17,10 @@ events.logLine.on((l) => {
 export function LogsView(): HTMLElement {
   const pre = h("div", { class: "log-view" });
   let source: Source = "all";
-  let cleared = false; // Clear view: stay empty; new lines only, no history reload
+  // Clear view pauses the stream: the engines emit lines continuously
+  // (RSS/memory every few seconds), so a plain empty would refill instantly
+  // and look broken. Paused drops live lines until Resume.
+  let paused = false;
   let shown: Line[] = []; // the lines currently displayed — Copy takes these
 
   const lineEl = (l: Line) =>
@@ -36,7 +39,7 @@ export function LogsView(): HTMLElement {
     } catch (e) {
       recent = [{ source: "app", at: "--:--:--", text: "(failed to load recent logs: " + String(e) + ")" }];
     }
-    if (cleared) return; // the view was cleared while loading
+    if (paused) return; // the view is paused while loading
     shown = recent.filter(match);
     pre.replaceChildren(...shown.map(lineEl));
     if (shown.length === 0) {
@@ -48,7 +51,7 @@ export function LogsView(): HTMLElement {
   };
 
   const append = (l: Line) => {
-    if (!match(l)) return;
+    if (paused || !match(l)) return;
     shown.push(l);
     pre.append(lineEl(l));
     pre.scrollTop = pre.scrollHeight;
@@ -88,7 +91,7 @@ export function LogsView(): HTMLElement {
           class: `btn ${s === source ? "btn-primary" : ""}`,
           onclick: () => {
             source = s;
-            cleared = false; // an explicit filter change reloads history
+            paused = false; // an explicit filter change reloads history and resumes
             renderFilters();
             void init();
           },
@@ -96,11 +99,22 @@ export function LogsView(): HTMLElement {
       ),
       h("div", { style: "flex:1" }),
       h("button", { class: "btn", onclick: () => { void copyLogs(); } }, "Copy"),
-      h("button", { class: "btn", onclick: () => {
-        cleared = true;
-        shown = [];
-        pre.replaceChildren();
-      } }, "Clear view"),
+      h("button", {
+        class: `btn ${paused ? "btn-primary" : ""}`,
+        onclick: () => {
+          if (paused) {
+            paused = false; // resume: reload history and stream live again
+          } else {
+            paused = true; // clear: empty now, drop live lines until resumed
+            shown = [];
+            pre.replaceChildren(
+              lineEl({ source: "app", at: "--:--:--", text: "(paused — click Resume live to continue)" }),
+            );
+          }
+          renderFilters();
+          if (!paused) void init();
+        },
+      }, paused ? "Resume live" : "Clear view"),
     );
   };
 
