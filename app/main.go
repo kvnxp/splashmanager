@@ -79,6 +79,7 @@ func main() {
 	relay := apiserver.New(st, svc.RelayBase)
 	relay.SetLogSink(logs.Push)
 	relay.SetAutoLoad(svc.AutoLoad)
+	relay.SetEngineModelID(svc.EngineModelID)
 	// The web UI (served at the relay's root) calls these same methods over
 	// the network bridge.
 	relay.RPC().Register("API", svc.API())

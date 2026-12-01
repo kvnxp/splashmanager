@@ -1,6 +1,7 @@
 package splash
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -39,9 +40,24 @@ func NewSplashClient(base string) *SplashClient {
 }
 
 func (c *SplashClient) do(ctx context.Context, path string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
+	return c.doMethod(ctx, http.MethodGet, path, nil, out)
+}
+
+func (c *SplashClient) doMethod(ctx context.Context, method, path string, payload any, out any) error {
+	var rd io.Reader
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
 	if err != nil {
 		return err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -64,6 +80,16 @@ func (c *SplashClient) do(ctx context.Context, path string, out any) error {
 // Health returns nil when Splash answers /health.
 func (c *SplashClient) Health(ctx context.Context) error {
 	return c.do(ctx, "/health", nil)
+}
+
+// LoadModelByPath asks a headless engine to load the model at path —
+// mlx-serve discovers nothing from a model dir (its --model-dir expects a
+// parent of model dirs), so MLX and GGUF models load by path via
+// POST /v1/load-model. The POST blocks until the load completes; the
+// engine-side model id is the path's basename (verified against the live
+// engine).
+func (c *SplashClient) LoadModelByPath(ctx context.Context, path string) error {
+	return c.doMethod(ctx, http.MethodPost, "/v1/load-model", map[string]string{"model": path}, nil)
 }
 
 // Status returns the typed /status snapshot.
@@ -1129,6 +1155,25 @@ func (s *Service) markReady() {
 // is (being) served and the request can be proxied; otherwise reason is the
 // 503 body text and retry says whether a Retry-After helps (the load is in
 // flight). A model that is loaded but different is NOT switched on demand.
+// EngineModelID maps an app registry id to the managed engine's own id for
+// a currently loaded model — mlx-serve names the loaded model by its
+// directory's basename; splash keeps local/<id>. "" = no mapping (the
+// splash namespace applies).
+func (s *Service) EngineModelID(appID string) string {
+	s.mu.RLock()
+	pm := s.pm
+	s.mu.RUnlock()
+	if pm == nil {
+		return ""
+	}
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	if pm.loadID == appID && pm.curKind == EngineMLXServe && pm.engineID != "" {
+		return pm.engineID
+	}
+	return ""
+}
+
 func (s *Service) AutoLoad(modelID string) (string, bool) {
 	s.mu.RLock()
 	pm, st := s.pm, s.st

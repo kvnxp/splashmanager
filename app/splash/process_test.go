@@ -257,7 +257,15 @@ func TestLoadModelFallsBackToMLXServe(t *testing.T) {
 	if err := st.UpsertModel(store.Model{ID: "m1", Path: filepath.Join(t.TempDir(), "m1")}); err != nil {
 		t.Fatal(err)
 	}
-	s := NewService("http://127.0.0.1:8000")
+	// a free port: the load probe must not hit a real engine listening on
+	// a well-known port (the machine may be running one)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, free, _ := net.SplitHostPort(ln.Addr().String())
+	ln.Close()
+	s := NewService("http://127.0.0.1:" + free)
 	s.SetStore(st)
 	pm := s.pm
 

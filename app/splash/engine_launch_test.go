@@ -35,11 +35,17 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 	}
 	joined := strings.Join(plan.Args, " ")
 	for _, want := range []string{
-		"serve --model-dir /models/qwen3.6 --port 8123 --max-tokens 512 --ctx-size 32768",
+		"serve --host 127.0.0.1 --port 8123 --max-tokens 512 --ctx-size 32768",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in %q", want, joined)
 		}
+	}
+	// the model dir is NOT passed: mlx-serve discovers models as siblings of
+	// a --model-dir parent, so a model dir discovers nothing — the model
+	// loads by path via /v1/load-model after the server listens
+	if strings.Contains(joined, "--model-dir") {
+		t.Errorf("headless launch must not pass --model-dir: %q", joined)
 	}
 	if !strings.Contains(plan.Env[0], "DYLD_LIBRARY_PATH="+filepath.Join(filepath.Dir(bin), "lib")) {
 		t.Fatalf("env: %v", plan.Env)

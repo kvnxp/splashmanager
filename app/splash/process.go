@@ -59,6 +59,7 @@ type ProcessManager struct {
 	// engine fallback: the load walks the chain when an engine gives up
 	chain    []EngineKind   // remaining candidates, preferred first
 	curKind  EngineKind     // kind of the running attempt
+	engineID string         // the engine's own id for the loaded model (mlx-serve: the dir basename)
 	tried    []string       // per-engine skip/failure notes for the final error
 	pendPath string         // model dir of the pending load
 	pendOvr  map[string]any // per-model flags of the pending load
@@ -273,7 +274,7 @@ func (p *ProcessManager) startChain() bool {
 			p.mu.Unlock()
 			continue
 		}
-		p.launchPlan(kind, plan, modelID, seq)
+		p.launchPlan(kind, plan, modelID, modelPath, port, seq)
 		return true
 	}
 }
@@ -281,14 +282,16 @@ func (p *ProcessManager) startChain() bool {
 // launchPlan installs a resolved launch plan as the running attempt: state
 // resets, a fresh dead channel and the supervision goroutine. seq is the
 // stop() generation the decision was made under — a stop in between
-// discards the launch.
-func (p *ProcessManager) launchPlan(kind EngineKind, plan EngineLaunch, modelID string, seq int) {
+// discards the launch. mlx-serve attempts also start the load-by-path
+// sequence: the headless server loads the model via /v1/load-model.
+func (p *ProcessManager) launchPlan(kind EngineKind, plan EngineLaunch, modelID, modelPath string, port int, seq int) {
 	p.mu.Lock()
 	if p.loadID != modelID || p.stopSeq != seq {
 		p.mu.Unlock()
 		return
 	}
 	p.curKind = kind
+	p.engineID = ""
 	p.status = "starting"
 	p.lastErr = ""
 	p.stage, p.warmN, p.warmM = "starting", 0, 0
@@ -300,6 +303,86 @@ func (p *ProcessManager) launchPlan(kind EngineKind, plan EngineLaunch, modelID 
 	p.mu.Unlock()
 
 	go p.run(plan.Bin, plan.Args, plan.Env, deadCh, ctx, quit)
+	if kind == EngineMLXServe {
+		go p.loadMLXModel(ctx, quit, modelID, modelPath, port, seq)
+	}
+}
+
+// loadMLXModel runs the mlx-serve load sequence for the attempt: wait for
+// the server to listen, then load the model by path via /v1/load-model
+// (verified against the live engine: the POST blocks until the weights are
+// resident, and the engine-side model id is the path's basename). Success
+// records the engine id and flips the attempt ready; failure stops the
+// server and hands the load to the next engine in the chain.
+func (p *ProcessManager) loadMLXModel(ctx context.Context, quit chan struct{}, modelID, modelPath string, port int, seq int) {
+	// wait for the server to listen (mlx-serve binds quickly; 30 s is ample)
+	waitCtx, waitCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer waitCancel()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-quit:
+			return
+		default:
+		}
+		hctx, hcancel := context.WithTimeout(waitCtx, 2*time.Second)
+		err := p.svc.client.Health(hctx)
+		hcancel()
+		if err == nil {
+			break
+		}
+		if waitCtx.Err() != nil {
+			if ctx.Err() == nil {
+				p.logf("mlx-serve did not start listening: %v", waitCtx.Err())
+				p.loadFailed(modelID, seq)
+			}
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+
+	// the load itself: big MLX/GGUF models take minutes — 15 min budget
+	loadCtx, loadCancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer loadCancel()
+	if err := p.svc.client.LoadModelByPath(loadCtx, modelPath); err != nil {
+		if ctx.Err() != nil {
+			return // stopped/unloaded while loading — not an engine failure
+		}
+		p.logf("mlx-serve failed to load %s: %v", modelPath, err)
+		p.loadFailed(modelID, seq)
+		return
+	}
+	engineID := filepath.Base(modelPath)
+	p.mu.Lock()
+	if p.loadID != modelID || p.stopSeq != seq {
+		p.mu.Unlock()
+		return
+	}
+	p.engineID = engineID
+	p.mu.Unlock()
+	p.logf("mlx-serve loaded %s — serving as %q", modelPath, engineID)
+	p.SetReady()
+}
+
+// loadFailed marks the attempt failed and hands the load to the next engine
+// in the fallback chain (the running server is dead weight — stop it first).
+func (p *ProcessManager) loadFailed(modelID string, seq int) {
+	p.mu.Lock()
+	p.status = "failed"
+	p.lastErr = "mlx-serve load failed"
+	p.mu.Unlock()
+	p.stop() // bumps stopSeq — the next launch reads its own generation
+	time.Sleep(500 * time.Millisecond)
+	if !p.startChain() {
+		p.mu.Lock()
+		if p.loadID == modelID {
+			p.status = "failed"
+			p.lastErr = "all engines failed for " + modelID + " — " + p.triedSnapshot()
+		}
+		p.mu.Unlock()
+		p.logf("all engines failed for %s — %s", modelID, p.triedSnapshot())
+	}
 }
 
 // engineBinPath is the executable the given kind runs: the splash runtime

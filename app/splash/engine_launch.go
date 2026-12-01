@@ -43,15 +43,18 @@ func launchEngine(kind EngineKind, binPath, modelID, modelPath string, overrideF
 	}
 }
 
-// launchMLXServe builds the mlx-serve serve argv for a model directory. The
-// native binary takes the subcommand `serve`, discovers the model dir and
-// binds its own HTTP server on the port; its dylibs live in <dir>/lib.
+// launchMLXServe builds the mlx-serve serve argv. The server starts
+// headless — `--model-dir <model>` is the wrong shape (mlx-serve discovers
+// model dirs as siblings of a --model-dir parent, so a model dir discovers
+// 0); the model loads by path via /v1/load-model after the server listens.
+// It binds loopback (the engine defaults to 0.0.0.0 — LAN-wide); its dylibs
+// live in <dir>/lib.
 func launchMLXServe(binPath, modelPath string, overrideFlags map[string]any, launchOpts map[string]string, port int) EngineLaunch {
 	env := []string{}
 	if binPath != "" {
 		env = append(env, "DYLD_LIBRARY_PATH="+filepath.Join(filepath.Dir(binPath), "lib"))
 	}
-	args := []string{"serve", "--model-dir", modelPath, "--port", strconv.Itoa(port)}
+	args := []string{"serve", "--host", "127.0.0.1", "--port", strconv.Itoa(port)}
 	// mlx-serve flags the app maps today (docs/mlx-serve.md): the generation
 	// ceiling and the context ceiling; unknown keys are not passed.
 	if v := stringDefault(overrideFlags["max_tokens"], launchOpts["max_tokens"]); v != "" {

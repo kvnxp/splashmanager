@@ -39,6 +39,7 @@ type Server struct {
 	implURL func() string // current Splash base URL
 	logs    func(source, line string) // request log sink, optional
 	autoLoad func(modelID string) (reason string, retry bool) // load-on-demand
+	engineModelID func(appID string) string // the managed engine's own id for a loaded model (mlx-serve); "" = splash namespace
 	rpc     *RPC // bridge calls for the web UI
 	hub     *Hub // web UI event fan-out
 
@@ -54,6 +55,12 @@ func (s *Server) SetLogSink(fn func(source, line string)) { s.logs = fn }
 
 // SetAutoLoad registers the load-on-demand hook (splash.Service.AutoLoad).
 func (s *Server) SetAutoLoad(fn func(modelID string) (string, bool)) { s.autoLoad = fn }
+
+// SetEngineModelID registers the app-id → engine-id hook: when the managed
+// engine is mlx-serve and a model is loaded, generation requests must name
+// it by the engine's own id (the loaded path's basename), not Splash's
+// local/<id> namespace.
+func (s *Server) SetEngineModelID(fn func(appID string) string) { s.engineModelID = fn }
 
 // New builds the relay. implURL returns the live Splash base URL.
 func New(st *store.Store, implURL func() string) *Server {
@@ -337,13 +344,24 @@ func (s *Server) applyProfile(r *http.Request) (modelID string) {
 		return
 	}
 	modelID, _ = obj["model"].(string)
-	// the engine serves the app's models as local/<registry id>, but
-	// /v1/models advertises the bare id — map it back so the listed name
-	// works in generation
-	rewrote := modelID != "" && !strings.HasPrefix(modelID, "local/")
-	if rewrote {
-		obj["model"] = "local/" + modelID
+	// the managed engine speaks one of two namespaces: Splash serves the
+	// app's models as local/<registry id>, mlx-serve by the loaded path's
+	// basename (the engineModelID hook knows which one is live) — map the
+	// request's model to whichever the engine knows
+	engineID := ""
+	if modelID != "" && s.engineModelID != nil {
+		engineID = s.engineModelID(modelID)
 	}
+	var rewroteTo string
+	switch {
+	case engineID != "":
+		obj["model"] = engineID
+		rewroteTo = engineID
+	case modelID != "" && !strings.HasPrefix(modelID, "local/"):
+		obj["model"] = "local/" + modelID
+		rewroteTo = "local/" + modelID
+	}
+	rewrote := rewroteTo != ""
 	injected := []string{}
 	if prof, err := s.st.ProfileForModel(modelID); err == nil && len(prof.Fields) > 0 {
 		anthropic := strings.HasPrefix(r.URL.Path, "/v1/messages")
@@ -375,7 +393,7 @@ func (s *Server) applyProfile(r *http.Request) (modelID string) {
 	r.Header.Set("Content-Length", strconv.Itoa(len(newBody)))
 	if s.logs != nil {
 		if rewrote {
-			s.logs("api", fmt.Sprintf("model %s → local/%s", modelID, modelID))
+			s.logs("api", fmt.Sprintf("model %s → %s", modelID, rewroteTo))
 		}
 		if len(injected) > 0 {
 			s.logs("api", fmt.Sprintf("profile → %s (%s)", modelID, strings.Join(injected, ", ")))
