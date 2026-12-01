@@ -335,7 +335,7 @@ func (p *ProcessManager) loadMLXModel(ctx context.Context, quit chan struct{}, m
 		if waitCtx.Err() != nil {
 			if ctx.Err() == nil {
 				p.logf("mlx-serve did not start listening: %v", waitCtx.Err())
-				p.loadFailed(modelID, seq)
+				p.loadFailed(modelID, "the server never started listening")
 			}
 			return
 		}
@@ -350,7 +350,7 @@ func (p *ProcessManager) loadMLXModel(ctx context.Context, quit chan struct{}, m
 			return // stopped/unloaded while loading — not an engine failure
 		}
 		p.logf("mlx-serve failed to load %s: %v", modelPath, err)
-		p.loadFailed(modelID, seq)
+		p.loadFailed(modelID, err.Error())
 		return
 	}
 	engineID := filepath.Base(modelPath)
@@ -367,12 +367,23 @@ func (p *ProcessManager) loadMLXModel(ctx context.Context, quit chan struct{}, m
 
 // loadFailed marks the attempt failed and hands the load to the next engine
 // in the fallback chain (the running server is dead weight — stop it first).
-func (p *ProcessManager) loadFailed(modelID string, seq int) {
+// detail is the real error text: it lands in lastErr (the UI's error modal
+// reads it) and in the tried notes (the exhausted summary carries it). The
+// failed status is restored right after the stop so the UI's watcher —
+// polling every 500 ms — cannot miss the failure in the stopped window.
+func (p *ProcessManager) loadFailed(modelID string, detail string) {
 	p.mu.Lock()
 	p.status = "failed"
-	p.lastErr = "mlx-serve load failed"
+	p.lastErr = "mlx-serve load failed: " + detail
+	p.tried = append(p.tried, "mlx-serve: load failed — "+detail)
 	p.mu.Unlock()
+	p.logf("mlx-serve load failed: %s", detail)
 	p.stop() // bumps stopSeq — the next launch reads its own generation
+	p.mu.Lock()
+	if p.loadID == modelID {
+		p.status = "failed" // stay visibly failed through the handoff window
+	}
+	p.mu.Unlock()
 	time.Sleep(500 * time.Millisecond)
 	if !p.startChain() {
 		p.mu.Lock()

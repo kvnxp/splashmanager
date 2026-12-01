@@ -69,8 +69,10 @@ async function doLoad(m: Model) {
     void refreshStateNow(); // don't wait up to 2 s for the next poll tick
     Toast(`Loading ${m.id}…`);
     // watch the process directly: the poll events can miss a short-lived
-    // "failed" state, and a launch error must always surface as a modal
-    for (let i = 0; i < 240; i++) {
+    // "failed" state, and a launch or load error must always surface as a
+    // modal. No time cap — big models load for minutes; the loop ends on
+    // ready/failed/stopped.
+    for (;;) {
       await new Promise((r) => setTimeout(r, 500));
       const st = await API.processStatus();
       if (st === "ready") return; // up and serving
@@ -79,7 +81,15 @@ async function doLoad(m: Model) {
         errorModal(`Loading failed — ${m.id}`, tail, "Full engine output is in Logs.");
         return;
       }
-      if (st === "stopped") return; // unloaded meanwhile
+      if (st === "stopped") {
+        // a failed attempt hands off through a brief stopped window; if an
+        // error was recorded, this stop is that failure — not an unload
+        const tail = (await API.processError()).trim();
+        if (tail) {
+          errorModal(`Loading failed — ${m.id}`, tail, "Full engine output is in Logs.");
+        }
+        return;
+      }
     }
   } catch (e) {
     errorModal(`Load failed — ${m.id}`, String(e), "Full engine output is in Logs.");
@@ -608,7 +618,10 @@ async function detailModal(m: Model) {
     ),
     h("div", { class: "row", style: "margin-top:14px" },
       h("button", { class: "btn btn-primary", onclick: async () => {
-        try { await API.loadModel(m.id); m2.close(); } catch (e) { alert(String(e)); }
+        // the same watched flow as the row's Load: progress and errors
+        // surface on the model row / error modal, not a silent close
+        m2.close();
+        await doLoad(m);
       } }, "Load"),
       h("button", { class: "btn btn-danger", onclick: async () => {
         try { await API.unloadModel(); m2.close(); } catch (e) { alert(String(e)); }
