@@ -829,6 +829,12 @@ func (a API) ReadEngineInfo() (EngineInfo, error) {
 	}
 	info := EngineInfo{Path: path, Size: fi.Size(), ModTime: fi.ModTime().Format("Jan 2, 2006 15:04"), Kind: string(kind)}
 	real, version := resolveBinary(path)
+	if version == "" && kind == EngineMLXServe {
+		// mlx-serve reports its version itself (docs/mlx-serve.md --version)
+		if dir := filepath.Dir(path); dir != "" {
+			version = probeMLXServeVersion(dir)
+		}
+	}
 	info.Real = real
 	info.Version = version
 	if real != path {

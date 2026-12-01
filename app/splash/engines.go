@@ -186,12 +186,15 @@ func currentEngineVersionFor(kind EngineKind) string {
 // installArchive extracts a release archive into the engines root, makes it
 // current and returns the version.
 func installArchive(archive, versionHint string) (string, error) {
-	return installArchiveIn(archive, versionHint, enginesRoot())
+	return installArchiveIn(archive, versionHint, enginesRoot(), nil)
 }
 
 // installArchiveIn extracts a release archive into one engine kind's root,
-// makes it current and returns the version.
-func installArchiveIn(archive, versionHint, root string) (string, error) {
+// makes it current and returns the version. The version comes from the hint,
+// the archive filename, release.json inside the archive, or — last resort —
+// the probe callback running the extracted engine binary itself (mlx-serve
+// prints its version with --version).
+func installArchiveIn(archive, versionHint, root string, probe func(dir string) string) (string, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
 	}
@@ -204,23 +207,26 @@ func installArchiveIn(archive, versionHint, root string) (string, error) {
 	if version == "" {
 		version = archiveVersion(archive)
 	}
+	staging := filepath.Join(root, fmt.Sprintf("staging-%d", time.Now().UnixNano()))
+	os.RemoveAll(staging)
+	if err := os.MkdirAll(staging, 0o755); err != nil {
+		return "", err
+	}
+	if err := extractTarGz(archive, staging); err != nil {
+		os.RemoveAll(staging)
+		return "", err
+	}
+	quarantineOff(staging)
+	if version == "" && probe != nil {
+		version = probe(staging)
+	}
 	if version == "" {
 		version = fmt.Sprintf("unknown-%d", time.Now().Unix())
 	}
-	partial := filepath.Join(root, version+".partial")
-	os.RemoveAll(partial)
-	if err := os.MkdirAll(partial, 0o755); err != nil {
-		return "", err
-	}
-	if err := extractTarGz(archive, partial); err != nil {
-		os.RemoveAll(partial)
-		return "", err
-	}
-	quarantineOff(partial)
 	final := filepath.Join(root, version)
 	os.RemoveAll(final)
-	if err := os.Rename(partial, final); err != nil {
-		os.RemoveAll(partial)
+	if err := os.Rename(staging, final); err != nil {
+		os.RemoveAll(staging)
 		return "", err
 	}
 	cur := filepath.Join(root, "current")
@@ -229,6 +235,30 @@ func installArchiveIn(archive, versionHint, root string) (string, error) {
 		return "", err
 	}
 	return version, nil
+}
+
+// probeMLXServeVersion runs an extracted mlx-serve binary with --version and
+// returns the version token from its output (docs/mlx-serve.md: it prints
+// the version and exits). Empty when the binary is missing or errors.
+func probeMLXServeVersion(dir string) string {
+	bin := filepath.Join(dir, "mlx-serve")
+	if fi, err := os.Stat(bin); err != nil || fi.IsDir() {
+		return ""
+	}
+	// the binary loads its dylibs from <dir>/lib (docs/mlx-serve.md)
+	cmd := exec.Command(bin, "--version")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "DYLD_LIBRARY_PATH="+filepath.Join(dir, "lib"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	for _, f := range strings.Fields(string(out)) {
+		if strings.ContainsAny(f, "0123456789") {
+			return f
+		}
+	}
+	return ""
 }
 
 // applyCurrentEngine points the app at the current managed Splash engine
@@ -266,7 +296,13 @@ func (a API) InstallEngineFromArchive(archive string) (string, error) {
 // InstallEngineFromArchiveFor installs one engine kind's local release
 // archive and makes it current.
 func (a API) InstallEngineFromArchiveFor(kind EngineKind, archive string) (string, error) {
-	v, err := installArchiveIn(archive, "", enginesRootFor(kind))
+	// local archive installs have no release tag — let mlx-serve report its
+	// own version from the extracted binary (splash archives carry release.json)
+	var probe func(string) string
+	if kind == EngineMLXServe {
+		probe = probeMLXServeVersion
+	}
+	v, err := installArchiveIn(archive, "", enginesRootFor(kind), probe)
 	if err != nil {
 		return "", err
 	}
@@ -417,7 +453,7 @@ func (a API) installWebFor(kind EngineKind, version string) {
 	// version hint so archives without an embedded version (mlx-serve's
 	// fixed-name mlx-serve-bin-macos-arm64.tar.gz) land in a named folder
 	// instead of "unknown-<timestamp>".
-	v, err := installArchiveIn(archive, version, enginesRootFor(kind))
+	v, err := installArchiveIn(archive, version, enginesRootFor(kind), nil)
 	if err != nil {
 		fail(err)
 		return
