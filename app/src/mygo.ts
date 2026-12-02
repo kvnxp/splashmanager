@@ -258,6 +258,16 @@ export interface ModelCaps {
 }
 
 /**
+ * ModelCapsEntry is one model's badge data: vision support and the
+ * configured draft path (the modal's Draft card override).
+ */
+export interface ModelCapsEntry {
+  vision: boolean;
+  mmproj: string;
+  draft: string;
+}
+
+/**
  * ModelEntry is one model from a download provider's list (HuggingFace or
  * ModelScope); the Download view renders it.
  */
@@ -591,13 +601,13 @@ export const API = {
    * Engine → MLX-serve; {} when unset).
    */
   mlxOptions: bind<[], Record<string, string>>("API.MlxOptions", () => []),
-  /**
-   * ModelCapabilities detects what a model can do: GGUF models carry vision
-   * via an mmproj*.gguf next to the weights (llama.cpp loads it from the
-   * model dir automatically); MLX models declare a vision encoder in their
-   * config.json ("vision_config").
-   */
+  /** ModelCapabilities detects one model's capabilities. */
   modelCapabilities: bind<[string], ModelCaps>("API.ModelCapabilities", (id: string) => [id]),
+  /**
+   * ModelCapsBatch returns the badge data for every registry model in one
+   * call — the model list renders an icon per row.
+   */
+  modelCapsBatch: bind<[], Record<string, ModelCapsEntry>>("API.ModelCapsBatch", () => []),
   /**
    * ModelMemoryMeta returns one model's architecture geometry (from the scan:
    * the GGUF header or the MLX config.json) plus the Mac's physical RAM —

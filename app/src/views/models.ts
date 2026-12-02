@@ -6,13 +6,31 @@ import { Toast } from "../components/toast";
 import { editorModal } from "./profiles";
 import type { Profile } from "../mygo";
 import { bytes, stageLabel } from "../format";
-import type { Model, ModelInfo, MemoryMeta } from "../mygo";
+import type { Model, ModelCapsEntry, ModelInfo, MemoryMeta } from "../mygo";
 import { API } from "../mygo";
 
 // isDraft marks a DFlash2 draft (the same pattern the detail modal uses
 // for draft candidates).
 function isDraft(m: Model): boolean {
   return /dflash2|draft/i.test(m.id + " " + m.path);
+}
+
+// capability icons: eye = vision, bolt = draft (speculative speed),
+// layers = MTP draft. Shared by the list rows and the modal badges.
+const CAP_ICONS: Record<string, string> = {
+  eye: '<path d="M2.2 8s2.3-4 5.8-4 5.8 4 5.8 4-2.3 4-5.8 4S2.2 8 2.2 8Z"/><circle cx="8" cy="8" r="1.6"/>',
+  bolt: '<path d="M8.9 1.7 3.2 9h3.3l-.7 5.3 6.1-7.6H8.4Z"/>',
+  layers: '<path d="M8 2.2 14 5.4 8 8.6 2 5.4Z"/><path d="M2 8.6 8 11.8 14 8.6"/><path d="M2 11.8 8 15 14 11.8"/>',
+};
+
+// capIcon renders one bare icon chip (muted, tooltip = what it means).
+function capIcon(name: string, title: string): HTMLElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("class", "cap-svg");
+  svg.innerHTML = CAP_ICONS[name] ?? "";
+  const w = h("span", { class: "muted", title, style: "display:inline-flex;align-items:center" }, svg);
+  return w;
 }
 
 // formatBadge: the model kind at a glance — DFlash2 draft, MLX or GGUF.
@@ -243,12 +261,15 @@ export function ModelsView(): HTMLElement {
   );
 
   const render = async () => {
-    const all = (await API.knownModels()) ?? [];
-    if (all.length === 0) {
+    const [all, capsMap] = await Promise.all([
+      API.knownModels(),
+      API.modelCapsBatch().catch(() => ({}) as Record<string, ModelCapsEntry>),
+    ]);
+    if ((all ?? []).length === 0) {
       list.replaceChildren(h("div", { class: "placeholder" }, "No models. Click the folder button (top right) to add a folder of models, then Rescan."));
       return;
     }
-    const models = all.filter(matches);
+    const models = (all ?? []).filter(matches);
     if (models.length === 0) {
       list.replaceChildren(h("div", { class: "placeholder" }, "No models match the current filter or search."));
       return;
@@ -264,7 +285,19 @@ export function ModelsView(): HTMLElement {
               if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void detailModal(m).then(openModal); }
             },
           },
-          h("div", { class: "model-main" }, h("div", { class: "model-name" }, m.id), h("div", { class: "model-sub muted" }, `${m.family || "unknown family"} · ${m.quant || "—"}`)),
+          h("div", { class: "model-main" },
+            (() => {
+              const c = capsMap?.[m.id];
+              const icons = h("div", { class: "model-name", style: "display:flex;align-items:center;gap:4px;min-width:0" },
+                h("span", { style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, m.id));
+              if (c?.vision) icons.append(capIcon("eye", "vision"));
+              // a model that IS a draft never drafts — no bolt for itself
+              if (c?.draft && !isDraft(m)) {
+                icons.append(capIcon(/dflash2|mtp/i.test(c.draft) ? "layers" : "bolt", `draft: ${c.draft.split("/").pop()}`));
+              }
+              return icons;
+            })(),
+            h("div", { class: "model-sub muted" }, `${m.family || "unknown family"} · ${m.quant || "—"}`)),
           formatBadge(m),
           h("div", { class: "model-side muted" }, bytes(m.size)),
           servedBadge(m),
@@ -801,13 +834,7 @@ async function detailModal(m: Model) {
 
   // capability badges: vision support, draft state, MTP draft — refreshed
   // when the draft changes too (renderCaps runs after the body exists)
-  // capBadge renders one badge with a leading 16-grid stroke icon sized to
-  // the badge text: vision = eye, draft = bolt (speed), MTP = layers.
-  const CAP_ICONS: Record<string, string> = {
-    eye: '<path d="M2.2 8s2.3-4 5.8-4 5.8 4 5.8 4-2.3 4-5.8 4S2.2 8 2.2 8Z"/><circle cx="8" cy="8" r="1.6"/>',
-    bolt: '<path d="M8.9 1.7 3.2 9h3.3l-.7 5.3 6.1-7.6H8.4Z"/>',
-    layers: '<path d="M8 2.2 14 5.4 8 8.6 2 5.4Z"/><path d="M2 8.6 8 11.8 14 8.6"/><path d="M2 11.8 8 15 14 11.8"/>',
-  };
+  // capBadge renders one badge with a leading icon sized to the badge text.
   const capBadge = (icon: string, label: string, tone: string) => {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", "0 0 16 16");

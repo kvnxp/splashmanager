@@ -883,10 +883,47 @@ type ModelCaps struct {
 	Mmproj string `json:"mmproj"` // GGUF vision projector path ("" = none)
 }
 
-// ModelCapabilities detects what a model can do: GGUF models carry vision
-// via an mmproj*.gguf next to the weights (llama.cpp loads it from the
-// model dir automatically); MLX models declare a vision encoder in their
-// config.json ("vision_config").
+// modelCapsFor is the vision detector: GGUF models carry vision via an
+// mmproj*.gguf next to the weights (llama.cpp loads it from the model dir
+// automatically); MLX models declare a vision encoder in their config.json
+// ("vision_config").
+func modelCapsFor(m store.Model) ModelCaps {
+	var caps ModelCaps
+	dir := m.Path
+	if fi, err := os.Stat(dir); err != nil {
+		return caps
+	} else if !fi.IsDir() {
+		dir = filepath.Dir(dir)
+	}
+	if m.Format == "gguf" {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return caps
+		}
+		for _, e := range entries {
+			name := strings.ToLower(e.Name())
+			if strings.Contains(name, "mmproj") && strings.HasSuffix(name, ".gguf") {
+				caps.Vision = true
+				caps.Mmproj = filepath.Join(dir, e.Name())
+				break
+			}
+		}
+		return caps
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	if err != nil {
+		return caps
+	}
+	var cfg map[string]any
+	if json.Unmarshal(b, &cfg) == nil {
+		if _, ok := cfg["vision_config"]; ok {
+			caps.Vision = true
+		}
+	}
+	return caps
+}
+
+// ModelCapabilities detects one model's capabilities.
 func (a API) ModelCapabilities(id string) (ModelCaps, error) {
 	var caps ModelCaps
 	st, err := a.store()
@@ -897,48 +934,45 @@ func (a API) ModelCapabilities(id string) (ModelCaps, error) {
 	if err != nil {
 		return caps, err
 	}
-	var m *store.Model
-	for i := range ms {
-		if ms[i].ID == id {
-			m = &ms[i]
-			break
+	for _, m := range ms {
+		if m.ID == id {
+			return modelCapsFor(m), nil
 		}
 	}
-	if m == nil {
-		return caps, fmt.Errorf("no such model: %s", id)
+	return caps, fmt.Errorf("no such model: %s", id)
+}
+
+// ModelCapsEntry is one model's badge data: vision support and the
+// configured draft path (the modal's Draft card override).
+type ModelCapsEntry struct {
+	Vision bool   `json:"vision"`
+	Mmproj string `json:"mmproj"`
+	Draft  string `json:"draft"`
+}
+
+// ModelCapsBatch returns the badge data for every registry model in one
+// call — the model list renders an icon per row.
+func (a API) ModelCapsBatch() (map[string]ModelCapsEntry, error) {
+	st, err := a.store()
+	if err != nil {
+		return nil, err
 	}
-	dir := m.Path
-	if fi, err := os.Stat(dir); err != nil {
-		return caps, err
-	} else if !fi.IsDir() {
-		dir = filepath.Dir(dir)
+	ms, err := st.Models()
+	if err != nil {
+		return nil, err
 	}
-	if m.Format == "gguf" {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return caps, nil
-		}
-		for _, e := range entries {
-			name := strings.ToLower(e.Name())
-			if strings.Contains(name, "mmproj") && strings.HasSuffix(name, ".gguf") {
-				caps.Vision = true
-				caps.Mmproj = filepath.Join(dir, e.Name())
-				break
+	out := map[string]ModelCapsEntry{}
+	for _, m := range ms {
+		caps := modelCapsFor(m)
+		entry := ModelCapsEntry{Vision: caps.Vision, Mmproj: caps.Mmproj}
+		if ovr, err := st.Overrides(m.ID); err == nil {
+			if d, ok := ovr.Flags["draft_path"].(string); ok {
+				entry.Draft = d
 			}
 		}
-		return caps, nil
+		out[m.ID] = entry
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "config.json"))
-	if err != nil {
-		return caps, nil
-	}
-	var cfg map[string]any
-	if json.Unmarshal(b, &cfg) == nil {
-		if _, ok := cfg["vision_config"]; ok {
-			caps.Vision = true
-		}
-	}
-	return caps, nil
+	return out, nil
 }
 
 // RevealPath shows a file in Finder (macOS open -R).
