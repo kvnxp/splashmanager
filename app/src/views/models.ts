@@ -929,6 +929,8 @@ async function detailModal(m: Model) {
   body.append(footer);
   // modal footer bar: Load/Unload live outside the scroll (always at hand)
   const foot = h("div", { class: "modal-foot" },
+    h("span", { class: "muted", style: "margin-right:auto;font-size:0.7rem" },
+      "Load restarts the engine with this model and options; unload stops it (soft weight release first)."),
     h("button", { class: "btn btn-primary", onclick: async () => {
       // the same watched flow as the row's Load: progress and errors
       // surface on the model row / error modal, not a silent close
@@ -938,8 +940,6 @@ async function detailModal(m: Model) {
     h("button", { class: "btn btn-danger", onclick: async () => {
       try { await API.unloadModel(); m2.close(); } catch (e) { alert(String(e)); }
     } }, "Unload"),
-    h("span", { class: "muted", style: "margin-left:auto;font-size:0.7rem;text-align:right" },
-      "Load restarts the engine with this model and options; unload stops it (soft weight release first)."),
   );
 
   // engine-dependent field visibility: splash-only fields hide on
