@@ -2,6 +2,7 @@ package splash
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -226,6 +227,36 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 	}
 	if v := ovr("llama_keep"); v != "" {
 		args = append(args, "--keep", v)
+	}
+	// engine-level options (Settings → Engine → llama.cpp) ride the same
+	// precedence chain: per-model flag > engine option > llama.cpp default
+	if ovr("llama_no_cont_batching") == "on" {
+		args = append(args, "--no-cont-batching")
+	}
+	if ovr("llama_context_shift") == "on" {
+		args = append(args, "--context-shift")
+	}
+	if ovr("llama_no_warmup") == "on" {
+		args = append(args, "--no-warmup")
+	}
+	if ovr("llama_jinja") == "on" {
+		args = append(args, "--jinja")
+	}
+	if v := ovr("llama_chat_template"); v != "" {
+		args = append(args, "--chat-template", v)
+	}
+	if v := ovr("llama_threads_http"); v != "" {
+		args = append(args, "--threads-http", v)
+	}
+	if v := ovr("llama_log_verbosity"); v != "" {
+		args = append(args, "--log-verbosity", v)
+	}
+	if ovr("llama_slots_save") == "on" {
+		// --slots enables the /slots endpoint; --slot-save-path enables the
+		// save/restore slot actions (state files land in the data dir)
+		dir := filepath.Join(store.DataDir(), "slots")
+		_ = os.MkdirAll(dir, 0o755)
+		args = append(args, "--slots", "--slot-save-path", dir)
 	}
 	return EngineLaunch{Kind: EngineLlamaCpp, Bin: binPath, Args: args}, nil
 }

@@ -37,7 +37,7 @@ type Model struct {
 
 // Override is a per-model serve option set, stored as JSON flags.
 type Override struct {
-	ModelID string        `json:"model_id"`
+	ModelID string         `json:"model_id"`
 	Flags   map[string]any `json:"flags"`
 }
 
@@ -50,15 +50,15 @@ type APIConfig struct {
 
 // known override keys (mapped to serve flags when launching the server).
 const (
-	OverrideMaxContext = "max_context"   // int tokens or "auto" → positional MAX_CONTEXT
-	OverrideExpertMem  = "expert_memory" // → --expert-memory
-	OverridePleMem     = "ple_memory"    // → --ple-memory
-	OverrideIdleRelease = "idle_release" // → --idle-release
-	OverrideKVFormat   = "kv_format"     // → --kv-format
-	OverrideStateFormat = "state_format" // → --state-format
-	OverrideDraftPath   = "draft_path"   // → --draft-model (local DFlash2 draft dir)
-	OverrideEngine      = "engine"       // → engine kind (splash | mlx-serve)
-	OverrideModelType   = "model_type"   // → model type tag (llm | vlm | embeddings)
+	OverrideMaxContext  = "max_context"   // int tokens or "auto" → positional MAX_CONTEXT
+	OverrideExpertMem   = "expert_memory" // → --expert-memory
+	OverridePleMem      = "ple_memory"    // → --ple-memory
+	OverrideIdleRelease = "idle_release"  // → --idle-release
+	OverrideKVFormat    = "kv_format"     // → --kv-format
+	OverrideStateFormat = "state_format"  // → --state-format
+	OverrideDraftPath   = "draft_path"    // → --draft-model (local DFlash2 draft dir)
+	OverrideEngine      = "engine"        // → engine kind (splash | mlx-serve)
+	OverrideModelType   = "model_type"    // → model type tag (llm | vlm | embeddings)
 )
 
 // model type tags the UI can attach to a model; they steer engine flags
@@ -109,6 +109,30 @@ func (s *Store) SetMLXOptions(o map[string]string) error {
 		return err
 	}
 	return s.SetSetting(MLXOptionsSetting, string(b))
+}
+
+// LlamaOptionsSetting holds the llama.cpp engine-level options as a JSON
+// string map — Settings → Engine → llama.cpp.
+const LlamaOptionsSetting = "llama_options"
+
+// LlamaOptions returns the llama.cpp engine options map ({} when unset).
+func (s *Store) LlamaOptions() map[string]string {
+	out := map[string]string{}
+	v, err := s.GetSetting(LlamaOptionsSetting)
+	if err != nil || v == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(v), &out)
+	return out
+}
+
+// SetLlamaOptions persists the llama.cpp engine options map.
+func (s *Store) SetLlamaOptions(o map[string]string) error {
+	b, err := json.Marshal(o)
+	if err != nil {
+		return err
+	}
+	return s.SetSetting(LlamaOptionsSetting, string(b))
 }
 
 // EngineAutoUpdateSetting persists whether auto-update checks run on startup.

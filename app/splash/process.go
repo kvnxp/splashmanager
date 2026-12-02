@@ -253,6 +253,13 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 			gl[k] = v
 		}
 	}
+	// llama.cpp engine options ride the same map (keys are llama_*-prefixed,
+	// so they never clash with the mlx-serve ones)
+	for k, v := range p.st.LlamaOptions() {
+		if v != "" {
+			gl[k] = v
+		}
+	}
 	p.pendGL = gl
 	p.pendPort = port
 	p.mu.Unlock()

@@ -585,6 +585,62 @@ async function engineSection() {
   };
   void renderLcpp();
 
+  // --- llama.cpp engine options (Settings → Engine → llama.cpp tab) ---
+  // toggles default to llama.cpp's own defaults; an explicit off writes
+  // the negated key (llama_no_*) so the engine default still applies when
+  // the map stays empty
+  const lcppOpts = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" });
+  const renderLcppOpts = async () => {
+    const o = (await API.llamaOptions().catch(() => ({}))) as Record<string, string>;
+    const save = async (k: string, v: string) => {
+      try {
+        await API.setLlamaOptions({ ...o, [k]: v });
+        o[k] = v;
+      } catch (e) { alert(String(e)); }
+    };
+    const sw = (key: string, on: boolean, title: string, desc: string) => {
+      const t = h("input", { class: "switch", type: "checkbox" }) as HTMLInputElement;
+      t.checked = on;
+      t.onchange = () => void save(key, t.checked ? "on" : "");
+      return settingRow(title, desc, t);
+    };
+    const neg = (key: string, inverted: boolean) => o[key] === "on" ? !inverted : inverted;
+    const num = (key: string, title: string, desc: string) => {
+      const i = h("input", { class: "input", type: "number", style: "width:5.5rem", value: o[key] ?? "" }) as HTMLInputElement;
+      i.onchange = () => void save(key, i.value.trim());
+      return settingRow(title, desc, i);
+    };
+    const tpl = h("input", { class: "input input-wide", type: "text", placeholder: "e.g. llama-3", value: o.llama_chat_template ?? "" }) as HTMLInputElement;
+    tpl.onchange = () => void save("llama_chat_template", tpl.value.trim());
+    const verb = h("select", { class: "select", style: "width:auto" },
+      ...["", "0", "1", "2", "3", "4", "5"].map((v) =>
+        h("option", { value: v }, v === "" ? "Default (3)" : v)),
+    ) as HTMLSelectElement;
+    verb.value = o.llama_log_verbosity ?? "";
+    verb.onchange = () => void save("llama_log_verbosity", verb.value);
+    lcppOpts.replaceChildren(
+      h("div", { class: "sidebar-section", style: "padding-left:0" }, "ENGINE OPTIONS"),
+      sw("llama_slots_save", o.llama_slots_save === "on", "Slot save/restore",
+        "Serves --slots --slot-save-path: the /slots endpoint plus per-slot state save/restore actions (KV state persists under the app data dir)."),
+      sw("llama_no_cont_batching", neg("llama_no_cont_batching", true), "Continuous batching",
+        "Decode multiple requests together (the llama.cpp default). Off serializes requests — lower memory per request, worse throughput."),
+      sw("llama_context_shift", o.llama_context_shift === "on", "Context shift",
+        "Shift the context window instead of rejecting past it — endless generation without truncation (off by default)."),
+      sw("llama_no_warmup", neg("llama_no_warmup", true), "Warmup",
+        "Empty warmup run at model load (the default) — off skips it for a faster load but a slower first request."),
+      settingRow("Jinja templates", "Serve with --jinja: use the GGUF's embedded Jinja chat template instead of the built-in fallback.", (() => {
+        const t = h("input", { class: "switch", type: "checkbox" }) as HTMLInputElement;
+        t.checked = o.llama_jinja === "on";
+        t.onchange = () => void save("llama_jinja", t.checked ? "on" : "");
+        return t;
+      })()),
+      settingRow("Chat template override", "Force a specific chat template name (--chat-template). Empty = model default (needs Jinja enabled for GGUF templates).", tpl),
+      num("llama_threads_http", "HTTP threads", "Server-side HTTP worker threads (--threads-http). Empty = CPU threads."),
+      settingRow("Log verbosity", "Engine log detail in the Logs view (--log-verbosity 0–5).", verb),
+    );
+  };
+  void renderLcppOpts();
+
   // the Engine section splits into tabs: General (common knobs),
   // Splash (its card trio) and MLX-serve (install + engine options)
   const dlCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" }, dlRow);
@@ -604,7 +660,7 @@ async function engineSection() {
     if (tab === "general") tabBody.replaceChildren(portCard, dlCard);
     else if (tab === "splash") tabBody.replaceChildren(splashCard, splashNote);
     else if (tab === "mlx-serve") tabBody.replaceChildren(mlxCard, mlxOptionsCard);
-    else tabBody.replaceChildren(lcppCard);
+    else tabBody.replaceChildren(lcppCard, lcppOpts);
   };
   const renderTabs = () => {
     tabs.replaceChildren(...TABS.map((t) =>

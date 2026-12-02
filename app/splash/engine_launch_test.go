@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"splashmanager/store"
 )
 
 func TestEngineKinds(t *testing.T) {
@@ -253,6 +255,43 @@ func TestLaunchLlamaCppFlags(t *testing.T) {
 	for _, gone := range []string{"-fa", "--swa-full", "-ngl", "--cpu-moe", "-b ", "-ub ", "-kvu", "--cache-ram", "-lm", "-t ", "--keep"} {
 		if strings.Contains(got, gone) {
 			t.Errorf("empty set must omit %q: %q", gone, got)
+		}
+	}
+}
+
+// TestLaunchLlamaCppEngineOptions: the Settings → Engine → llama.cpp map
+// rides the launch options into the argv (per-model flags still win).
+func TestLaunchLlamaCppEngineOptions(t *testing.T) {
+	gguf := t.TempDir()
+	if err := os.WriteFile(filepath.Join(gguf, "m.gguf"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := launchLlamaCpp("/bin/llama-server", "m", gguf, "gguf", nil, map[string]string{
+		"llama_slots_save":       "on",
+		"llama_no_cont_batching": "on",
+		"llama_context_shift":    "on",
+		"llama_no_warmup":        "on",
+		"llama_jinja":            "on",
+		"llama_chat_template":    "custom.jinja",
+		"llama_threads_http":     "4",
+		"llama_log_verbosity":    "2",
+	}, 8000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(plan.Args, " ")
+	for _, want := range []string{
+		"--no-cont-batching",
+		"--context-shift",
+		"--no-warmup",
+		"--jinja",
+		"--chat-template custom.jinja",
+		"--threads-http 4",
+		"--log-verbosity 2",
+		"--slots --slot-save-path " + filepath.Join(store.DataDir(), "slots"),
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
 		}
 	}
 }

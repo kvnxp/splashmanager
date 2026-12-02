@@ -849,6 +849,25 @@ func (a API) MlxOptions() (map[string]string, error) {
 	return st.MLXOptions(), nil
 }
 
+// LlamaOptions returns the llama.cpp engine-level options map (Settings →
+// Engine → llama.cpp; {} when unset).
+func (a API) LlamaOptions() (map[string]string, error) {
+	st, err := a.store()
+	if err != nil {
+		return nil, err
+	}
+	return st.LlamaOptions(), nil
+}
+
+// SetLlamaOptions persists the llama.cpp engine-level options map.
+func (a API) SetLlamaOptions(o map[string]string) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	return st.SetLlamaOptions(o)
+}
+
 // SetMlxOptions persists the mlx-serve engine-level options map.
 func (a API) SetMlxOptions(o map[string]string) error {
 	st, err := a.store()
