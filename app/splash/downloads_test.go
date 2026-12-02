@@ -209,9 +209,9 @@ func TestListProviderFiles(t *testing.T) {
 		w.Write([]byte(`{"Code":200,"Data":{"Files":[{"Type":"tree","Path":"sub","Size":0},{"Type":"file","Path":"model.gguf","Size":1234}]}}`))
 	}))
 	defer srv2.Close()
-	oldMS2, oldHF2 := msModelURL, hfModelURL
-	msModelURL, hfModelURL = srv2.URL, srv2.URL
-	defer func() { msModelURL, hfModelURL = oldMS2, oldHF2 }()
+	oldMS2, oldRepo2, oldHF2 := msModelURL, msRepoURL, hfModelURL
+	msModelURL, msRepoURL, hfModelURL = srv2.URL, srv2.URL, srv2.URL
+	defer func() { msModelURL, msRepoURL, hfModelURL = oldMS2, oldRepo2, oldHF2 }()
 	files2, err := api.ListProviderFiles("modelscope", "iic/x", "")
 	if err != nil {
 		t.Fatal(err)
