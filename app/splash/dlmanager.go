@@ -124,19 +124,24 @@ func (m *DownloadManager) Start() {
 		return
 	}
 	m.started = true
+	m.loadStateLocked()
+	m.save()
+	m.mu.Unlock()
+	go m.loop()
+}
+
+// loadStateLocked reads the persisted queue and normalizes interrupted
+// downloads back into the queue (completed files skip on the resumed
+// run). Caller holds m.mu.
+func (m *DownloadManager) loadStateLocked() {
 	if jobs := readDownloadsState(); jobs != nil {
 		m.jobs = jobs
 	}
-	// an interrupted download re-enters the queue: completed files skip
-	// on the resumed run
 	for _, j := range m.jobs {
 		if j.Status == DLDownloading {
 			j.Status = DLQueued
 		}
 	}
-	m.save()
-	m.mu.Unlock()
-	go m.loop()
 }
 
 func readDownloadsState() []*DownloadJob {

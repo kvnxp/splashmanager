@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"splashmanager/store"
 )
 
 // TestProviderListsLive hits the real HuggingFace and ModelScope APIs.
@@ -536,15 +534,13 @@ func TestDownloadQueuePersistence(t *testing.T) {
 	if err := os.WriteFile(downloadsStatePath, b, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	// a manager without SetStore: Start must only load + normalize, the
+	// worker must not race the assertion
 	svc := NewService("http://127.0.0.1:8000")
-	svc.SetStore(st)
+	svc.dlm = NewDownloadManager(svc)
 	m := svc.dlm
 	m.mu.Lock()
+	m.loadStateLocked()
 	defer m.mu.Unlock()
 	if len(m.jobs) != 1 || m.jobs[0].ID != "dl-1" {
 		t.Fatalf("state not loaded: %+v", m.jobs)

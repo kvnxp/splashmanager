@@ -38,6 +38,11 @@ type DownloadKeys struct {
 	ModelScope string `json:"modelscope"`
 }
 
+// providerLog receives every provider HTTP call for the Logs view
+// ("downloads" filter): method, URL and outcome — the way to see exactly
+// which request failed. Wired to the service's log buffer at startup.
+var providerLog = func(format string, a ...any) {}
+
 var (
 	// test-overridable, as githubLatestURL
 	hfModelURL = "https://huggingface.co/api/models"
@@ -65,6 +70,7 @@ func providerGet(ctx context.Context, rawURL, token string, out any) error {
 	}
 	resp, err := providerHTTP.Do(req)
 	if err != nil {
+		providerLog("GET %s → error: %v", rawURL, err)
 		return err
 	}
 	defer resp.Body.Close()
@@ -72,6 +78,7 @@ func providerGet(ctx context.Context, rawURL, token string, out any) error {
 	if err != nil {
 		return err
 	}
+	providerLog("GET %s → %d", rawURL, resp.StatusCode)
 	if resp.StatusCode != http.StatusOK {
 		msg := strings.ToValidUTF8(string(body), "?")
 		if len(msg) > 200 {
@@ -133,6 +140,7 @@ func providerGetRaw(ctx context.Context, rawURL, token string) ([]byte, http.Hea
 	}
 	resp, err := providerHTTP.Do(req)
 	if err != nil {
+		providerLog("GET %s → error: %v", rawURL, err)
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
@@ -140,6 +148,7 @@ func providerGetRaw(ctx context.Context, rawURL, token string) ([]byte, http.Hea
 	if err != nil {
 		return nil, nil, err
 	}
+	providerLog("GET %s → %d", rawURL, resp.StatusCode)
 	if resp.StatusCode != http.StatusOK {
 		msg := strings.ToValidUTF8(string(body), "?")
 		if len(msg) > 200 {
@@ -167,6 +176,7 @@ func providerPutRaw(ctx context.Context, rawURL, token string, payload any) ([]b
 	}
 	resp, err := providerHTTP.Do(req)
 	if err != nil {
+		providerLog("PUT %s → error: %v", rawURL, err)
 		return nil, err
 	}
 	defer resp.Body.Close()
@@ -174,6 +184,7 @@ func providerPutRaw(ctx context.Context, rawURL, token string, payload any) ([]b
 	if err != nil {
 		return nil, err
 	}
+	providerLog("PUT %s → %d", rawURL, resp.StatusCode)
 	if resp.StatusCode != http.StatusOK {
 		msg := strings.ToValidUTF8(string(body), "?")
 		if len(msg) > 200 {

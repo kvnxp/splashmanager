@@ -346,6 +346,14 @@ func (s *Service) SetStore(st *store.Store) {
 		s.dlm = NewDownloadManager(s)
 	}
 	s.dlm.Start()
+	// provider HTTP calls log into the downloads filter (the way to see
+	// exactly which request failed and with what URL)
+	logs := s.logs
+	providerLog = func(format string, a ...any) {
+		if logs != nil {
+			logs.Push("downloads", fmt.Sprintf(format, a...))
+		}
+	}
 }
 
 // tokenFor returns the stored provider token for a download provider
