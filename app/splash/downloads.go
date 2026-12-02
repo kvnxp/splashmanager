@@ -644,7 +644,8 @@ func listProviderFiles(provider string, repo string, revision string, token stri
 				} `json:"Files"`
 			} `json:"Data"`
 		}
-		url := fmt.Sprintf("%s/models/%s/repo/files?Revision=%s&Recursive=true", msRepoURL, repo, url.QueryEscape(rev))
+		// msRepoURL already ends in /models — the repo path appends <org>/<name>
+		url := fmt.Sprintf("%s/%s/repo/files?Revision=%s&Recursive=true", msRepoURL, repo, url.QueryEscape(rev))
 		if err := providerGet(context.Background(), url, token, &raw); err != nil {
 			return nil, err
 		}
@@ -653,7 +654,8 @@ func listProviderFiles(provider string, repo string, revision string, token stri
 		}
 		out := []ProviderFile{}
 		for _, f := range raw.Data.Files {
-			if f.Type != "file" {
+			// ModelScope marks files as "blob", directories as "tree"
+			if f.Type != "file" && f.Type != "blob" {
 				continue
 			}
 			out = append(out, ProviderFile{Path: f.Path, Size: f.Size})

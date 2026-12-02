@@ -340,7 +340,7 @@ func TestDownloadTokenPerProvider(t *testing.T) {
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/models/owner/repo/repo/files"):
+		case strings.HasPrefix(r.URL.Path, "/owner/repo/repo/files"):
 			w.Write([]byte(`{"Code":200,"Data":{"Files":[{"Type":"file","Path":"a.txt","Size":5}]}}`))
 		case r.URL.Path == "/api/v1/models/owner/repo/repo":
 			gotAuth = r.Header.Get("Authorization")
