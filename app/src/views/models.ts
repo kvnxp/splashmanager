@@ -919,8 +919,8 @@ async function detailModal(m: Model) {
     { class: "modal-col" },
     // compact identity: one metadata line + capability badges + a
     // reveal-in-Finder button (badges fill in when the caps probe lands)
-    h("div", { class: "row", style: "gap:8px;align-items:center" },
-      h("span", { class: "muted", style: "font-size:0.8rem;white-space:nowrap" },
+    h("div", { class: "row", style: "gap:8px;align-items:center;flex-wrap:wrap" },
+      h("span", { class: "muted", style: "font-size:0.8rem" },
         [m.format, m.family, m.quant, bytes(m.size)].filter(Boolean).join(" · ")),
       h("span", { class: "row", style: "gap:4px", id: "caps-badges" }),
       (() => {
@@ -979,7 +979,7 @@ async function detailModal(m: Model) {
             h("div", { class: "setting-desc" }, "Splash/MLX-serve decode with a DFlash2 draft; with llama.cpp the draft GGUF feeds speculative decoding (--model-draft — pick the directory holding the draft .gguf; the draft's weights also load — add them to the RAM budget).")),
           h("div", { class: "setting-control draft-control", style: "flex-direction:column;align-items:flex-end;gap:6px" },
             (() => {
-              sel = h("select", { class: "select", style: "width:300px" },
+              sel = h("select", { class: "select" },
                 h("option", { value: "" }, drafts.length ? "From scanned folders…" : "No drafts found in scanned folders"),
                 ...drafts.filter((d) => d.path !== m.path).map((d) =>
                   h("option", { value: d.path }, `${d.id} · ${d.path}`)),
