@@ -167,10 +167,10 @@ type TabID = (typeof TABS)[number]["id"];
 
 // listPage fetches one page for the active tab; the page/cursor carry the
 // provider's pagination state.
-async function listPage(tab: TabID, search: string, sort: string, page: string): Promise<ProviderList> {
-  if (tab === "hf") return API.listHFModels(search, sort, page);
+async function listPage(tab: TabID, search: string, sort: string, format: string, page: string): Promise<ProviderList> {
+  if (tab === "hf") return API.listHFModels(search, sort, format, page);
   const n = parseInt(page, 10) || 1;
-  return API.listModelScopeModels(search, "", n);
+  return API.listModelScopeModels(search, "", format, n);
 }
 
 // DownloadView: search + sort + pagination over the provider lists, repo
@@ -223,7 +223,7 @@ export function DownloadView(): HTMLElement {
     listBusy = true;
     if (!more) list.replaceChildren(h("div", { class: "placeholder" }, "Loading…"));
     try {
-      const l = await listPage(tab, search, sort, page);
+      const l = await listPage(tab, search, sort, formatFilter, page);
       pages = more ? pages.concat(l.models) : l.models;
       next = l.next;
       total = l.total;
