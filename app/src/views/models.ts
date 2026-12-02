@@ -792,14 +792,15 @@ async function detailModal(m: Model) {
   const estimateLine = h("div", { class: "muted", style: "font-size:0.75rem;margin-top:4px" });
   const GB = (n: number) => `${(n / 1073741824).toFixed(1)} GB`;
   const kvBytesPerElem = () => {
-    if (effEngine() === "mlx-serve") {
-      const q = kvQuant.read();
-      if (q === "8") return 1.0625; // llama.cpp/mlx 8-bit block: 34 B per 32 elems
-      if (q === "4") return 0.5625; // 4-bit block: 0.5625 B per elem
-      return 2; // native bf16/f16 (conservative)
+    if (effEngine() === "splash") {
+      if (kvFormat.read() === "int8") return 1.0625;
+      return 2; // bf16 or the engine default
     }
-    if (kvFormat.read() === "int8") return 1.0625;
-    return 2; // bf16 or the engine default
+    // mlx-serve and llama.cpp share the KV quant field
+    const q = kvQuant.read();
+    if (q === "8") return 1.0625; // 8-bit block: 34 B per 32 elems
+    if (q === "4") return 0.5625; // 4-bit block: 0.5625 B per elem
+    return 2; // native bf16/f16 (conservative)
   };
   const renderEstimate = () => {
     const meta = memMeta;
@@ -811,7 +812,9 @@ async function detailModal(m: Model) {
     const ctxStr = ctx.read();
     const nativeCtx = meta.native_ctx > 0 ? meta.native_ctx : 4096;
     const ctxTokens = /^\d+$/.test(ctxStr) ? parseInt(ctxStr, 10) : nativeCtx;
-    const seqs = effEngine() === "mlx-serve" && m.format === "gguf" ? 4 : 1;
+    const seqs = effEngine() === "llama-cpp"
+      ? Math.max(1, parseInt(llamaParallel.read(), 10) || 1)
+      : effEngine() === "mlx-serve" && m.format === "gguf" ? 4 : 1;
     // per layer: 2 (K+V) × kv_heads × key_len × bytes/elem — scaled by
     // layers, context tokens and sequences (conservative: models with
     // sliding-window layers overestimate, which is the safe side)
