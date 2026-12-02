@@ -350,9 +350,9 @@ func TestDownloadTokenPerProvider(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	oldMS, oldFileMS := msModelURL, msFileURL
-	msModelURL, msFileURL = srv.URL, srv.URL
-	defer func() { msModelURL, msFileURL = oldMS, oldFileMS }()
+	oldMS, oldRepo, oldFileMS := msModelURL, msRepoURL, msFileURL
+	msModelURL, msRepoURL, msFileURL = srv.URL, srv.URL, srv.URL
+	defer func() { msModelURL, msRepoURL, msFileURL = oldMS, oldRepo, oldFileMS }()
 	api := newEngineTestService(t)
 	if err := api.SetDownloadKeys("", "ms1"); err != nil {
 		t.Fatal(err)
