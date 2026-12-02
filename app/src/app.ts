@@ -9,7 +9,7 @@ window.addEventListener("unhandledrejection", (e) => {
 window.addEventListener("error", (e) => {
   Toast("error: " + ((e as ErrorEvent).message ?? "unknown"));
 });
-import { events } from "./mygo";
+import { events, type EngineKind } from "./mygo";
 import { state, onStateChange } from "./state";
 import { StatusDot } from "./components/status-dot";
 import { DashboardView } from "./views/dashboard";
@@ -22,6 +22,13 @@ import { IntegrationsView } from "./views/integrations";
 import { SettingsView, type SettingsSection } from "./views/settings";
 import { Toast } from "./components/toast";
 import { API } from "./mygo";
+
+interface Window {
+  __splashEngineUpdates?: {
+    count: () => number;
+    toggle: () => void;
+  };
+}
 
 const ICONS: Record<string, string> = {
   dashboard: '<circle cx="8" cy="8" r="6.2"/><path d="M8 4.8v3.2l2 1.6"/>',
@@ -51,6 +58,15 @@ type NavId = string;
 export function App(root: HTMLElement) {
   const sidebar = h("nav", { class: "sidebar" });
   const statusLabel = h("span", { class: "connection-label muted" }, "—");
+  const updateBadge = h("span", { class: "badge ok", style: "display:none;min-width:1rem;text-align:center" }, "");
+  const updateBell = h("button", {
+    class: "btn btn-ghost",
+    style: "display:none;padding:4px 6px",
+    title: "Engine updates",
+    "aria-label": "Engine updates",
+    onclick: () => { window.dispatchEvent(new CustomEvent("splash:toggle-engine-updates")); },
+  });
+  updateBell.append("🔔", updateBadge);
   const content = h("main", { class: "content" });
 
   let active: NavId | "settings" = "dashboard";
@@ -154,11 +170,21 @@ export function App(root: HTMLElement) {
     statusLabel.textContent = state.online ? `${state.model || "online"}` : "offline";
   };
   onStateChange(renderStatus);
+  const renderUpdateBadge = () => {
+    const updateCtrl = (window as any).__splashEngineUpdates;
+    const pending = typeof updateCtrl?.count === "function" ? updateCtrl.count() : 0;
+    updateBadge.textContent = pending > 0 ? String(pending) : "";
+    updateBadge.style.display = pending > 0 ? "" : "none";
+    updateBell.style.display = pending > 0 ? "" : "none";
+    updateBell.setAttribute("aria-label", `Engine updates (${pending})`);
+  };
+  window.addEventListener("splash:engine-updates-changed", renderUpdateBadge);
 
   root.classList.add("app-shell");
   root.append(
     sidebar,
-    h("div", { class: "titlebar" }, h("div", { class: "spacer" }), h("div", { class: "titlebar-status" }, statusLabel, StatusDot(state.online))),
+    h("div", { class: "titlebar" }, h("div", { class: "spacer" }),
+      h("div", { class: "titlebar-status" }, updateBell, statusLabel, StatusDot(state.online))),
     content,
   );
 
@@ -174,6 +200,161 @@ export function App(root: HTMLElement) {
     renderNav();
     show();
   });
+
+  // --- Engine update notifications ---
+  // Cuando un motor gestionado tiene una liberación más reciente que la
+  // versión instalada, se muestra un modal flotante una vez por sesión
+  // (los descartes persisten en localStorage). Se comprueba al arrancar y
+  // cada pocos minutos mientras la app está abierta, y nunca interrumpe
+  // una instalación en curso.
+  const ENGINE_KINDS: EngineKind[] = ["splash", "mlx-serve", "llama-cpp"];
+  const shownUpdates = new Set<string>();
+  const updateDismissedKey = (kind: EngineKind, version: string) =>
+    `splashmanager:engine-update-dismissed:${kind}:${version}`;
+  const isUpdateDismissed = (kind: EngineKind, version: string) => {
+    try { return localStorage.getItem(updateDismissedKey(kind, version)) === "1"; }
+    catch { return false; }
+  };
+  const markUpdateDismissed = (kind: EngineKind, version: string) => {
+    try { localStorage.setItem(updateDismissedKey(kind, version), "1"); }
+    catch { /* sin almacenamiento: se vuelve a mostrar una vez por sesión */ }
+  };
+  const engineLabel = (kind: EngineKind) =>
+    kind === "splash" ? "Splash" : kind === "mlx-serve" ? "MLX-serve" : "llama.cpp";
+  const latestVersionFor = async (kind: EngineKind): Promise<string> => {
+    try {
+      if (kind === "llama-cpp") return await API.latestLlamaCppVersion().catch(() => "");
+      return await API.latestEngineVersionFor(kind).catch(() => "");
+    } catch { return ""; }
+  };
+  const currentVersionFor = async (kind: EngineKind): Promise<string | null> => {
+    const versions = await API.installedEnginesFor(kind).catch(() => []);
+    const cur = versions.find((e) => e.current);
+    return cur ? cur.version : null;
+  };
+
+  // Panel de notificaciones de engine: lista flotante esquina inferior derecha,
+  // la más reciente abajo. No bloquea la app; la campanilla del Dashboard
+  // alterna su visibilidad y muestra el contador pendiente.
+  const updateContainerStyle =
+    "position:fixed;bottom:24px;right:24px;width:min(360px,94vw);max-height:70vh;" +
+    "overflow-y:auto;display:flex;flex-direction:column;gap:8px;" +
+    "background:transparent;color:inherit;" +
+    "z-index:10000;padding:0;font-size:0.85rem;line-height:1.35;pointer-events:auto";
+  let updateContainer: HTMLElement | null = null;
+  let updatesVisible = true;
+  const pendingByKey = new Map<string, { kind: EngineKind; current: string | null; latest: string }>();
+
+  const ensureUpdateContainer = () => {
+    if (updateContainer) return updateContainer;
+    const el = document.createElement("div");
+    el.style.cssText = updateContainerStyle;
+    el.hidden = !updatesVisible;
+    document.body.append(el);
+    updateContainer = el;
+    return el;
+  };
+
+  const renderUpdateList = () => {
+    if (!updateContainer) return;
+    updateContainer.replaceChildren();
+    let hasAny = false;
+    for (const [key, item] of pendingByKey) {
+      hasAny = true;
+      const { kind, current, latest } = item;
+      const card = document.createElement("div");
+      card.style.cssText =
+        "border:1px solid var(--hairline,#cbd5e1);background:var(--card,#ffffff);" +
+        "color:var(--fg,#0f172a);border-radius:8px;box-shadow:0 6px 16px rgba(0,0,0,0.08);" +
+        "padding:10px 12px;display:flex;flex-direction:column;gap:6px;font-size:0.85rem;" +
+        "line-height:1.35;pointer-events:auto";
+      card.innerHTML = `
+        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
+          <div style="min-width:0">
+            <div style="font-weight:600">Actualización de ${engineLabel(kind)} disponible</div>
+            <div style="opacity:0.75;font-size:0.8rem">Actual ${current ?? "desconocida"} → ${latest}</div>
+            <div style="margin-top:6px;font-size:0.78rem;opacity:0.8">Se descarga e aplica automáticamente.</div>
+          </div>
+          <button aria-label="Cerrar" style="background:none;border:none;font-size:1.2rem;line-height:1;padding:2px 6px;cursor:pointer;opacity:0.5">&times;</button>
+        </div>
+        <div style="display:flex;gap:6px;margin-top:8px">
+          <button class="btn btn-ghost" style="flex:1">Descartar</button>
+          <button class="btn btn-primary" style="flex:1">Instalar ahora</button>
+        </div>
+      `;
+      const closeBtn = card.querySelector("button[aria-label='Cerrar']") as HTMLButtonElement | null;
+      const dismissBtn = card.querySelector("button.btn-ghost") as HTMLButtonElement | null;
+      const installBtn = card.querySelector("button.btn-primary") as HTMLButtonElement | null;
+
+      const removeNotice = () => {
+        pendingByKey.delete(key);
+        if (updateContainer) updateContainer.removeChild(card);
+        if (pendingByKey.size === 0 && updateContainer) {
+          updateContainer.hidden = true;
+          updateContainer.replaceChildren();
+        }
+        window.dispatchEvent(new CustomEvent("splash:engine-updates-changed"));
+      };
+      const dismissUpdate = () => {
+        markUpdateDismissed(kind, latest);
+        shownUpdates.add(key);
+        removeNotice();
+      };
+      closeBtn?.addEventListener("click", removeNotice);
+      dismissBtn?.addEventListener("click", dismissUpdate);
+      installBtn?.addEventListener("click", async () => {
+        removeNotice();
+        try {
+          await API.installEngineWebFor(kind, latest);
+          Toast(`Actualización de ${engineLabel(kind)} iniciada — revisa Logs`);
+        } catch (e) { alert(String(e)); }
+      });
+      card.addEventListener("click", (e) => { if (e.target === card) removeNotice(); });
+      updateContainer.append(card);
+    }
+    updateContainer.hidden = !hasAny || !updatesVisible;
+    window.dispatchEvent(new CustomEvent("splash:engine-updates-changed"));
+  };
+
+  const toggleUpdates = () => {
+    updatesVisible = !updatesVisible;
+    if (updateContainer) updateContainer.hidden = !updatesVisible || pendingByKey.size === 0;
+  };
+
+  (window as any).__splashEngineUpdates = {
+    count: () => pendingByKey.size,
+    toggle: toggleUpdates,
+  };
+  renderUpdateBadge();
+
+  window.addEventListener("splash:toggle-engine-updates", toggleUpdates);
+
+  const checkEngineUpdates = async () => {
+    const el = ensureUpdateContainer();
+    let changed = false;
+    for (const kind of ENGINE_KINDS) {
+      const status = await API.engineInstallStatusFor(kind).catch(() => "");
+      if (/^(starting|downloading|installing)/.test(status)) continue; // no interrumpir instalaciones
+      const latest = await latestVersionFor(kind);
+      if (!latest) continue;
+      const current = await currentVersionFor(kind);
+      if (current === latest) continue;
+      const key = `${kind}:${latest}`;
+      if (pendingByKey.has(key) || shownUpdates.has(key) || isUpdateDismissed(kind, latest)) continue;
+      shownUpdates.add(key);
+      pendingByKey.set(key, { kind, current, latest });
+      changed = true;
+    }
+    if (changed) updatesVisible = true;
+    if (changed || el.children.length === 0) renderUpdateList();
+  };
+
+  void checkEngineUpdates();
+  const updateTimer = window.setInterval(() => { void checkEngineUpdates(); }, 5 * 60 * 1000);
+  const recheckOnVisibility = () => {
+    if (document.visibilityState === "visible") void checkEngineUpdates();
+  };
+  document.addEventListener("visibilitychange", recheckOnVisibility);
 
   renderNav();
   show();
