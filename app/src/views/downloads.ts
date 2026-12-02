@@ -537,9 +537,10 @@ function openRepoDetail(tab: TabID, repo: string, revisionArg = ""): void {
     const addFiles = (fs: ProviderFile[], on: boolean) => {
       for (const f of fs) { if (on) chosen.add(f.Path); else chosen.delete(f.Path); }
     };
+    // default: the whole repo checked — download-ready out of the box.
+    // The presets below slim it down to one quant in one click.
     addFiles(aux, true);
-    const reco = preferredGroup(groups);
-    for (const g of groups) addFiles(g.files, g.key === reco);
+    for (const g of groups) addFiles(g.files, true);
 
     const rows: HTMLElement[] = [];
     const syncChecks = () => {
@@ -583,7 +584,21 @@ function openRepoDetail(tab: TabID, repo: string, revisionArg = ""): void {
     }
     for (const f of aux) rows.push(checkRow(f));
 
-    filesBox.replaceChildren(h("div", { class: "model-list" }, ...rows));
+    const presets = h("div", { class: "row", style: "gap:6px;margin-bottom:6px" });
+    const preset = (label: string, pick: () => void) =>
+      h("button", { class: "btn", onclick: () => { pick(); syncChecks(); refreshTotal(); } }, label);
+    presets.append(
+      preset("Select all", () => { addFiles(files!, true); }),
+      preset("Recommended quant", () => {
+        addFiles(files!, false);
+        addFiles(aux, true);
+        const reco = preferredGroup(groups);
+        const g = groups.find((x) => x.key === reco);
+        if (g) addFiles(g.files, true);
+      }),
+      preset("Clear", () => { addFiles(files!, false); }),
+    );
+    filesBox.replaceChildren(h("div", { class: "model-list" }, presets, ...rows));
     destSel.replaceChildren(...(folders.length
       ? folders.map((f) => h("option", { value: f.path }, f.path))
       : [h("option", { value: "" }, "no folders configured")]));
