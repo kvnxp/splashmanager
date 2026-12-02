@@ -877,6 +877,70 @@ func (a API) MlxOptions() (map[string]string, error) {
 	return st.MLXOptions(), nil
 }
 
+// ModelCaps are the cheap capability signals the model modal badges.
+type ModelCaps struct {
+	Vision bool   `json:"vision"`
+	Mmproj string `json:"mmproj"` // GGUF vision projector path ("" = none)
+}
+
+// ModelCapabilities detects what a model can do: GGUF models carry vision
+// via an mmproj*.gguf next to the weights (llama.cpp loads it from the
+// model dir automatically); MLX models declare a vision encoder in their
+// config.json ("vision_config").
+func (a API) ModelCapabilities(id string) (ModelCaps, error) {
+	var caps ModelCaps
+	st, err := a.store()
+	if err != nil {
+		return caps, err
+	}
+	ms, err := st.Models()
+	if err != nil {
+		return caps, err
+	}
+	var m *store.Model
+	for i := range ms {
+		if ms[i].ID == id {
+			m = &ms[i]
+			break
+		}
+	}
+	if m == nil {
+		return caps, fmt.Errorf("no such model: %s", id)
+	}
+	dir := m.Path
+	if fi, err := os.Stat(dir); err != nil {
+		return caps, err
+	} else if !fi.IsDir() {
+		dir = filepath.Dir(dir)
+	}
+	if m.Format == "gguf" {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return caps, nil
+		}
+		for _, e := range entries {
+			name := strings.ToLower(e.Name())
+			if strings.Contains(name, "mmproj") && strings.HasSuffix(name, ".gguf") {
+				caps.Vision = true
+				caps.Mmproj = filepath.Join(dir, e.Name())
+				break
+			}
+		}
+		return caps, nil
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	if err != nil {
+		return caps, nil
+	}
+	var cfg map[string]any
+	if json.Unmarshal(b, &cfg) == nil {
+		if _, ok := cfg["vision_config"]; ok {
+			caps.Vision = true
+		}
+	}
+	return caps, nil
+}
+
 // RevealPath shows a file in Finder (macOS open -R).
 func (a API) RevealPath(path string) error {
 	if path == "" {

@@ -798,6 +798,10 @@ async function detailModal(m: Model) {
     memMeta = mm;
     renderEstimate();
   }).catch(() => { /* no geometry — no estimate */ });
+
+  // capability badges: vision support, draft state, MTP draft — refreshed
+  // when the draft changes too (renderCaps runs after the body exists)
+
   for (const [k, f] of SERVE_FIELDS) {
     const selEl = f.input.querySelector("select") as HTMLSelectElement | null;
     if (selEl) {
@@ -818,10 +822,12 @@ async function detailModal(m: Model) {
   const colA = h(
     "div",
     { class: "modal-col" },
-    // compact identity: one metadata line + a reveal-in-Finder button
+    // compact identity: one metadata line + capability badges + a
+    // reveal-in-Finder button (badges fill in when the caps probe lands)
     h("div", { class: "row", style: "gap:8px;align-items:center" },
       h("span", { class: "muted", style: "font-size:0.8rem" },
         [m.format, m.family, m.quant, bytes(m.size)].filter(Boolean).join(" · ")),
+      h("span", { class: "row", style: "gap:4px", id: "caps-badges" }),
       (() => {
         const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         svg.setAttribute("viewBox", "0 0 16 16");
@@ -854,6 +860,7 @@ async function detailModal(m: Model) {
       const setDraft = async (p: string) => {
         draftPath = p;
         pathLabel.textContent = draftLabel();
+        void API.modelCapabilities(m.id).then(renderCaps).catch(() => renderCaps(null));
         if (sel) sel.value = p;
         if (servingNow()) {
           // loaded: the draft loads with the model — mark pending restart
@@ -942,6 +949,20 @@ async function detailModal(m: Model) {
     ),
   );
   const body = h("div", { class: "modal-cols" }, colA, colB);
+  const capsLine = body.querySelector("#caps-badges") as HTMLElement | null;
+  const renderCaps = (caps: { vision: boolean; mmproj: string } | null) => {
+    if (!capsLine) return;
+    const badges: HTMLElement[] = [];
+    if (caps && caps.vision) badges.push(Badge("vision", "ok"));
+    if (draftPath) {
+      badges.push(Badge("draft · on", "ok"));
+      if (/dflash2|mtp/i.test(draftPath)) badges.push(Badge("mtp", "ok"));
+    } else if (effEngine() !== "llama-cpp") {
+      badges.push(Badge("draft · auto", "neutral"));
+    }
+    capsLine.replaceChildren(...badges);
+  };
+  void API.modelCapabilities(m.id).then(renderCaps).catch(() => renderCaps(null));
   // the sticky Save footer lives at the scroll bottom (modal-body is the
   // scroll container; the body's 1rem bottom padding is offset out)
   draftControl = body.querySelector(".draft-control");

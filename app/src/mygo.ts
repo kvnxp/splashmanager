@@ -250,6 +250,13 @@ export interface Model {
   meta: string;
 }
 
+/** ModelCaps are the cheap capability signals the model modal badges. */
+export interface ModelCaps {
+  vision: boolean;
+  /** GGUF vision projector path ("" = none) */
+  mmproj: string;
+}
+
 /**
  * ModelEntry is one model from a download provider's list (HuggingFace or
  * ModelScope); the Download view renders it.
@@ -584,6 +591,13 @@ export const API = {
    * Engine → MLX-serve; {} when unset).
    */
   mlxOptions: bind<[], Record<string, string>>("API.MlxOptions", () => []),
+  /**
+   * ModelCapabilities detects what a model can do: GGUF models carry vision
+   * via an mmproj*.gguf next to the weights (llama.cpp loads it from the
+   * model dir automatically); MLX models declare a vision encoder in their
+   * config.json ("vision_config").
+   */
+  modelCapabilities: bind<[string], ModelCaps>("API.ModelCapabilities", (id: string) => [id]),
   /**
    * ModelMemoryMeta returns one model's architecture geometry (from the scan:
    * the GGUF header or the MLX config.json) plus the Mac's physical RAM —
