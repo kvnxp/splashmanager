@@ -232,9 +232,10 @@ func hfSort(sort string) string {
 }
 
 // ListHFModels returns one page of HuggingFace models (50 rows), searched
-// by name and sorted by downloads / likes / lastModified. Next-page
+// by name, optionally filtered to a format tag (gguf/mlx, the way the
+// HF website does), sorted by downloads / likes / lastModified. Next-page
 // pagination rides the Link header cursor; empty search = the global list.
-func (a API) ListHFModels(search string, sort string, cursor string) (ProviderList, error) {
+func (a API) ListHFModels(search string, sort string, filter string, cursor string) (ProviderList, error) {
 	var raw []struct {
 		ID        string   `json:"id"`
 		Pipeline  string   `json:"pipeline_tag"`
@@ -247,6 +248,12 @@ func (a API) ListHFModels(search string, sort string, cursor string) (ProviderLi
 	q.Set("limit", strconv.Itoa(providerLimit))
 	q.Set("sort", hfSort(sort))
 	q.Set("direction", "-1")
+	// the chips filter server-side: HF's filter= tag matches gguf/mlx
+	// exactly the way the website does it (library= is unreliable — it
+	// matches non-mlx libraries too)
+	if filter == "gguf" || filter == "mlx" {
+		q.Set("filter", filter)
+	}
 	for _, exp := range []string{"downloads", "likes", "library_name", "pipeline_tag", "tags"} {
 		q.Add("expand[]", exp)
 	}
@@ -317,7 +324,7 @@ func nextCursor(link string) string {
 // ListModelScopeModels returns one page of ModelScope models (50 rows),
 // searched by name and page-numbered — the dolphin search API supports
 // both (the plain openapi list does not).
-func (a API) ListModelScopeModels(search string, sort string, page int) (ProviderList, error) {
+func (a API) ListModelScopeModels(search string, sort string, filter string, page int) (ProviderList, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -344,6 +351,10 @@ func (a API) ListModelScopeModels(search string, sort string, page int) (Provide
 					Tasks     []struct {
 						Name string `json:"Name"`
 					} `json:"Tasks"`
+					Tags        []string `json:"Tags"`
+					Libraries   []string `json:"Libraries"`
+					StorageSize int64    `json:"StorageSize"`
+					License     string   `json:"License"`
 				} `json:"Models"`
 				TotalCount int64 `json:"TotalCount"`
 			} `json:"Model"`
@@ -357,6 +368,9 @@ func (a API) ListModelScopeModels(search string, sort string, page int) (Provide
 	}
 	out := make([]ModelEntry, 0, len(raw.Data.Model.Models))
 	for _, m := range raw.Data.Model.Models {
+		if filter != "" && formatOf(strings.Join(m.Libraries, ","), m.Tags) != filter {
+			continue
+		}
 		var tasks []string
 		for _, t := range m.Tasks {
 			if t.Name != "" {

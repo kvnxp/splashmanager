@@ -618,10 +618,11 @@ export const API = {
   launchOptions: bind<[], Record<string, string>>("API.LaunchOptions", () => []),
   /**
    * ListHFModels returns one page of HuggingFace models (50 rows), searched
-   * by name and sorted by downloads / likes / lastModified. Next-page
+   * by name, optionally filtered to a format tag (gguf/mlx, the way the
+   * HF website does), sorted by downloads / likes / lastModified. Next-page
    * pagination rides the Link header cursor; empty search = the global list.
    */
-  listHFModels: bind<[string, string, string], ProviderList>("API.ListHFModels", (search: string, sort: string, cursor: string) => [search, sort, cursor]),
+  listHFModels: bind<[string, string, string, string], ProviderList>("API.ListHFModels", (search: string, sort: string, filter: string, cursor: string) => [search, sort, filter, cursor]),
   /**
    * ListInterfaces returns the machine's interfaces with their IPs (for the
    * Network settings: pick where the relay listens).
@@ -632,7 +633,7 @@ export const API = {
    * searched by name and page-numbered — the dolphin search API supports
    * both (the plain openapi list does not).
    */
-  listModelScopeModels: bind<[string, string, number], ProviderList>("API.ListModelScopeModels", (search: string, sort: string, page: number) => [search, sort, page]),
+  listModelScopeModels: bind<[string, string, string, number], ProviderList>("API.ListModelScopeModels", (search: string, sort: string, filter: string, page: number) => [search, sort, filter, page]),
   /**
    * ListProviderFiles returns the files of one provider model repo (only
    * files; directories are skipped) at the requested revision.

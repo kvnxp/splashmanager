@@ -19,11 +19,11 @@ func TestProviderListsLive(t *testing.T) {
 		t.Skip("set SPLASH_E2E=1 to run the live provider listing")
 	}
 	api := newEngineTestService(t)
-	hf, err := api.ListHFModels("", "", "")
+	hf, err := api.ListHFModels("", "", "", "")
 	if err != nil || len(hf.Models) == 0 || hf.Models[0].ID == "" {
 		t.Fatalf("HF live list: %d %v", len(hf.Models), err)
 	}
-	ms, err := api.ListModelScopeModels("", "", 1)
+	ms, err := api.ListModelScopeModels("", "", "", 1)
 	if err != nil || len(ms.Models) == 0 || ms.Models[0].ID == "" {
 		t.Fatalf("ModelScope live list: %d %v", len(ms.Models), err)
 	}
@@ -58,7 +58,7 @@ func TestListHFModels(t *testing.T) {
 	if err := api.SetDownloadKeys("hf_tok", ""); err != nil {
 		t.Fatal(err)
 	}
-	l, err := api.ListHFModels("", "", "")
+	l, err := api.ListHFModels("", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestListHFModels(t *testing.T) {
 		t.Fatalf("Link header must surface the next cursor")
 	}
 	// page 2 follows the cursor
-	l2, err := api.ListHFModels("", "", l.Next)
+	l2, err := api.ListHFModels("", "", "", l.Next)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestListHFModels(t *testing.T) {
 		t.Fatalf("page 2 must carry the cursor: %q", gotQuery)
 	}
 	// search + non-default sort reach the query string
-	if _, err := api.ListHFModels("qwen", "likes", ""); err != nil {
+	if _, err := api.ListHFModels("qwen", "likes", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(gotQuery, "search=qwen") || !strings.Contains(gotQuery, "sort=likes") {
@@ -118,7 +118,7 @@ func TestListModelScopeModels(t *testing.T) {
 	defer func() { msSearchURL = old }()
 
 	api := newEngineTestService(t)
-	ms, err := api.ListModelScopeModels("qwen", "", 2)
+	ms, err := api.ListModelScopeModels("qwen", "", "", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestProviderListErrors(t *testing.T) {
 	defer func() { hfModelURL = old }()
 
 	api := newEngineTestService(t)
-	if _, err := api.ListHFModels("", "", ""); err == nil || !strings.Contains(err.Error(), "403") {
+	if _, err := api.ListHFModels("", "", "", ""); err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("want a 403 error, got %v", err)
 	}
 	// the modelscope envelope reports failure inside a 200 body
@@ -176,7 +176,7 @@ func TestProviderListErrors(t *testing.T) {
 	oldMS := msSearchURL
 	msSearchURL = srv2.URL
 	defer func() { msSearchURL = oldMS }()
-	if _, err := api.ListModelScopeModels("", "", 1); err == nil || !strings.Contains(err.Error(), "500") {
+	if _, err := api.ListModelScopeModels("", "", "", 1); err == nil || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("want an envelope-failure error, got %v", err)
 	}
 }
