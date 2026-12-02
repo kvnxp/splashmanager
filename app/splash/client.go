@@ -822,7 +822,17 @@ func (a API) ModelMemoryMeta(modelID string) (MemoryMeta, error) {
 	}
 	for _, m := range ms {
 		if m.ID == modelID {
+			// multi-quant GGUF repos: m.Size is the whole directory (every
+			// quant variant) — the estimate must use the file that actually
+			// loads (the same one the launch resolves)
 			out.WeightsBytes = m.Size
+			if m.Format == "gguf" {
+				if f := store.GgufFileIn(m.Path); f != "" {
+					if fi, err := os.Stat(f); err == nil {
+						out.WeightsBytes = fi.Size()
+					}
+				}
+			}
 			if m.Meta != "" {
 				if err := json.Unmarshal([]byte(m.Meta), &out); err != nil {
 					return out, err

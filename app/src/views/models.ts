@@ -818,17 +818,36 @@ async function detailModal(m: Model) {
     // per layer: 2 (K+V) × kv_heads × key_len × bytes/elem — scaled by
     // layers, context tokens and sequences (conservative: models with
     // sliding-window layers overestimate, which is the safe side)
-    const kv = 2 * meta.layers * meta.kv_heads * meta.key_len * kvBytesPerElem() * ctxTokens * seqs;
-    const total = meta.weights_bytes + kv;
+    // per layer: (K + V) × kv_heads × bytes/elem — scaled by layers,
+    // context tokens and sequences (conservative: sliding-window layers
+    // overestimate, which is the safe side)
+    const vlen = meta.value_len > 0 ? meta.value_len : meta.key_len;
+    const kv = meta.layers * meta.kv_heads * (meta.key_len + vlen) * kvBytesPerElem() * ctxTokens * seqs;
     // the comparison baseline is the GPU wired limit read from the system
     // (iogpu.wired_limit_mb when set, else 7/8 of RAM — the engines' default)
     const ceiling = meta.usable_bytes > 0 ? meta.usable_bytes : meta.ram_bytes * 0.875;
     const seqNote = seqs > 1 ? ` (${seqs} seq)` : "";
-    estimateLine.textContent = `≈ ${GB(meta.weights_bytes)} modelo + ${GB(kv)} contexto${seqNote} = ${GB(total)} de ${GB(ceiling)} útiles (${GB(meta.ram_bytes)} RAM)`;
-    estimateLine.style.color =
-      ceiling > 0 && total > ceiling * 0.9 ? "var(--error)"
-      : ceiling > 0 && total > ceiling * 0.8 ? "var(--warn)"
-      : "";
+    const total = meta.weights_bytes + kv;
+    let color = "";
+    if (effEngine() === "llama-cpp" && llamaKvOffload.read() === "off") {
+      // -nkvo: the KV lives in system RAM — weights face the GPU limit,
+      // the KV faces RAM, and the line says so
+      color =
+        (meta.weights_bytes > ceiling * 0.9 || kv > meta.ram_bytes * 0.9) ? "var(--error)"
+        : (meta.weights_bytes > ceiling * 0.8 || kv > meta.ram_bytes * 0.8) ? "var(--warn)" : "";
+      estimateLine.textContent = `≈ ${GB(meta.weights_bytes)} modelo + ${GB(kv)} contexto${seqNote} en CPU = ${GB(total)} total de ${GB(ceiling)} GPU + ${GB(meta.ram_bytes)} RAM`;
+    } else {
+      color =
+        ceiling > 0 && total > ceiling * 0.9 ? "var(--error)"
+        : ceiling > 0 && total > ceiling * 0.8 ? "var(--warn)" : "";
+      estimateLine.textContent = `≈ ${GB(meta.weights_bytes)} modelo + ${GB(kv)} contexto${seqNote} = ${GB(total)} de ${GB(ceiling)} útiles (${GB(meta.ram_bytes)} RAM)`;
+    }
+    // llama.cpp silently ignores a KV quant without Flash Attention — say so
+    if (effEngine() === "llama-cpp" && (kvQuant.read() === "4" || kvQuant.read() === "8") && llamaFlashAttn.read() !== "on") {
+      estimateLine.textContent += " · la quant de KV requiere Flash Attention On";
+      if (!color) color = "var(--warn)";
+    }
+    estimateLine.style.color = color;
   };
   void API.modelMemoryMeta(m.id).then((mm) => {
     memMeta = mm;
@@ -930,7 +949,7 @@ async function detailModal(m: Model) {
           h("div", { class: "setting-text" },
             h("div", { class: "setting-title" }, "DFlash2 draft"),
             pathLabel,
-            h("div", { class: "setting-desc" }, "Splash/MLX-serve decode with a DFlash2 draft; with llama.cpp the draft GGUF feeds speculative decoding (--model-draft — pick the directory holding the draft .gguf).")),
+            h("div", { class: "setting-desc" }, "Splash/MLX-serve decode with a DFlash2 draft; with llama.cpp the draft GGUF feeds speculative decoding (--model-draft — pick the directory holding the draft .gguf; the draft's weights also load — add them to the RAM budget).")),
           h("div", { class: "setting-control draft-control", style: "flex-direction:column;align-items:flex-end;gap:6px" },
             (() => {
               sel = h("select", { class: "select", style: "width:300px" },
