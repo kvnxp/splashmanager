@@ -338,16 +338,17 @@ type ProviderFile struct {
 }
 
 // ListProviderFiles returns the files of one provider model repo (only
-// files; directories are skipped).
-func (a API) ListProviderFiles(provider string, repo string) ([]ProviderFile, error) {
+// files; directories are skipped) at the requested revision.
+func (a API) ListProviderFiles(provider string, repo string, revision string) ([]ProviderFile, error) {
 	keys := a.downloadKeys()
-	return listProviderFiles(provider, repo, keys.HF)
+	tok := keys.HF
+	return listProviderFiles(provider, repo, revision, tok)
 }
 
 // DownloadFiles enqueues a background download of the selected repo files
 // (empty selection = every file) into a configured library folder. Returns
 // the job id; progress rides API.Downloads.
-func (a API) DownloadFiles(provider, repo, destFolder string, paths []string) (string, error) {
+func (a API) DownloadFiles(provider, repo, destFolder, revision string, paths []string) (string, error) {
 	a.svc.mu.RLock()
 	st := a.svc.st
 	a.svc.mu.RUnlock()
@@ -369,7 +370,7 @@ func (a API) DownloadFiles(provider, repo, destFolder string, paths []string) (s
 	if a.svc.dlm == nil {
 		return "", fmt.Errorf("download manager not started")
 	}
-	return a.svc.dlm.Enqueue(provider, repo, destFolder, paths)
+	return a.svc.dlm.Enqueue(provider, repo, destFolder, revision, paths)
 }
 
 // Downloads returns every download job (progress included).
@@ -416,8 +417,16 @@ func (a API) DeleteDownload(id string, deleteFiles bool) error {
 }
 
 // listProviderFiles is the token-explicit core (the download manager
-// passes the per-provider token it resolved itself).
-func listProviderFiles(provider string, repo string, token string) ([]ProviderFile, error) {
+// passes the per-provider token it resolved itself). Empty revision =
+// the provider's default branch (main / master).
+func listProviderFiles(provider string, repo string, revision string, token string) ([]ProviderFile, error) {
+	rev := revision
+	if rev == "" {
+		rev = "main"
+		if provider == "modelscope" {
+			rev = "master"
+		}
+	}
 	switch provider {
 	case "huggingface":
 		var raw []struct {
@@ -428,7 +437,7 @@ func listProviderFiles(provider string, repo string, token string) ([]ProviderFi
 				OID string `json:"oid"` // sha256 of the LFS object
 			} `json:"lfs"`
 		}
-		url := fmt.Sprintf("%s/models/%s/tree/main?recursive=true", hfModelURL, repo)
+		url := fmt.Sprintf("%s/models/%s/tree/%s?recursive=true", hfModelURL, repo, url.PathEscape(rev))
 		if err := providerGet(context.Background(), url, token, &raw); err != nil {
 			return nil, err
 		}
@@ -451,7 +460,7 @@ func listProviderFiles(provider string, repo string, token string) ([]ProviderFi
 				} `json:"Files"`
 			} `json:"Data"`
 		}
-		url := fmt.Sprintf("%s/models/%s/repo/files?Revision=master&Recursive=true", msModelURL, repo)
+		url := fmt.Sprintf("%s/models/%s/repo/files?Revision=%s&Recursive=true", msModelURL, repo, url.QueryEscape(rev))
 		if err := providerGet(context.Background(), url, token, &raw); err != nil {
 			return nil, err
 		}

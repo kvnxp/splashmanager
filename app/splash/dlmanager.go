@@ -51,6 +51,7 @@ type DownloadJob struct {
 	Provider   string         `json:"provider"`
 	Repo       string         `json:"repo"`
 	DestFolder string         `json:"dest_folder"`
+	Revision   string         `json:"revision"` // branch/ref; "" = the provider's default
 	Files      []DownloadFile `json:"files"`
 	Status     string         `json:"status"`
 	Error      string         `json:"error"`
@@ -267,9 +268,16 @@ func (m *DownloadManager) run(j *DownloadJob, ctx context.Context, cancel contex
 // restarts. Success atomically renames the .part onto the final path.
 func (m *DownloadManager) downloadFile(ctx context.Context, j *DownloadJob, idx int, token string) error {
 	f := &j.Files[idx]
-	fileURL := hfFileURL + "/" + j.Repo + "/resolve/main/" + f.Path
+	rev := j.Revision
+	if rev == "" {
+		rev = "main"
+		if j.Provider == "modelscope" {
+			rev = "master"
+		}
+	}
+	fileURL := hfFileURL + "/" + j.Repo + "/resolve/" + rev + "/" + f.Path
 	if j.Provider == "modelscope" {
-		fileURL = msFileURL + "/api/v1/models/" + j.Repo + "/repo?Revision=master&FilePath=" + url.QueryEscape(f.Path)
+		fileURL = msFileURL + "/api/v1/models/" + j.Repo + "/repo?Revision=" + url.QueryEscape(rev) + "&FilePath=" + url.QueryEscape(f.Path)
 	}
 	target := filepath.Join(j.downloadDir(), filepath.FromSlash(f.Path))
 	part := target + ".part"
@@ -443,8 +451,8 @@ func (m *DownloadManager) statusOf(id string) string {
 
 // Enqueue adds a job for the selected paths (empty selection = every file)
 // and wakes the worker. Returns the job id.
-func (m *DownloadManager) Enqueue(provider, repo, destFolder string, paths []string) (string, error) {
-	files, err := listProviderFiles(provider, repo, m.svc.tokenFor(provider))
+func (m *DownloadManager) Enqueue(provider, repo, destFolder, revision string, paths []string) (string, error) {
+	files, err := listProviderFiles(provider, repo, revision, m.svc.tokenFor(provider))
 	if err != nil {
 		return "", err
 	}
@@ -469,6 +477,7 @@ func (m *DownloadManager) Enqueue(provider, repo, destFolder string, paths []str
 		Provider:   provider,
 		Repo:       repo,
 		DestFolder: destFolder,
+		Revision:   revision,
 		Files:      make([]DownloadFile, len(files)),
 		Status:     DLQueued,
 		CreatedAt:  time.Now(),

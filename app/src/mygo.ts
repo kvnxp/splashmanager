@@ -57,6 +57,8 @@ export interface DownloadJob {
   provider: string;
   repo: string;
   dest_folder: string;
+  /** branch/ref; "" = the provider's default */
+  revision: string;
   files: DownloadFile[];
   status: string;
   error: string;
@@ -460,7 +462,7 @@ export const API = {
    * (empty selection = every file) into a configured library folder. Returns
    * the job id; progress rides API.Downloads.
    */
-  downloadFiles: bind<[string, string, string, string[]], string>("API.DownloadFiles", (provider: string, repo: string, destFolder: string, paths: string[]) => [provider, repo, destFolder, paths]),
+  downloadFiles: bind<[string, string, string, string, string[]], string>("API.DownloadFiles", (provider: string, repo: string, destFolder: string, revision: string, paths: string[]) => [provider, repo, destFolder, revision, paths]),
   /** DownloadKeys returns the stored provider tokens (empty when unset). */
   downloadKeys: bind<[], DownloadKeys>("API.DownloadKeys", () => []),
   /** Downloads returns every download job (progress included). */
@@ -579,9 +581,9 @@ export const API = {
   listModelScopeModels: bind<[string, string, number], ProviderList>("API.ListModelScopeModels", (search: string, sort: string, page: number) => [search, sort, page]),
   /**
    * ListProviderFiles returns the files of one provider model repo (only
-   * files; directories are skipped).
+   * files; directories are skipped) at the requested revision.
    */
-  listProviderFiles: bind<[string, string], ProviderFile[]>("API.ListProviderFiles", (provider: string, repo: string) => [provider, repo]),
+  listProviderFiles: bind<[string, string, string], ProviderFile[]>("API.ListProviderFiles", (provider: string, repo: string, revision: string) => [provider, repo, revision]),
   /**
    * LlamaMetrics fetches llama-server's /metrics (Prometheus text) and maps
    * it to LlamaMetrics — meaningful for llama.cpp only (always enabled via

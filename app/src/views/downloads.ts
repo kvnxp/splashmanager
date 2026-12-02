@@ -381,12 +381,13 @@ function preferredGroup(groups: { key: string; label: string; files: ProviderFil
 
 // openRepoDetail shows the repo's file tree with a smart preselection and
 // starts the download through the manager.
-async function openRepoDetail(tab: TabID, repo: string) {
+async function openRepoDetail(tab: TabID, repo: string, revision = "") {
   const provider = tab === "hf" ? "huggingface" : "modelscope";
+  if (!revision) revision = tab === "hf" ? "main" : "master";
   let files: ProviderFile[];
   let folders: Folder[];
   try {
-    [files, folders] = await Promise.all([API.listProviderFiles(provider, repo), API.folders().then((fs) => fs ?? [])]);
+    [files, folders] = await Promise.all([API.listProviderFiles(provider, repo, revision), API.folders().then((fs) => fs ?? [])]);
   } catch (e) {
     alert(`Could not list ${repo}: ${e}`);
     return;
@@ -463,6 +464,14 @@ async function openRepoDetail(tab: TabID, repo: string) {
     }
   };
 
+  const revInput = h("input", { class: "input", type: "text", style: "width:auto;min-width:10rem", value: revision }) as HTMLInputElement;
+  revInput.onchange = () => {
+    const next = revInput.value.trim() || (tab === "hf" ? "main" : "master");
+    if (next !== revision) {
+      m.close();
+      void openRepoDetail(tab, repo, next);
+    }
+  };
   const destSel = h("select", { class: "select" },
     ...folders.map((f) => h("option", { value: f.path }, f.path)),
   ) as HTMLSelectElement;
@@ -490,7 +499,7 @@ async function openRepoDetail(tab: TabID, repo: string) {
       const paths = [...chosen];
       if (paths.length === 0) { Toast("Select at least one file"); return; }
       try {
-        await API.downloadFiles(provider, repo, destSel.value, paths);
+        await API.downloadFiles(provider, repo, destSel.value, revInput.value.trim(), paths);
         Toast(`Downloading ${repo} — see the panel above`);
         m.close();
       } catch (e) {
@@ -504,6 +513,13 @@ async function openRepoDetail(tab: TabID, repo: string) {
     h("div", { class: "model-list", style: "max-height:40vh;overflow-y:auto;border:1px solid color-mix(in srgb, var(--fg) 12%, transparent);border-radius:8px" }, ...rows),
     totalBox,
     h("div", { class: "setting-row", style: "margin-top:12px" },
+      h("div", { class: "setting-text" },
+        h("div", { class: "setting-title" }, "Revision"),
+        h("div", { class: "setting-desc" }, (tab === "hf"
+          ? "Branch, tag, commit, or refs/pr/N on huggingface.co (default main)."
+          : "ModelScope revision (default master).") + " Changing it re-lists the files.")),
+      revInput),
+    h("div", { class: "setting-row" },
       h("div", { class: "setting-text" },
         h("div", { class: "setting-title" }, "Destination folder"),
         h("div", { class: "setting-desc" }, folders.length === 0

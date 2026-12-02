@@ -197,7 +197,7 @@ func TestListProviderFiles(t *testing.T) {
 	hfModelURL, msModelURL = srv.URL, srv.URL
 	defer func() { hfModelURL, msModelURL = oldHF, oldMS }()
 	api := newEngineTestService(t)
-	files, err := api.ListProviderFiles("huggingface", "owner/repo")
+	files, err := api.ListProviderFiles("huggingface", "owner/repo", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,14 +212,14 @@ func TestListProviderFiles(t *testing.T) {
 	oldMS2, oldHF2 := msModelURL, hfModelURL
 	msModelURL, hfModelURL = srv2.URL, srv2.URL
 	defer func() { msModelURL, hfModelURL = oldMS2, oldHF2 }()
-	files2, err := api.ListProviderFiles("modelscope", "iic/x")
+	files2, err := api.ListProviderFiles("modelscope", "iic/x", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(files2) != 1 || files2[0].Path != "model.gguf" || files2[0].Size != 1234 {
 		t.Fatalf("files2: %+v", files2)
 	}
-	if _, err := api.ListProviderFiles("nope", "x"); err == nil {
+	if _, err := api.ListProviderFiles("nope", "x", ""); err == nil {
 		t.Fatal("unknown provider must error")
 	}
 }
@@ -307,10 +307,10 @@ func TestDownloadFilesEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	// the destination must be a configured folder
-	if _, err := api.DownloadFiles("huggingface", "owner/repo", t.TempDir(), nil); err == nil {
+	if _, err := api.DownloadFiles("huggingface", "owner/repo", t.TempDir(), "", nil); err == nil {
 		t.Fatal("unregistered destination must error")
 	}
-	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, nil)
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +361,7 @@ func TestDownloadTokenPerProvider(t *testing.T) {
 	if _, err := api.AddFolder(dest); err != nil {
 		t.Fatal(err)
 	}
-	id, err := api.DownloadFiles("modelscope", "owner/repo", dest, nil)
+	id, err := api.DownloadFiles("modelscope", "owner/repo", dest, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +408,7 @@ func TestDownloadResume(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dest, "owner", "repo", "a.txt.part"), []byte("hel"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, nil)
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +459,7 @@ func TestDownloadCancelAndRetry(t *testing.T) {
 	if _, err := api.AddFolder(dest); err != nil {
 		t.Fatal(err)
 	}
-	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, nil)
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,7 +552,7 @@ func TestDownloadLifecycleActions(t *testing.T) {
 	if _, err := api.AddFolder(dest); err != nil {
 		t.Fatal(err)
 	}
-	id, err := api.DownloadFiles("huggingface", "o/r", dest, []string{"a"})
+	id, err := api.DownloadFiles("huggingface", "o/r", dest, "", []string{"a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -603,7 +603,7 @@ func TestDownloadSelection(t *testing.T) {
 	if _, err := api.AddFolder(dest); err != nil {
 		t.Fatal(err)
 	}
-	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, []string{"a.txt"})
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", []string{"a.txt"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -653,7 +653,7 @@ func TestDownloadSkipsCompleteFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dest, "owner", "repo", "a.txt"), []byte("hello"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, nil)
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -695,7 +695,7 @@ func TestDownloadSHA256(t *testing.T) {
 		if _, err := api.AddFolder(dest); err != nil {
 			t.Fatal(err)
 		}
-		id, err := api.DownloadFiles("huggingface", "owner/repo", dest, nil)
+		id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -714,5 +714,41 @@ func TestDownloadSHA256(t *testing.T) {
 			}
 		}
 		srv.Close()
+	}
+}
+
+// TestDownloadRevision: a non-default revision drives both the tree
+// listing and the file URLs.
+func TestDownloadRevision(t *testing.T) {
+	var treePath, filePath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/"):
+			treePath = r.URL.Path
+			w.Write([]byte(`[{"type":"file","size":5,"path":"a.txt"}]`))
+		case r.URL.Path == "/owner/repo/resolve/dev/a.txt":
+			filePath = r.URL.Path
+			w.Write([]byte("hello"))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	oldHF, oldMS := hfModelURL, msModelURL
+	oldFileHF, oldFileMS := hfFileURL, msFileURL
+	hfModelURL, msModelURL, hfFileURL, msFileURL = srv.URL, srv.URL, srv.URL, srv.URL
+	defer func() { hfModelURL, msModelURL, hfFileURL, msFileURL = oldHF, oldMS, oldFileHF, oldFileMS }()
+	api := newEngineTestService(t)
+	dest := t.TempDir()
+	if _, err := api.AddFolder(dest); err != nil {
+		t.Fatal(err)
+	}
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "dev", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, api, id, DLDone, 5*time.Second)
+	if !strings.HasSuffix(treePath, "/tree/dev") || filePath != "/owner/repo/resolve/dev/a.txt" {
+		t.Fatalf("revision paths: tree=%q file=%q", treePath, filePath)
 	}
 }
