@@ -1,6 +1,6 @@
 import { h } from "../ui";
 import { state, onStateChange, refreshStateNow, type SplashState } from "../state";
-import { Badge } from "../components/badge";
+import { Badge, type BadgeTone } from "../components/badge";
 import { Modal, openModal } from "../components/modal";
 import { Toast } from "../components/toast";
 import { editorModal } from "./profiles";
@@ -801,6 +801,25 @@ async function detailModal(m: Model) {
 
   // capability badges: vision support, draft state, MTP draft — refreshed
   // when the draft changes too (renderCaps runs after the body exists)
+  // capBadge renders one badge with a leading 16-grid stroke icon sized to
+  // the badge text: vision = eye, draft = bolt (speed), MTP = layers.
+  const CAP_ICONS: Record<string, string> = {
+    eye: '<path d="M2.2 8s2.3-4 5.8-4 5.8 4 5.8 4-2.3 4-5.8 4S2.2 8 2.2 8Z"/><circle cx="8" cy="8" r="1.6"/>',
+    bolt: '<path d="M8.9 1.7 3.2 9h3.3l-.7 5.3 6.1-7.6H8.4Z"/>',
+    layers: '<path d="M8 2.2 14 5.4 8 8.6 2 5.4Z"/><path d="M2 8.6 8 11.8 14 8.6"/><path d="M2 11.8 8 15 14 11.8"/>',
+  };
+  const capBadge = (icon: string, label: string, tone: string) => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("style", "width:0.72rem;height:0.72rem;flex:none;stroke:currentColor;fill:none;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round");
+    svg.innerHTML = CAP_ICONS[icon] ?? "";
+    const b = Badge(label, tone as BadgeTone);
+    (b as HTMLElement).style.display = "inline-flex";
+    (b as HTMLElement).style.alignItems = "center";
+    (b as HTMLElement).style.gap = "3px";
+    b.prepend(svg);
+    return b;
+  };
 
   for (const [k, f] of SERVE_FIELDS) {
     const selEl = f.input.querySelector("select") as HTMLSelectElement | null;
@@ -953,12 +972,12 @@ async function detailModal(m: Model) {
   const renderCaps = (caps: { vision: boolean; mmproj: string } | null) => {
     if (!capsLine) return;
     const badges: HTMLElement[] = [];
-    if (caps && caps.vision) badges.push(Badge("vision", "ok"));
+    if (caps && caps.vision) badges.push(capBadge("eye", "vision", "ok"));
     if (draftPath) {
-      badges.push(Badge("draft · on", "ok"));
-      if (/dflash2|mtp/i.test(draftPath)) badges.push(Badge("mtp", "ok"));
+      badges.push(capBadge("bolt", "draft · on", "ok"));
+      if (/dflash2|mtp/i.test(draftPath)) badges.push(capBadge("layers", "mtp", "ok"));
     } else if (effEngine() !== "llama-cpp") {
-      badges.push(Badge("draft · auto", "neutral"));
+      badges.push(capBadge("bolt", "draft · auto", "neutral"));
     }
     capsLine.replaceChildren(...badges);
   };
