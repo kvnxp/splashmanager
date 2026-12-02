@@ -40,8 +40,10 @@ type DownloadKeys struct {
 
 var (
 	// test-overridable, as githubLatestURL
-	hfModelURL  = "https://huggingface.co/api/models"
-	msModelURL  = "https://modelscope.cn/openapi/v1/models"
+	hfModelURL = "https://huggingface.co/api/models"
+	msModelURL = "https://modelscope.cn/openapi/v1/models"
+	// repo files live under api/v1 (openapi/v1 only serves search)
+	msRepoURL   = "https://modelscope.cn/api/v1/models"
 	msSearchURL = "https://modelscope.cn/api/v1/dolphin/models"
 	hfFileURL   = "https://huggingface.co"
 	msFileURL   = "https://modelscope.cn"
@@ -642,7 +644,7 @@ func listProviderFiles(provider string, repo string, revision string, token stri
 				} `json:"Files"`
 			} `json:"Data"`
 		}
-		url := fmt.Sprintf("%s/models/%s/repo/files?Revision=%s&Recursive=true", msModelURL, repo, url.QueryEscape(rev))
+		url := fmt.Sprintf("%s/models/%s/repo/files?Revision=%s&Recursive=true", msRepoURL, repo, url.QueryEscape(rev))
 		if err := providerGet(context.Background(), url, token, &raw); err != nil {
 			return nil, err
 		}
