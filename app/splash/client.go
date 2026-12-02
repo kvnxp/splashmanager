@@ -152,14 +152,16 @@ func (c *SplashClient) Status(ctx context.Context) (*Status, error) {
 	return &s, nil
 }
 
-// Models returns GET /v1/models. Two shapes exist in the wild: Splash's
-// {"data":[{"id","served"}]} and llama-server's Ollama-style
-// {"models":[{"name",…}]} (no served flag — list presence means served).
+// Models returns GET /v1/models. Shapes in the wild: Splash's
+// {"data":[{"id","served"}]}, and llama-server's response carrying BOTH
+// {"models":[…]} (Ollama-style) and {"data":[…]} (OpenAI-style) with no
+// served field at all. A data entry without an explicit "served" flag
+// counts as served — only Splash ever emits the field.
 func (c *SplashClient) Models(ctx context.Context) ([]ModelInfo, error) {
 	var r struct {
 		Data []struct {
 			ID     string `json:"id"`
-			Served bool   `json:"served"`
+			Served *bool  `json:"served"`
 		} `json:"data"`
 		Models []struct {
 			Name  string `json:"name"`
@@ -184,7 +186,7 @@ func (c *SplashClient) Models(ctx context.Context) ([]ModelInfo, error) {
 	}
 	out := make([]ModelInfo, 0, len(r.Data))
 	for _, m := range r.Data {
-		out = append(out, ModelInfo{ID: m.ID, Served: m.Served})
+		out = append(out, ModelInfo{ID: m.ID, Served: m.Served == nil || *m.Served})
 	}
 	return out, nil
 }

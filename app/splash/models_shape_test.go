@@ -32,12 +32,29 @@ func TestModelsShapes(t *testing.T) {
 	if len(ms) != 1 || ms[0].ID != "unsloth/gpt-oss-20b-GGUF" || !ms[0].Served {
 		t.Fatalf("llama shape: %+v", ms)
 	}
-	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Write([]byte(`{}`))
+	// llama.cpp's real b12902 response carries BOTH data and models, with
+	// no served field — every entry counts as served
+	both := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"models":[{"name":"unsloth/gpt-oss-20b-GGUF"}],"object":"list","data":[{"id":"unsloth/gpt-oss-20b-GGUF"}]}`))
 	}))
-	defer empty.Close()
-	ms, err = NewSplashClient(empty.URL).Models(context.Background())
-	if err != nil || len(ms) != 0 {
-		t.Fatalf("empty: %v %+v", err, ms)
+	defer both.Close()
+	ms, err = NewSplashClient(both.URL).Models(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 1 || ms[0].ID != "unsloth/gpt-oss-20b-GGUF" || !ms[0].Served {
+		t.Fatalf("both-shapes response: %+v", ms)
+	}
+	// splash's explicit served:false must stay false
+	servedFalse := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"data":[{"id":"m1","served":false}]}`))
+	}))
+	defer servedFalse.Close()
+	ms, err = NewSplashClient(servedFalse.URL).Models(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 1 || ms[0].Served {
+		t.Fatalf("explicit false: %+v", ms)
 	}
 }
