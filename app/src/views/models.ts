@@ -564,6 +564,17 @@ async function detailModal(m: Model) {
   ], "", true, "Auto · Default");
   const llamaThreads = choiceField(flags.llama_threads, [], "e.g. 8", true, "Auto · Default");
   const llamaKeep = choiceField(flags.llama_keep, [], "e.g. 16", true, "0 · Default");
+  const llamaSpecNMax = choiceField(flags.llama_spec_n_max, [], "e.g. 4", true, "3 · Default");
+  const llamaMmproj = choiceField(flags.llama_mmproj, [], "path to the .mmproj file", true, "Auto · Default");
+  const llamaNoMmproj = choiceField(flags.llama_no_mmproj, [
+    { value: "on", label: "Off" },
+    { value: "off", label: "On" },
+  ], "", true, "Auto · Default");
+  const llamaKvOffload = choiceField(flags.llama_kv_offload, [
+    { value: "on", label: "On" },
+    { value: "off", label: "Off (CPU)" },
+  ], "", true, "On · Default");
+  const llamaThreadsBatch = choiceField(flags.llama_threads_batch, [], "e.g. 8", true, "Auto · Default");
   let draftPath = typeof flags.draft_path === "string" ? flags.draft_path : "";
   const draftLabel = () => draftPath || "Family default — the released draft from the Hugging Face cache.";
 
@@ -599,6 +610,11 @@ async function detailModal(m: Model) {
     set("llama_load_mode", llamaLoadMode.read());
     set("llama_threads", llamaThreads.read());
     set("llama_keep", llamaKeep.read());
+    set("llama_spec_n_max", llamaSpecNMax.read());
+    set("llama_mmproj", llamaMmproj.read());
+    set("llama_no_mmproj", llamaNoMmproj.read());
+    set("llama_kv_offload", llamaKvOffload.read());
+    set("llama_threads_batch", llamaThreadsBatch.read());
     set("draft_path", draftPath);
     set("engine", engine.read());
     set("model_type", mtype.read());
@@ -637,6 +653,11 @@ async function detailModal(m: Model) {
     ["llama_load_mode", llamaLoadMode],
     ["llama_threads", llamaThreads],
     ["llama_keep", llamaKeep],
+    ["llama_spec_n_max", llamaSpecNMax],
+    ["llama_mmproj", llamaMmproj],
+    ["llama_no_mmproj", llamaNoMmproj],
+    ["llama_kv_offload", llamaKvOffload],
+    ["llama_threads_batch", llamaThreadsBatch],
     ["engine", engine], ["model_type", mtype],
   ];
   const baseline = new Map<string, string>(SERVE_FIELDS.map(([k, f]) => [k, f.read()]));
@@ -835,7 +856,7 @@ async function detailModal(m: Model) {
           h("div", { class: "setting-text" },
             h("div", { class: "setting-title" }, "DFlash2 draft"),
             pathLabel,
-            h("div", { class: "setting-desc" }, "Every model decodes with a DFlash2 draft. Pick a local draft directory for offline starts or a draft other than the family's released one.")),
+            h("div", { class: "setting-desc" }, "Splash/MLX-serve decode with a DFlash2 draft; with llama.cpp the draft GGUF feeds speculative decoding (--model-draft — pick the directory holding the draft .gguf).")),
           h("div", { class: "setting-control draft-control", style: "flex-direction:column;align-items:flex-end;gap:6px" },
             (() => {
               sel = h("select", { class: "select", style: "width:300px" },
@@ -886,6 +907,11 @@ async function detailModal(m: Model) {
       h("dt", { "data-field": "llama_load_mode" }, "Load mode", infoTip("Load mode", "How the model stays in RAM (-lm): mmap, mlock (pinned, no swap), both, plain read, or DirectIO. llama.cpp only.")), h("dd", { "data-field": "llama_load_mode" }, llamaLoadMode.input),
       h("dt", { "data-field": "llama_threads" }, "CPU threads", infoTip("CPU threads", "Threads used during generation (-t; default auto). Mostly matters when layers run on the CPU. llama.cpp only.")), h("dd", { "data-field": "llama_threads" }, llamaThreads.input),
       h("dt", { "data-field": "llama_keep" }, "Keep tokens", infoTip("Keep tokens", "Tokens from the start of the prompt never evicted (--keep; default 0, -1 all). llama.cpp only.")), h("dd", { "data-field": "llama_keep" }, llamaKeep.input),
+      h("dt", { "data-field": "llama_spec_n_max" }, "Draft tokens", infoTip("Draft tokens", "Tokens the draft model proposes per step in speculative decoding (--spec-draft-n-max; default 3). Needs a Draft set below. llama.cpp only.")), h("dd", { "data-field": "llama_spec_n_max" }, llamaSpecNMax.input),
+      h("dt", { "data-field": "llama_mmproj" }, "Vision projector", infoTip("Vision projector", "Path to the model's .mmproj file for multimodal GGUFs (--mmproj). Auto = only when the repo ships one in the model dir. llama.cpp only.")), h("dd", { "data-field": "llama_mmproj" }, llamaMmproj.input),
+      h("dt", { "data-field": "llama_no_mmproj" }, "Vision", infoTip("Vision", "On loads the multimodal projector when present; Off forbids it (--no-mmproj — saves memory on text-only use). llama.cpp only.")), h("dd", { "data-field": "llama_no_mmproj" }, llamaNoMmproj.input),
+      h("dt", { "data-field": "llama_kv_offload" }, "KV offload", infoTip("KV offload", "Keep the KV cache on the GPU (the default). Off moves it to CPU (-nkvo) — slower decoding but far less GPU memory. llama.cpp only.")), h("dd", { "data-field": "llama_kv_offload" }, llamaKvOffload.input),
+      h("dt", { "data-field": "llama_threads_batch" }, "Prefill threads", infoTip("Prefill threads", "CPU threads during batch/prompt processing (--threads-batch; default = generation threads). llama.cpp only.")), h("dd", { "data-field": "llama_threads_batch" }, llamaThreadsBatch.input),
       h("dt", { "data-field": "gguf_engine" }, "GGUF engine", infoTip("GGUF engine", "Which embedded engine runs .gguf inputs — Auto reads the file's architecture (ds4 quants go to the embedded ds4 engine, the rest to llama.cpp). GGUF models on MLX-serve only.")), h("dd", { "data-field": "gguf_engine" }, ggufEngine.input),
     ),
     h("div", { class: "row", style: "margin-top:14px" },
@@ -923,7 +949,7 @@ async function detailModal(m: Model) {
     show("kv_quant", mlx || lcpp);
     show("kv_attn_mode", mlx && (kvQuant.read() === "4" || kvQuant.read() === "8"));
     show("llama_parallel", lcpp);
-    for (const k of ["llama_flash_attn", "llama_swa_full", "llama_gpu_layers", "llama_cpu_moe", "llama_n_cpu_moe", "llama_batch_size", "llama_ubatch_size", "llama_kv_unified", "llama_kv_unified_per_slot", "llama_cache_ram", "llama_load_mode", "llama_threads", "llama_keep"]) show(k, lcpp);
+    for (const k of ["llama_flash_attn", "llama_swa_full", "llama_gpu_layers", "llama_cpu_moe", "llama_n_cpu_moe", "llama_batch_size", "llama_ubatch_size", "llama_kv_unified", "llama_kv_unified_per_slot", "llama_cache_ram", "llama_load_mode", "llama_threads", "llama_keep", "llama_spec_n_max", "llama_mmproj", "llama_no_mmproj", "llama_kv_offload", "llama_threads_batch"]) show(k, lcpp);
     show("model_type", mlx);
     show("embedding_max_length", mlx && mtype.read() === "embeddings");
     show("gguf_engine", mlx && m.format === "gguf");

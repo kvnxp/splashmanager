@@ -251,6 +251,36 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 	if v := ovr("llama_log_verbosity"); v != "" {
 		args = append(args, "--log-verbosity", v)
 	}
+	// speculative decoding: draft_path (shared with the other engines) is
+	// a draft GGUF or a directory containing one
+	if v := ovr("draft_path"); v != "" {
+		draft := store.GgufFileIn(v)
+		if draft == "" {
+			draft = v // already a .gguf path
+		}
+		args = append(args, "--spec-type", "draft-simple", "--model-draft", draft)
+	}
+	if v := ovr("llama_spec_n_max"); v != "" {
+		args = append(args, "--spec-draft-n-max", v)
+	}
+	if v := ovr("llama_mmproj"); v != "" {
+		args = append(args, "--mmproj", v)
+	}
+	if ovr("llama_no_mmproj") == "on" {
+		args = append(args, "--no-mmproj")
+	}
+	if ovr("llama_kv_offload") == "off" {
+		args = append(args, "-nkvo")
+	}
+	if v := ovr("llama_threads_batch"); v != "" {
+		args = append(args, "-tb", v)
+	}
+	if v := ovr("llama_api_key"); v != "" {
+		args = append(args, "--api-key", v)
+	}
+	if ovr("llama_no_cache_idle_slots") == "on" {
+		args = append(args, "--no-cache-idle-slots")
+	}
 	if ovr("llama_slots_save") == "on" {
 		// --slots enables the /slots endpoint; --slot-save-path enables the
 		// save/restore slot actions (state files land in the data dir)

@@ -694,7 +694,10 @@ export const API = {
    * app at it.
    */
   setEngineVersion: bind<[EngineKind, string], void>("API.SetEngineVersion", (kind: EngineKind, version: string) => [kind, version]),
-  /** SetLlamaOptions persists the llama.cpp engine-level options map. */
+  /**
+   * SetLlamaOptions persists the llama.cpp engine-level options map and
+   * keeps the poller's auth in sync (--api-key).
+   */
   setLlamaOptions: bind<[Record<string, string>], void>("API.SetLlamaOptions", (o: Record<string, string>) => [o]),
   /** SetMlxOptions persists the mlx-serve engine-level options map. */
   setMlxOptions: bind<[Record<string, string>], void>("API.SetMlxOptions", (o: Record<string, string>) => [o]),

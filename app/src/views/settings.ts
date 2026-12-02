@@ -637,6 +637,13 @@ async function engineSection() {
       settingRow("Chat template override", "Force a specific chat template name (--chat-template). Empty = model default (needs Jinja enabled for GGUF templates).", tpl),
       num("llama_threads_http", "HTTP threads", "Server-side HTTP worker threads (--threads-http). Empty = CPU threads."),
       settingRow("Log verbosity", "Engine log detail in the Logs view (--log-verbosity 0–5).", verb),
+      (() => {
+        const i = h("input", { class: "input input-wide", type: "password", placeholder: "empty = no auth", value: o.llama_api_key ?? "" }) as HTMLInputElement;
+        i.onchange = () => void save("llama_api_key", i.value.trim());
+        return settingRow("API key", "Serve with --api-key: every request needs this bearer token. The app's own poller and relay send it automatically; restart the engine load to apply. External clients must send it too.", i);
+      })(),
+      sw("llama_no_cache_idle_slots", o.llama_no_cache_idle_slots === "on", "Save idle slots to prompt cache",
+        "Idle slots snapshot into the prompt cache on new tasks (the llama.cpp default, needs Cache RAM in the model's options). Off keeps slots resident."),
     );
   };
   void renderLcppOpts();

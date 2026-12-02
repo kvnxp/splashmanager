@@ -194,6 +194,13 @@ func TestLaunchLlamaCppFlags(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(gguf, "m.gguf"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	draftDir := filepath.Join(t.TempDir(), "dg")
+	if err := os.MkdirAll(draftDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(draftDir, "draft.gguf"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	fl := func(m map[string]any) string {
 		t.Helper()
 		plan, err := launchLlamaCpp("/bin/llama-server", "m", gguf, "gguf", m, nil, 8000)
@@ -221,6 +228,11 @@ func TestLaunchLlamaCppFlags(t *testing.T) {
 		"llama_load_mode":           "mlock",
 		"llama_threads":             "8",
 		"llama_keep":                "16",
+		"draft_path":                draftDir,
+		"llama_spec_n_max":          "4",
+		"llama_mmproj":              "/models/vision.mmproj",
+		"llama_kv_offload":          "off",
+		"llama_threads_batch":       "8",
 	})
 	for _, want := range []string{
 		"--host 127.0.0.1 --port 8000 --metrics --no-webui --model " + filepath.Join(gguf, "m.gguf") + " --alias m",
@@ -240,6 +252,11 @@ func TestLaunchLlamaCppFlags(t *testing.T) {
 		"-lm mlock",
 		"-t 8",
 		"--keep 16",
+		"--spec-type draft-simple --model-draft " + filepath.Join(draftDir, "draft.gguf"),
+		"--spec-draft-n-max 4",
+		"--mmproj /models/vision.mmproj",
+		"-nkvo",
+		"-tb 8",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %q", want, got)
@@ -267,14 +284,16 @@ func TestLaunchLlamaCppEngineOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan, err := launchLlamaCpp("/bin/llama-server", "m", gguf, "gguf", nil, map[string]string{
-		"llama_slots_save":       "on",
-		"llama_no_cont_batching": "on",
-		"llama_context_shift":    "on",
-		"llama_no_warmup":        "on",
-		"llama_jinja":            "on",
-		"llama_chat_template":    "custom.jinja",
-		"llama_threads_http":     "4",
-		"llama_log_verbosity":    "2",
+		"llama_slots_save":          "on",
+		"llama_no_cont_batching":    "on",
+		"llama_context_shift":       "on",
+		"llama_no_warmup":           "on",
+		"llama_jinja":               "on",
+		"llama_chat_template":       "custom.jinja",
+		"llama_threads_http":        "4",
+		"llama_log_verbosity":       "2",
+		"llama_api_key":             "sk-test",
+		"llama_no_cache_idle_slots": "on",
 	}, 8000)
 	if err != nil {
 		t.Fatal(err)
@@ -289,6 +308,8 @@ func TestLaunchLlamaCppEngineOptions(t *testing.T) {
 		"--threads-http 4",
 		"--log-verbosity 2",
 		"--slots --slot-save-path " + filepath.Join(store.DataDir(), "slots"),
+		"--api-key sk-test",
+		"--no-cache-idle-slots",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %q", want, got)

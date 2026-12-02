@@ -31,6 +31,7 @@ import (
 type SplashClient struct {
 	base string
 	http *http.Client
+	key  string // engine --api-key bearer ("" = no auth)
 }
 
 func NewSplashClient(base string) *SplashClient {
@@ -39,6 +40,10 @@ func NewSplashClient(base string) *SplashClient {
 		http: &http.Client{Timeout: 3 * time.Second},
 	}
 }
+
+// SetAuthKey sets the bearer token sent on every request (llama.cpp
+// --api-key; "" disables).
+func (c *SplashClient) SetAuthKey(key string) { c.key = key }
 
 func (c *SplashClient) do(ctx context.Context, path string, out any) error {
 	return c.doMethod(ctx, http.MethodGet, path, nil, out)
@@ -50,6 +55,9 @@ func (c *SplashClient) doRaw(ctx context.Context, path string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
 	if err != nil {
 		return nil, err
+	}
+	if c.key != "" {
+		req.Header.Set("Authorization", "Bearer "+c.key)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -77,6 +85,9 @@ func (c *SplashClient) doMethod(ctx context.Context, method, path string, payloa
 	}
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.key != "" {
+		req.Header.Set("Authorization", "Bearer "+c.key)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -247,6 +258,9 @@ type Service struct {
 	autoID string // model id whose on-demand load is in flight, "" when idle
 
 	dlm *DownloadManager
+	// authKey is the engine --api-key (llama.cpp); the client re-applies
+	// it on every base change
+	authKey string
 }
 
 func NewService(base string) *Service {
@@ -282,6 +296,11 @@ func (s *Service) SetStore(st *store.Store) {
 	// an engine that outlived the previous app session (crash, forced
 	// kill) must not keep its port or weights: reclaim it by persisted PID
 	s.pm.killOrphanEngine()
+	// llama.cpp --api-key: the poller must authenticate like any client
+	if key, _ := st.LlamaOptions()["llama_api_key"]; key != "" {
+		s.authKey = key
+		s.client.SetAuthKey(key)
+	}
 	// download manager: persisted queue + worker loop
 	if s.dlm == nil {
 		s.dlm = NewDownloadManager(s)
@@ -321,6 +340,9 @@ func (s *Service) RelayBase() string { return s.client.base }
 func (s *Service) SetBase(base string) {
 	s.mu.Lock()
 	s.client = NewSplashClient(base)
+	if s.authKey != "" {
+		s.client.SetAuthKey(s.authKey)
+	}
 	s.mu.Unlock()
 }
 
@@ -350,6 +372,9 @@ func (a API) GetState() SplashState { return a.svc.snapshot() }
 func (a API) SetBase(base string) {
 	a.svc.mu.Lock()
 	a.svc.client = NewSplashClient(base)
+	if a.svc.authKey != "" {
+		a.svc.client.SetAuthKey(a.svc.authKey)
+	}
 	a.svc.mu.Unlock()
 }
 
@@ -558,6 +583,9 @@ func (a API) SplashBase() string {
 func (a API) SetSplashBase(base string) error {
 	a.svc.mu.Lock()
 	a.svc.client = NewSplashClient(base)
+	if a.svc.authKey != "" {
+		a.svc.client.SetAuthKey(a.svc.authKey)
+	}
 	st := a.svc.st
 	a.svc.mu.Unlock()
 	if st != nil {
@@ -859,13 +887,22 @@ func (a API) LlamaOptions() (map[string]string, error) {
 	return st.LlamaOptions(), nil
 }
 
-// SetLlamaOptions persists the llama.cpp engine-level options map.
+// SetLlamaOptions persists the llama.cpp engine-level options map and
+// keeps the poller's auth in sync (--api-key).
 func (a API) SetLlamaOptions(o map[string]string) error {
 	st, err := a.store()
 	if err != nil {
 		return err
 	}
-	return st.SetLlamaOptions(o)
+	if err := st.SetLlamaOptions(o); err != nil {
+		return err
+	}
+	key := o["llama_api_key"]
+	a.svc.mu.Lock()
+	a.svc.authKey = key
+	a.svc.client.SetAuthKey(key)
+	a.svc.mu.Unlock()
+	return nil
 }
 
 // SetMlxOptions persists the mlx-serve engine-level options map.
