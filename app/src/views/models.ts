@@ -844,7 +844,7 @@ async function detailModal(m: Model) {
     // compact identity: one metadata line + capability badges + a
     // reveal-in-Finder button (badges fill in when the caps probe lands)
     h("div", { class: "row", style: "gap:8px;align-items:center" },
-      h("span", { class: "muted", style: "font-size:0.8rem" },
+      h("span", { class: "muted", style: "font-size:0.8rem;white-space:nowrap" },
         [m.format, m.family, m.quant, bytes(m.size)].filter(Boolean).join(" · ")),
       h("span", { class: "row", style: "gap:4px", id: "caps-badges" }),
       (() => {
