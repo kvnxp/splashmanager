@@ -398,6 +398,18 @@ export interface Status {
   console: { dropped_lines: number };
 }
 
+/** TestResult is one test-prompt round trip. */
+export interface TestResult {
+  /** the engine-side model id used */
+  model: string;
+  text: string;
+  /** completion tokens (usage when reported) */
+  tokens: number;
+  /** wall time */
+  ms: number;
+  tok_s: number;
+}
+
 // ---- Services ----
 
 /**
@@ -799,6 +811,8 @@ export const API = {
   slots: bind<[], SlotState[]>("API.Slots", () => []),
   /** SplashBase returns the current Splash server URL. */
   splashBase: bind<[], string>("API.SplashBase", () => []),
+  /** TestPrompt sends one user message to the served model. */
+  testPrompt: bind<[string], TestResult>("API.TestPrompt", (prompt: string) => [prompt]),
   /** UnloadModel stops the Splash server process (soft release first). */
   unloadModel: bind<[], string>("API.UnloadModel", () => []),
 } as const;

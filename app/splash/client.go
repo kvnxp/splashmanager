@@ -50,6 +50,45 @@ func (c *SplashClient) do(ctx context.Context, path string, out any) error {
 	return c.doMethod(ctx, http.MethodGet, path, nil, out)
 }
 
+// doLong runs a request with a custom timeout — generation round trips
+// exceed the poll client's 3 s HTTP timeout. Carries the auth key.
+func (c *SplashClient) doLong(ctx context.Context, method, path string, payload any, out any, timeout time.Duration) error {
+	var rd io.Reader
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
+	if err != nil {
+		return err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.key != "" {
+		req.Header.Set("Authorization", "Bearer "+c.key)
+	}
+	cli := *c.http
+	cli.Timeout = timeout
+	resp, err := cli.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		msg := strings.ToValidUTF8(string(body), "?")
+		if len(msg) > 400 {
+			msg = msg[:400] + "…"
+		}
+		return fmt.Errorf("HTTP %d %s", resp.StatusCode, msg)
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
 // doRaw fetches a path and returns the raw body — llama.cpp's /metrics is
 // Prometheus text, not JSON.
 func (c *SplashClient) doRaw(ctx context.Context, path string) ([]byte, error) {
