@@ -33,10 +33,13 @@ func TestNoteLlamaLine(t *testing.T) {
 	if v.LastAt.IsZero() {
 		t.Error("last_at must be stamped")
 	}
-	// the final lines must not have clobbered... actually the in-flight
-	// view stays on the last prefill line until the next task starts
-	if v.Phase != "prefill" || v.Progress != 0.73 || v.TokS != 712.07 {
-		t.Errorf("in-flight: %+v", v)
+	// the final prompt-eval line closed the prefill: phase moves to decode
+	// while the last-seen prefill numbers stay for the summary cards
+	if v.Phase != "decode" {
+		t.Errorf("phase after prompt eval: %q, want decode", v.Phase)
+	}
+	if v.Progress != 0.73 || v.TokS != 712.07 {
+		t.Errorf("last prefill numbers: %+v", v)
 	}
 	// the "prompt eval time" line must not also match the eval regex
 	if m := llamaEvalRe.FindStringSubmatch(lines[3]); m != nil {

@@ -79,6 +79,10 @@ func (p *ProcessManager) noteLlamaLine(line string) {
 		apply(func(v *LlamaRequest) {
 			v.LastPromptTokens, _ = strconv.ParseInt(m[2], 10, 64)
 			v.LastPromptTokS, _ = strconv.ParseFloat(m[3], 64)
+			// the final prompt line closes the prefill: the request moves
+			// on to generation (the banner swaps its prefill bar for the
+			// decode bar)
+			v.Phase = "decode"
 		})
 		return
 	}

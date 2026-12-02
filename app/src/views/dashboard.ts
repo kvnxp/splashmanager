@@ -79,6 +79,9 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcpp: LlamaMetrics 
         h("div", { class: `progress-bar${pctV === null ? " indeterminate" : ""}`, style: pctV !== null ? `width:${pctV}%` : undefined })),
       h("span", { class: "live-stats" }, `${stageLabel(p?.stage ?? "starting")}${pctV !== null ? ` · ${pctV}%` : ""}`)));
   } else if (state.engineKind === "llama-cpp") {
+    // llama.cpp runs prefill and decode in one request — the banner shows
+    // both bars stacked (tight): prefill with its real %, decode with the
+    // live token rate
     const req = lcppReq;
     if (req && req.phase === "prefill") {
       const pctV = Math.min(100, Math.round(req.progress * 100));
@@ -88,16 +91,16 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcpp: LlamaMetrics 
           h("div", { class: "progress-bar", style: `width:${pctV}%` })),
         h("span", { class: "live-stats" },
           `${num(req.tok_s)} tok/s · ${num(req.tokens)} tok · ${pctV}%`)));
-    } else if (llamaLast.live != null) {
+    }
+    if (llamaLast.live != null) {
       rows.push(h("div", { class: "live-row" },
         Badge("decode", "ok"),
         h("div", { class: "progress live-progress", "aria-label": "decode progress" },
           h("div", { class: "progress-bar indeterminate" })),
         h("span", { class: "live-stats" },
           `${tok(llamaLast.live)} · ${lcpp ? num(lcpp.predicted_tokens_total) : "?"} tok total`)));
-    } else {
-      rows.push(h("div", { class: "live-row muted" }, "no active requests"));
     }
+    if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, "no active requests"));
   } else if (state.engineKind === "mlx-serve") {
     const g = mlx?.gauges;
     if (g && (g.requests_running > 0 || g.requests_prefilling > 0)) {
