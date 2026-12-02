@@ -2,7 +2,7 @@ import { h } from "../ui";
 import { Toast } from "../components/toast";
 import { events, API, type Line } from "../mygo";
 
-const SOURCES = ["all", "app", "engine", "api"] as const;
+const SOURCES = ["all", "app", "engine", "api", "downloads"] as const;
 
 type Source = (typeof SOURCES)[number];
 

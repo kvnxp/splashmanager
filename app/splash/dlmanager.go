@@ -109,6 +109,12 @@ func NewDownloadManager(svc *Service) *DownloadManager {
 	return &DownloadManager{svc: svc, wake: make(chan struct{}, 1)}
 }
 
+// logf writes a downloads line to the shared log buffer (Logs view,
+// "downloads" filter).
+func (m *DownloadManager) logf(format string, a ...any) {
+	m.svc.pushLog("downloads", fmt.Sprintf(format, a...))
+}
+
 // Start loads persisted jobs and starts the worker loop. Calling twice is
 // a no-op.
 func (m *DownloadManager) Start() {
@@ -199,6 +205,8 @@ func (m *DownloadManager) loop() {
 // Range when the server supports it.
 func (m *DownloadManager) run(j *DownloadJob, ctx context.Context, cancel context.CancelFunc) {
 	defer cancel()
+	t0 := time.Now()
+	m.logf("downloading %s — %d files", j.Repo, len(j.Files))
 	dir := j.downloadDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		m.fail(j, "create destination: "+err.Error())
@@ -221,6 +229,7 @@ func (m *DownloadManager) run(j *DownloadJob, ctx context.Context, cancel contex
 		if f.Size > 0 {
 			if st, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f.Path))); err == nil && st.Size() == f.Size {
 				m.setProgress(j, i, f.Size)
+				m.logf("%s: %s already on disk (%s) — skipping", j.Repo, f.Path, humanBytes(f.Size))
 				continue
 			}
 		}
@@ -239,6 +248,9 @@ func (m *DownloadManager) run(j *DownloadJob, ctx context.Context, cancel contex
 			if lastErr == nil {
 				break
 			}
+			if ctx.Err() == nil {
+				m.logf("%s: %s attempt %d failed — %v", j.Repo, f.Path, attempt+1, lastErr)
+			}
 			// a 4xx will not improve with retries
 			if strings.Contains(lastErr.Error(), "HTTP 4") {
 				break
@@ -246,18 +258,19 @@ func (m *DownloadManager) run(j *DownloadJob, ctx context.Context, cancel contex
 		}
 		if lastErr != nil {
 			if ctx.Err() != nil || m.statusOf(j.ID) == DLCancelled {
-				m.finish(j, DLCancelled, "")
+				m.markTerminal(j, DLCancelled, "")
 			} else {
-				m.fail(j, f.Path+": "+lastErr.Error())
+				m.markTerminal(j, DLFailed, f.Path+": "+lastErr.Error())
 			}
 			return
 		}
 	}
 	if ctx.Err() != nil || m.statusOf(j.ID) == DLCancelled {
-		m.finish(j, DLCancelled, "")
+		m.markTerminal(j, DLCancelled, "")
 		return
 	}
 	m.finish(j, DLDone, "")
+	m.logf("%s done — %s in %.1fs, rescanning %s", j.Repo, humanBytes(j.BytesDone()), time.Since(t0).Seconds(), j.DestFolder)
 	if st := m.svc.st; st != nil {
 		_ = m.svc.rescanFolder(st, j.DestFolder)
 	}
@@ -422,6 +435,17 @@ func (m *DownloadManager) fail(j *DownloadJob, msg string) {
 	m.finish(j, DLFailed, msg)
 }
 
+// markTerminal records a terminal state and logs the outcome.
+func (m *DownloadManager) markTerminal(j *DownloadJob, status string, errMsg string) {
+	m.finish(j, status, errMsg)
+	switch status {
+	case DLFailed:
+		m.logf("%s FAILED — %s", j.Repo, errMsg)
+	case DLCancelled:
+		m.logf("%s cancelled", j.Repo)
+	}
+}
+
 // finish records a terminal state and persists. A terminal write never
 // clobbers a status the UI changed meanwhile (a retry requeue racing the
 // just-cancelled run, or a job already failed) — the run's outcome only
@@ -489,6 +513,7 @@ func (m *DownloadManager) Enqueue(provider, repo, destFolder, revision string, p
 	m.jobs = append(m.jobs, j)
 	m.save()
 	m.mu.Unlock()
+	m.logf("queued %s → %s (%d files, %s)", j.Repo, j.DestFolder, len(files), humanBytes(j.BytesTotal()))
 	select {
 	case m.wake <- struct{}{}:
 	default:

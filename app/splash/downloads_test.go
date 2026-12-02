@@ -318,6 +318,34 @@ func TestDownloadFilesEndToEnd(t *testing.T) {
 	if j.BytesDone() != 12 || j.BytesTotal() != 12 {
 		t.Fatalf("bytes: %d/%d", j.BytesDone(), j.BytesTotal())
 	}
+	// the downloads log must record the lifecycle (the done line races the
+	// status flip — poll briefly)
+	check := func() (seenQueued, seenDone bool) {
+		for _, l := range api.svc.logs.Recent(50) {
+			if l.Source != "downloads" {
+				continue
+			}
+			if strings.Contains(l.Text, "queued owner/repo") {
+				seenQueued = true
+			}
+			if strings.Contains(l.Text, "done —") {
+				seenDone = true
+			}
+		}
+		return seenQueued, seenDone
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	var seenQueued, seenDone bool
+	for {
+		seenQueued, seenDone = check()
+		if seenQueued && seenDone || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !seenQueued || !seenDone {
+		t.Fatalf("downloads log missing lifecycle lines (queued=%v done=%v)", seenQueued, seenDone)
+	}
 	if gotAuth != "" {
 		t.Fatalf("anonymous download must send no token, got %q", gotAuth)
 	}

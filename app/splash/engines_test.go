@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"splashmanager/logbuf"
 	"time"
 
 	"splashmanager/store"
@@ -69,7 +71,7 @@ func makeArchive(t *testing.T, version string) string {
 	}
 	entry(top+"/", "", 0o755)
 	entry(top+"/release.json", fmt.Sprintf(`{"version": %q}`+"\n", version), 0o644)
-	entry(top+"/engine/splash", "\xcf\xfa\xed\xfe" + strings.Repeat("x", 16), 0o755)
+	entry(top+"/engine/splash", "\xcf\xfa\xed\xfe"+strings.Repeat("x", 16), 0o755)
 	entry(top+"/install/launcher.py", "#\n", 0o644)
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
@@ -136,6 +138,7 @@ func newEngineTestService(t *testing.T) API {
 	// the download manager must not touch the real user queue in tests
 	downloadsStatePath = filepath.Join(t.TempDir(), "downloads.json")
 	svc := NewService("http://127.0.0.1:8000")
+	svc.SetLogs(logbuf.New())
 	svc.SetStore(st)
 	return svc.API()
 }
