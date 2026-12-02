@@ -425,7 +425,7 @@ body {
 .modal-col .setting-row { display: flex; flex-direction: column; align-items: stretch; gap: 0.375rem; }
 .modal-col .setting-control { align-self: stretch; }
 .modal-col .setting-control > .row { justify-content: flex-start; }
-.modal-col .detail-grid { grid-template-columns: 6.5rem 1fr; }
+.modal-col .detail-grid { grid-template-columns: max-content 1fr; }
 .modal-col .detail-grid dd { word-break: break-word; }
 .modal-col .card-select { width: 100%; }
 @media (max-width: 64rem) {
