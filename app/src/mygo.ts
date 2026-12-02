@@ -341,6 +341,23 @@ export interface ProviderList {
   total: number;
 }
 
+/** Session is one saved slot-state file in <DataDir>/slots. */
+export interface Session {
+  name: string;
+  bytes: number;
+  mod_time: string;
+}
+
+/** SlotState is one engine slot's live view from GET /slots. */
+export interface SlotState {
+  id: number;
+  processing: boolean;
+  tokens: number;
+  context: number;
+  /** first ~120 chars, "" when idle */
+  prompt_preview: string;
+}
+
 /** SplashState is the snapshot pushed to the frontend every poll tick. */
 export interface SplashState {
   online: boolean;
@@ -455,6 +472,8 @@ export const API = {
   deleteModel: bind<[string], void>("API.DeleteModel", (id: string) => [id]),
   /** DeleteProfile removes a profile and its assignments. */
   deleteProfile: bind<[string], void>("API.DeleteProfile", (id: string) => [id]),
+  /** DeleteSession removes one saved session file. */
+  deleteSession: bind<[string], void>("API.DeleteSession", (name: string) => [name]),
   /** DiskFree returns the free bytes on the volume holding path. */
   diskFree: bind<[string], number>("API.DiskFree", (path: string) => [path]),
   /**
@@ -584,6 +603,8 @@ export const API = {
    * files; directories are skipped) at the requested revision.
    */
   listProviderFiles: bind<[string, string, string], ProviderFile[]>("API.ListProviderFiles", (provider: string, repo: string, revision: string) => [provider, repo, revision]),
+  /** ListSessions returns the saved session files (newest first). */
+  listSessions: bind<[], Session[]>("API.ListSessions", () => []),
   /**
    * LlamaMetrics fetches llama-server's /metrics (Prometheus text) and maps
    * it to LlamaMetrics — meaningful for llama.cpp only (always enabled via
@@ -704,6 +725,8 @@ export const API = {
   removeFolder: bind<[number], void>("API.RemoveFolder", (id: number) => [id]),
   /** RemoveInterface drops an added interface and restarts the listeners. */
   removeInterface: bind<[string], void>("API.RemoveInterface", (ip: string) => [ip]),
+  /** RestoreSlot loads a saved session into slot id (replacing its state). */
+  restoreSlot: bind<[number, string], void>("API.RestoreSlot", (slot: number, name: string) => [slot, name]),
   /**
    * RetryDownload requeues a failed or cancelled download (completed files
    * skip).
@@ -715,6 +738,8 @@ export const API = {
   saveLaunchOptions: bind<[Record<string, string>], void>("API.SaveLaunchOptions", (opts: Record<string, string>) => [opts]),
   /** SaveProfile inserts or updates a profile. */
   saveProfile: bind<[Profile], void>("API.SaveProfile", (p: Profile) => [p]),
+  /** SaveSlot persists slot id's KV state under the given session name. */
+  saveSlot: bind<[number, string], void>("API.SaveSlot", (slot: number, name: string) => [slot, name]),
   /** ScanAll rescans every configured folder into the model registry. */
   scanAll: bind<[], number>("API.ScanAll", () => []),
   /**
@@ -767,6 +792,11 @@ export const API = {
   setSplashBase: bind<[string], void>("API.SetSplashBase", (base: string) => [base]),
   /** SetSplashPath configures the splash binary to run. */
   setSplashPath: bind<[string], void>("API.SetSplashPath", (path: string) => [path]),
+  /**
+   * Slots reads the engine's live slot list. Errors when no engine runs or
+   * the kind is not llama.cpp (the other engines have no slots).
+   */
+  slots: bind<[], SlotState[]>("API.Slots", () => []),
   /** SplashBase returns the current Splash server URL. */
   splashBase: bind<[], string>("API.SplashBase", () => []),
   /** UnloadModel stops the Splash server process (soft release first). */

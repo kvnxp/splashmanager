@@ -6,6 +6,7 @@ import { DashboardView } from "./views/dashboard";
 import { ModelsView } from "./views/models";
 import { DownloadView } from "./views/downloads";
 import { ProfilesView } from "./views/profiles";
+import { SessionsView } from "./views/sessions";
 import { LogsView } from "./views/logs";
 import { IntegrationsView } from "./views/integrations";
 import { SettingsView, type SettingsSection } from "./views/settings";
@@ -24,7 +25,7 @@ const ICONS: Record<string, string> = {
 
 const GROUPS: { label: string; items: { id: string; label: string; view: () => HTMLElement }[] }[] = [
   { label: "Server", items: [{ id: "dashboard", label: "Dashboard", view: () => DashboardView() }] },
-  { label: "Models", items: [{ id: "models", label: "Models", view: () => ModelsView() }, { id: "downloads", label: "Download", view: () => DownloadView() }, { id: "profiles", label: "Profiles", view: () => ProfilesView() }] },
+  { label: "Models", items: [{ id: "models", label: "Models", view: () => ModelsView() }, { id: "downloads", label: "Download", view: () => DownloadView() }, { id: "sessions", label: "Sessions", view: () => SessionsView() }, { id: "profiles", label: "Profiles", view: () => ProfilesView() }] },
   {
     label: "App",
     items: [
