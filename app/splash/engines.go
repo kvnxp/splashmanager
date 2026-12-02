@@ -2,6 +2,7 @@ package splash
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -40,7 +41,7 @@ var (
 	archiveURLFor   = func(v string) string {
 		return "https://github.com/paperniuk/splash/releases/download/" + v + "/splash-" + v + "-arm64-macos26.tar.gz"
 	}
-	mlxServeLatestURL = "https://api.github.com/repos/ddalcu/mlx-serve/releases/latest"
+	mlxServeLatestURL     = "https://api.github.com/repos/ddalcu/mlx-serve/releases/latest"
 	mlxServeArchiveURLFor = func(v string) string {
 		return "https://github.com/ddalcu/mlx-serve/releases/download/" + v + "/mlx-serve-bin-macos-arm64.tar.gz"
 	}
@@ -53,6 +54,20 @@ type InstalledEngine struct {
 	Version string     `json:"version"`
 	Size    int64      `json:"size"`
 	Current bool       `json:"current"`
+}
+
+// CustomLlamaRunner is a user-imported llama.cpp build. ID is stable and
+// Tag is the human-readable label shown in model properties.
+type CustomLlamaRunner struct {
+	ID            string `json:"id"`
+	Tag           string `json:"tag"`
+	SourceName    string `json:"source_name"`
+	SourcePath    string `json:"source_path"`
+	InstalledPath string `json:"installed_path"`
+	Version       string `json:"version"`
+	Size          int64  `json:"size"`
+	CreatedAt     int64  `json:"created_at"`
+	Current       bool   `json:"current"`
 }
 
 var archiveNameRe = regexp.MustCompile(`^splash-(.+)-arm64-macos26\.tar\.gz$`)
@@ -101,22 +116,29 @@ func (a API) LatestEngineVersionFor(kind EngineKind) (string, error) {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
+		a.setEngineReleaseError(kind, err)
 		return "", err
 	}
+	req.Header.Set("User-Agent", "SplashManager")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
+		a.setEngineReleaseError(kind, err)
 		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("releases: HTTP %d", resp.StatusCode)
+		err := fmt.Errorf("release check %s: HTTP %d", url, resp.StatusCode)
+		a.setEngineReleaseError(kind, err)
+		return "", err
 	}
 	var r struct {
 		TagName string `json:"tag_name"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&r); err != nil {
+		a.setEngineReleaseError(kind, err)
 		return "", err
 	}
+	a.setEngineReleaseError(kind, nil)
 	return r.TagName, nil
 }
 
@@ -169,7 +191,44 @@ func llamaCppArchiveURLFor(version string) (string, error) {
 // returns the newest tag that ships a macos-arm64 binary — releases/latest
 // (a plain version tag) carries no binaries. API-bound for the UI.
 func (a API) LatestLlamaCppVersion() (string, error) {
-	return latestLlamaCppVersion()
+	v, err := latestLlamaCppVersion()
+	if err != nil {
+		a.setEngineReleaseError(EngineLlamaCpp, err)
+		return "", err
+	}
+	a.setEngineReleaseError(EngineLlamaCpp, nil)
+	return v, nil
+}
+
+func engineReleaseErrorKey(kind EngineKind) string {
+	return "engine_release_error:" + string(kind)
+}
+
+func (a API) setEngineReleaseError(kind EngineKind, err error) {
+	st, storeErr := a.store()
+	if storeErr != nil {
+		return
+	}
+	if err == nil {
+		_ = st.SetSetting(engineReleaseErrorKey(kind), "")
+		a.svc.pushLog("app", "release check succeeded: "+string(kind))
+		return
+	}
+	_ = st.SetSetting(engineReleaseErrorKey(kind), err.Error())
+	a.svc.pushLog("app", "release check failed ("+string(kind)+"): "+err.Error())
+}
+
+// EngineReleaseErrorFor returns the exact last release-source error.
+func (a API) EngineReleaseErrorFor(kind EngineKind) string {
+	st, err := a.store()
+	if err != nil {
+		return ""
+	}
+	v, err := st.GetSetting(engineReleaseErrorKey(kind))
+	if err != nil {
+		return ""
+	}
+	return v
 }
 
 // latestLlamaCppVersion is the implementation (see above).
@@ -180,6 +239,7 @@ func latestLlamaCppVersion() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	req.Header.Set("User-Agent", "SplashManager")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", err
@@ -223,6 +283,9 @@ func (a API) InstalledEnginesFor(kind EngineKind) []InstalledEngine {
 	var out []InstalledEngine
 	for _, e := range entries {
 		if !e.IsDir() || strings.HasSuffix(e.Name(), ".partial") || isEngineNamespace(e.Name(), kind) {
+			continue
+		}
+		if kind == EngineLlamaCpp && e.Name() == "custom" {
 			continue
 		}
 		size, _ := dirSize(filepath.Join(enginesRootFor(kind), e.Name()))
@@ -291,6 +354,290 @@ func currentLlamaCppVersion() string {
 
 // llamaCppEnginesRoot is the llama.cpp engine's managed namespace.
 func llamaCppEnginesRoot() string { return filepath.Join(enginesRoot(), "llama-cpp") }
+
+const customLlamaRunnersSetting = "custom_llama_runners"
+
+func customLlamaRunnersRoot() string {
+	return filepath.Join(llamaCppEnginesRoot(), "custom")
+}
+
+// CustomLlamaRunners returns user-imported llama.cpp builds.
+func (a API) CustomLlamaRunners() []CustomLlamaRunner {
+	st, err := a.store()
+	if err != nil {
+		return nil
+	}
+	raw, err := st.GetSetting(customLlamaRunnersSetting)
+	if err != nil || raw == "" {
+		return nil
+	}
+	var runners []CustomLlamaRunner
+	if json.Unmarshal([]byte(raw), &runners) != nil {
+		return nil
+	}
+	defaultID := st.LlamaRunner()
+	for i := range runners {
+		runners[i].Current = runners[i].ID == defaultID
+		if fi, err := os.Stat(runners[i].InstalledPath); err == nil {
+			if fi.IsDir() {
+				runners[i].Size, _ = dirSize(runners[i].InstalledPath)
+			} else if runners[i].Size <= 0 {
+				runners[i].Size = fiSize(fi)
+			}
+		}
+	}
+	return runners
+}
+
+func fiSize(fi os.FileInfo) int64 {
+	if fi == nil {
+		return 0
+	}
+	return fi.Size()
+}
+
+func (a API) saveCustomLlamaRunners(runners []CustomLlamaRunner) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(runners)
+	if err != nil {
+		return err
+	}
+	return st.SetSetting(customLlamaRunnersSetting, string(raw))
+}
+
+// BrowseCustomLlamaRunner opens a native file picker for tar.gz, zip, or
+// standalone llama-server executables.
+func (a API) BrowseCustomLlamaRunner() (string, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title:       "Choose a custom llama.cpp runner",
+		ButtonLabel: "Choose",
+		Message:     "Choose a llama.cpp macOS archive (.tar.gz or .zip) or a llama-server executable.",
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(paths) == 0 {
+		return "", nil
+	}
+	return paths[0], nil
+}
+
+// AddCustomLlamaRunner imports a custom llama.cpp build and registers it.
+func (a API) AddCustomLlamaRunner(tag, source string) (CustomLlamaRunner, error) {
+	tag = strings.TrimSpace(tag)
+	a.svc.pushLog("app", "custom llama.cpp runner import: "+tag+" <- "+source)
+	if tag == "" {
+		return CustomLlamaRunner{}, fmt.Errorf("tag is required")
+	}
+	if strings.TrimSpace(source) == "" {
+		return CustomLlamaRunner{}, fmt.Errorf("source file is required")
+	}
+
+	runners := a.CustomLlamaRunners()
+	for _, r := range runners {
+		if strings.EqualFold(r.Tag, tag) {
+			return CustomLlamaRunner{}, fmt.Errorf("a custom runner with tag %q already exists", tag)
+		}
+	}
+
+	slug := strings.ToLower(tag)
+	slug = regexp.MustCompile(`[^a-z0-9._-]+`).ReplaceAllString(slug, "-")
+	slug = strings.Trim(slug, "-.")
+	if slug == "" {
+		slug = "runner"
+	}
+	id := fmt.Sprintf("%s-%d", slug, time.Now().UnixNano())
+	dest := filepath.Join(customLlamaRunnersRoot(), id)
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		return CustomLlamaRunner{}, err
+	}
+
+	lower := strings.ToLower(source)
+	var bin string
+	switch {
+	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
+		if err := extractTarGz(source, dest); err != nil {
+			os.RemoveAll(dest)
+			return CustomLlamaRunner{}, fmt.Errorf("invalid tar.gz archive: %w", err)
+		}
+		bin = findLlamaServer(dest)
+	case strings.HasSuffix(lower, ".zip"):
+		if err := extractZip(source, dest); err != nil {
+			os.RemoveAll(dest)
+			return CustomLlamaRunner{}, fmt.Errorf("invalid zip archive: %w", err)
+		}
+		bin = findLlamaServer(dest)
+	default:
+		fi, err := os.Stat(source)
+		if err != nil || fi.IsDir() {
+			os.RemoveAll(dest)
+			return CustomLlamaRunner{}, fmt.Errorf("source is not a file")
+		}
+		bin = filepath.Join(dest, "llama-server")
+		in, err := os.Open(source)
+		if err != nil {
+			os.RemoveAll(dest)
+			return CustomLlamaRunner{}, err
+		}
+		out, err := os.OpenFile(bin, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+		if err != nil {
+			in.Close()
+			os.RemoveAll(dest)
+			return CustomLlamaRunner{}, err
+		}
+		_, copyErr := io.Copy(out, in)
+		in.Close()
+		closeErr := out.Close()
+		if copyErr != nil || closeErr != nil {
+			os.RemoveAll(dest)
+			return CustomLlamaRunner{}, fmt.Errorf("could not import executable")
+		}
+	}
+	if bin == "" {
+		os.RemoveAll(dest)
+		return CustomLlamaRunner{}, fmt.Errorf("archive does not contain llama-server")
+	}
+	if err := os.Chmod(bin, 0o755); err != nil {
+		os.RemoveAll(dest)
+		return CustomLlamaRunner{}, err
+	}
+	quarantineOff(dest)
+
+	version := probeLlamaCppVersion(bin)
+	if version == "" {
+		version = inferLlamaRunnerVersion(filepath.Base(source))
+	}
+	size, _ := dirSize(dest)
+	runner := CustomLlamaRunner{
+		ID: id, Tag: tag, SourceName: filepath.Base(source), SourcePath: source,
+		InstalledPath: bin, Version: version, Size: size, CreatedAt: time.Now().Unix(),
+	}
+	runners = append(runners, runner)
+	if err := a.saveCustomLlamaRunners(runners); err != nil {
+		os.RemoveAll(dest)
+		return CustomLlamaRunner{}, err
+	}
+	a.svc.pushLog("app", fmt.Sprintf("custom llama.cpp runner imported: %s (%s)", tag, version))
+	return runner, nil
+}
+
+func extractZip(source, dest string) error {
+	zr, err := zip.OpenReader(source)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		name := f.Name
+		if i := strings.IndexByte(name, '/'); i >= 0 {
+			name = name[i+1:]
+		}
+		if name == "" {
+			continue
+		}
+		if strings.Contains(name, "..") {
+			return fmt.Errorf("unsafe path in zip: %s", f.Name)
+		}
+		target := filepath.Join(dest, name)
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, f.Mode().Perm())
+		if err != nil {
+			rc.Close()
+			return err
+		}
+		_, copyErr := io.Copy(out, rc)
+		out.Close()
+		rc.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+	}
+	return nil
+}
+
+func findLlamaServer(root string) string {
+	var found string
+	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info == nil || info.IsDir() {
+			return nil
+		}
+		if info.Name() == "llama-server" {
+			found = path
+		}
+		return nil
+	})
+	return found
+}
+
+func probeLlamaCppVersion(bin string) string {
+	cmd := exec.Command(bin, "--version")
+	cmd.Env = append(os.Environ(), "LLAMA_LOG_COLORS=0")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	text := strings.TrimSpace(string(out))
+	if text == "" {
+		return ""
+	}
+	fields := strings.Fields(text)
+	for i, f := range fields {
+		if strings.EqualFold(f, "version") && i+1 < len(fields) {
+			return strings.Trim(fields[i+1], ",")
+		}
+	}
+	if len(fields) > 0 {
+		return fields[0]
+	}
+	return ""
+}
+
+func inferLlamaRunnerVersion(name string) string {
+	re := regexp.MustCompile(`(?i)b([0-9]+)(?:-[0-9a-f]+)?`)
+	if m := re.FindStringSubmatch(name); len(m) > 1 {
+		return "build " + m[1]
+	}
+	name = strings.TrimSuffix(name, filepath.Ext(name))
+	name = strings.TrimSuffix(name, ".tar")
+	return name
+}
+
+func customLlamaRunnerBin(st *store.Store, id string) string {
+	if st == nil || id == "" {
+		return ""
+	}
+	raw, err := st.GetSetting(customLlamaRunnersSetting)
+	if err != nil || raw == "" {
+		return ""
+	}
+	var runners []CustomLlamaRunner
+	if json.Unmarshal([]byte(raw), &runners) != nil {
+		return ""
+	}
+	for _, r := range runners {
+		if r.ID == id {
+			if fi, err := os.Stat(r.InstalledPath); err == nil && !fi.IsDir() {
+				return r.InstalledPath
+			}
+		}
+	}
+	return ""
+}
 
 // llamaCppBin returns the managed llama-server binary for the current
 // version, "" when llama.cpp is not installed.
@@ -516,6 +863,7 @@ func (a API) InstallEngineWebFor(kind EngineKind, version string) error {
 }
 
 func (a API) installWebFor(kind EngineKind, version string) {
+	kindLabel := string(kind)
 	defer func() {
 		a.svc.engMu.Lock()
 		a.svc.engBusy[kind] = false
@@ -527,15 +875,18 @@ func (a API) installWebFor(kind EngineKind, version string) {
 		a.svc.engMu.Lock()
 		a.svc.engMsg[kind] = s
 		a.svc.engMu.Unlock()
+		a.svc.pushLog("engine", kindLabel+": "+s)
 	}
-	kindLabel := string(kind)
 	logf := func(s string) { a.svc.pushLog("engine", kindLabel+": "+s) }
 	prog := func(pct int) {
 		a.svc.engMu.Lock()
 		a.svc.engProgress[kind] = pct
 		a.svc.engMu.Unlock()
 	}
-	fail := func(err error) { set("failed: " + err.Error()) }
+	fail := func(err error) {
+		set("failed: " + err.Error())
+		a.svc.pushLog("engine", kindLabel+": failed: "+err.Error())
+	}
 
 	// reset state
 	a.svc.engMu.Lock()
@@ -550,7 +901,7 @@ func (a API) installWebFor(kind EngineKind, version string) {
 		case EngineMLXServe:
 			v, err = a.LatestEngineVersionFor(kind)
 		case EngineLlamaCpp:
-			v, err = latestLlamaCppVersion()
+			v, err = a.LatestLlamaCppVersion()
 		default:
 			v, err = a.LatestEngineVersionFor(EngineSplash)
 		}
@@ -590,6 +941,9 @@ func (a API) installWebFor(kind EngineKind, version string) {
 		a.svc.engMu.Lock()
 		c := a.svc.engCancel[kind]
 		a.svc.engMu.Unlock()
+		if c {
+			a.svc.pushLog("engine", kindLabel+": cancellation requested")
+		}
 		return c
 	}
 	if err := downloadVerified(dlURL, archive, logf, prog, cancel); err != nil {
@@ -734,6 +1088,86 @@ func (a API) RemoveEngineVersion(kind EngineKind, version string) (string, error
 	a.svc.engProgress[kind] = 0
 	a.svc.engMu.Unlock()
 	return replacedBy, nil
+}
+
+// SetCustomLlamaRunner makes a custom runner the general llama.cpp default.
+func (a API) SetCustomLlamaRunner(id string) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	if id == "" {
+		return st.SetLlamaRunner("")
+	}
+	found := false
+	for _, r := range a.CustomLlamaRunners() {
+		if r.ID == id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("no such custom llama.cpp runner")
+	}
+	if err := st.SetLlamaRunner(id); err != nil {
+		return err
+	}
+	a.svc.pushLog("app", "custom llama.cpp runner set as default: "+id)
+	return nil
+}
+
+// RemoveCustomLlamaRunner deletes a custom runner and clears overrides that
+// select it.
+func (a API) RemoveCustomLlamaRunner(id string) error {
+	runners := a.CustomLlamaRunners()
+	var kept []CustomLlamaRunner
+	var removed *CustomLlamaRunner
+	for i := range runners {
+		if runners[i].ID == id {
+			removed = &runners[i]
+			continue
+		}
+		kept = append(kept, runners[i])
+	}
+	if removed == nil {
+		return fmt.Errorf("no such custom llama.cpp runner")
+	}
+	if err := a.saveCustomLlamaRunners(kept); err != nil {
+		return err
+	}
+	st, err := a.store()
+	if err == nil {
+		if st.LlamaRunner() == id {
+			_ = st.SetLlamaRunner("")
+		}
+		if overrides, err := st.AllOverrides(); err == nil {
+			for _, o := range overrides {
+				runnerID, _ := o.Flags[store.OverrideLlamaRunner].(string)
+				if runnerID == id {
+					delete(o.Flags, store.OverrideLlamaRunner)
+					_ = st.SetOverride(o)
+				}
+			}
+		}
+	}
+	err = os.RemoveAll(filepath.Join(customLlamaRunnersRoot(), id))
+	if err == nil {
+		a.svc.pushLog("app", "custom llama.cpp runner removed: "+removed.Tag)
+	}
+	return err
+}
+
+// CustomLlamaRunnerPath resolves a runner ID to its llama-server executable.
+func (a API) CustomLlamaRunnerPath(id string) (string, error) {
+	for _, r := range a.CustomLlamaRunners() {
+		if r.ID == id {
+			if fi, err := os.Stat(r.InstalledPath); err == nil && !fi.IsDir() {
+				return r.InstalledPath, nil
+			}
+			return "", fmt.Errorf("custom llama.cpp runner %q is missing", r.Tag)
+		}
+	}
+	return "", fmt.Errorf("no such custom llama.cpp runner")
 }
 
 // clearEngine unsets the app's engine (the next first run auto-installs one).

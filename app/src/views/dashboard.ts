@@ -325,7 +325,7 @@ function mlxSections(m: EngineMetrics | null, loading: boolean): HTMLElement[] {
 // Averages come from the counters directly (predicted tokens / predicted
 // seconds); the live decode rate is the per-poll token delta.
 const llamaLast = { tok: 0, at: 0, live: null as number | null };
-function llamaSections(m: LlamaMetrics | null, loading: boolean, llamaReq: LlamaRequest): HTMLElement[] {
+function llamaSections(m: LlamaMetrics | null, loading: boolean, llamaReq: LlamaRequest, runnerLabel: string): HTMLElement[] {
   if (loading) return [h("div", { class: "placeholder" }, "Reading /metrics…")];
   if (!m) return [h("div", { class: "placeholder" }, "Metrics unavailable — llama.cpp serves /metrics (Prometheus) when started with --metrics.")];
   const decAvg = m.predicted_seconds_total > 0 ? m.predicted_tokens_total / m.predicted_seconds_total : null;
@@ -362,6 +362,7 @@ function llamaSections(m: LlamaMetrics | null, loading: boolean, llamaReq: Llama
     ], "list", right(req.phase === "prefill" ? "prefilling" : `${num(m.requests_processing)} active`)),
     Section("Memory", [
       Card("Resident", m.resident_mb > 0 ? `${num(m.resident_mb)} MB` : "—", "engine process RSS"),
+      Card("Runner", runnerLabel || "Managed llama.cpp", "selected llama.cpp build"),
     ], "chip"),
     Section("Cache", [
       Card("Hit rate", cacheHit != null ? pct(cacheHit) : "—",
@@ -417,12 +418,29 @@ export function DashboardView(): HTMLElement {
   let lcppLoading = false;
   let lcppSessions: Session[] = [];
   let lcppSlots: SlotState[] = [];
+  let llamaRunnerLabel = "Managed llama.cpp";
+  const refreshLlamaRunnerLabel = () => {
+    void Promise.all([
+      API.customLlamaRunners().catch(() => []),
+      API.installedEnginesFor("llama-cpp").catch(() => []),
+    ]).then(([custom, official]) => {
+      const activeCustom = custom.find((r) => r.current);
+      if (activeCustom) {
+        llamaRunnerLabel = `${activeCustom.tag} · custom`;
+      } else {
+        const activeOfficial = official.find((r) => r.current);
+        llamaRunnerLabel = activeOfficial ? `${activeOfficial.version} · official` : "Managed llama.cpp";
+      }
+      if (root.isConnected) render();
+    });
+  };
+  refreshLlamaRunnerLabel();
   const render = () => {
     const b = liveBanner(state, mlx, lcpp, lcppReq, lcppSessions, lcppSlots);
     root.replaceChild(b, banner);
     banner = b;
     if (state.engineKind === "mlx-serve") body.replaceChildren(...mlxSections(mlx, mlxLoading));
-    else if (state.engineKind === "llama-cpp") body.replaceChildren(...llamaSections(lcpp, lcppLoading, lcppReq ?? ({} as LlamaRequest)));
+    else if (state.engineKind === "llama-cpp") body.replaceChildren(...llamaSections(lcpp, lcppLoading, lcppReq ?? ({} as LlamaRequest), llamaRunnerLabel));
     else body.replaceChildren(...sections(state));
     root.replaceChild(header(state), root.querySelector(".view-header")!);
   };

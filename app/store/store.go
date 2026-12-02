@@ -58,6 +58,7 @@ const (
 	OverrideStateFormat = "state_format"  // → --state-format
 	OverrideDraftPath   = "draft_path"    // → --draft-model (local DFlash2 draft dir)
 	OverrideEngine      = "engine"        // → engine kind (splash | mlx-serve)
+	OverrideLlamaRunner = "llama_runner"  // → custom llama.cpp runner id
 	OverrideModelType   = "model_type"    // → model type tag (llm | vlm | embeddings)
 )
 
@@ -133,6 +134,22 @@ func (s *Store) SetLlamaOptions(o map[string]string) error {
 		return err
 	}
 	return s.SetSetting(LlamaOptionsSetting, string(b))
+}
+
+// LlamaRunnerSetting holds the general llama.cpp runner override.
+// Empty means the app-managed "current" llama.cpp build.
+const LlamaRunnerSetting = "llama_runner"
+
+func (s *Store) LlamaRunner() string {
+	v, err := s.GetSetting(LlamaRunnerSetting)
+	if err != nil {
+		return ""
+	}
+	return v
+}
+
+func (s *Store) SetLlamaRunner(runnerID string) error {
+	return s.SetSetting(LlamaRunnerSetting, runnerID)
 }
 
 // EngineAutoUpdateSetting persists whether auto-update checks run on startup.
@@ -466,6 +483,29 @@ func (s *Store) Overrides(modelID string) (Override, error) {
 		return Override{ModelID: modelID, Flags: map[string]any{}}, nil
 	}
 	return o, nil
+}
+
+// AllOverrides returns every per-model override set.
+func (s *Store) AllOverrides() ([]Override, error) {
+	rows, err := s.db.Query("select model_id, flags from overrides")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Override
+	for rows.Next() {
+		var o Override
+		var raw string
+		if err := rows.Scan(&o.ModelID, &raw); err != nil {
+			return nil, err
+		}
+		o.Flags = map[string]any{}
+		if err := json.Unmarshal([]byte(raw), &o.Flags); err != nil {
+			o.Flags = map[string]any{}
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) SetOverride(o Override) error {

@@ -26,6 +26,22 @@ export interface ActiveRequest {
   age_ms: number;
 }
 
+/**
+ * CustomLlamaRunner is a user-imported llama.cpp build. ID is stable and
+ * Tag is the human-readable label shown in model properties.
+ */
+export interface CustomLlamaRunner {
+  id: string;
+  tag: string;
+  source_name: string;
+  source_path: string;
+  installed_path: string;
+  version: string;
+  size: number;
+  created_at: number;
+  current: boolean;
+}
+
 /** Distribution matches metrics.ttft_ms, itl_ms, decode_gap_ms and friends. */
 export interface Distribution {
   p50: number | null;
@@ -442,6 +458,8 @@ export interface TestResult {
 export const API = {
   /** APIConfig returns the embedded relay's settings. */
   apiConfig: bind<[], APIConfig>("API.APIConfig", () => []),
+  /** AddCustomLlamaRunner imports a custom llama.cpp build and registers it. */
+  addCustomLlamaRunner: bind<[string, string], CustomLlamaRunner>("API.AddCustomLlamaRunner", (tag: string, source: string) => [tag, source]),
   /**
    * AddFolder registers a model folder and scans it immediately, returning
    * how many models were found ("" = none).
@@ -466,6 +484,11 @@ export const API = {
    */
   browseArchive: bind<[], string>("API.BrowseArchive", () => []),
   /**
+   * BrowseCustomLlamaRunner opens a native file picker for tar.gz, zip, or
+   * standalone llama-server executables.
+   */
+  browseCustomLlamaRunner: bind<[], string>("API.BrowseCustomLlamaRunner", () => []),
+  /**
    * BrowseEngine opens the native file picker for the splash executable and
    * saves the choice.
    */
@@ -487,6 +510,10 @@ export const API = {
    * deletes its partial files; complete files stay on disk.
    */
   clearDownload: bind<[string], void>("API.ClearDownload", (id: string) => [id]),
+  /** CustomLlamaRunnerPath resolves a runner ID to its llama-server executable. */
+  customLlamaRunnerPath: bind<[string], string>("API.CustomLlamaRunnerPath", (id: string) => [id]),
+  /** CustomLlamaRunners returns user-imported llama.cpp builds. */
+  customLlamaRunners: bind<[], CustomLlamaRunner[]>("API.CustomLlamaRunners", () => []),
   /** DataDir returns the app data dir (next to the database) for UI display. */
   dataDir: bind<[], string>("API.DataDir", () => []),
   /** DefaultEngine returns the general default engine kind ("" → the default). */
@@ -545,6 +572,8 @@ export const API = {
   engineMetrics: bind<[], EngineMetrics>("API.EngineMetrics", () => []),
   /** EnginePath returns the configured splash binary ("" when unset). */
   enginePath: bind<[], string>("API.EnginePath", () => []),
+  /** EngineReleaseErrorFor returns the exact last release-source error. */
+  engineReleaseErrorFor: bind<[EngineKind], string>("API.EngineReleaseErrorFor", (kind: EngineKind) => [kind]),
   /** Engines lists the engines the app can run, in display order. */
   engines: bind<[], EngineDef[]>("API.Engines", () => []),
   /** Folders returns the configured model folders. */
@@ -559,6 +588,11 @@ export const API = {
    * general default).
    */
   getEngineOverride: bind<[string], string>("API.GetEngineOverride", (modelID: string) => [modelID]),
+  /**
+   * GetLlamaRunnerOverride returns the per-model llama.cpp runner ID ("" =
+   * use the general llama.cpp runner default).
+   */
+  getLlamaRunnerOverride: bind<[string], string>("API.GetLlamaRunnerOverride", (modelID: string) => [modelID]),
   /** GetModelType returns the per-model type tag ("" = the engine decides). */
   getModelType: bind<[string], string>("API.GetModelType", (modelID: string) => [modelID]),
   /** GetOverride returns the per-model serve-option overrides. */
@@ -747,6 +781,11 @@ export const API = {
   /** RecentLogs returns the last n lines of the app log buffer. */
   recentLogs: bind<[number], Line[]>("API.RecentLogs", (n: number) => [n]),
   /**
+   * RemoveCustomLlamaRunner deletes a custom runner and clears overrides that
+   * select it.
+   */
+  removeCustomLlamaRunner: bind<[string], void>("API.RemoveCustomLlamaRunner", (id: string) => [id]),
+  /**
    * RemoveEngine deletes a managed Splash engine version. Removing the current
    * one switches the app to the newest remaining version, or unsets the engine
    * ("no engine configured"; the next first run auto-installs) when it was
@@ -799,6 +838,8 @@ export const API = {
   setBase: bind<[string], void>("API.SetBase", (base: string) => [base]),
   /** SetCurrentEngine makes version current and points the app at it. */
   setCurrentEngine: bind<[string], void>("API.SetCurrentEngine", (version: string) => [version]),
+  /** SetCustomLlamaRunner makes a custom runner the general llama.cpp default. */
+  setCustomLlamaRunner: bind<[string], void>("API.SetCustomLlamaRunner", (id: string) => [id]),
   /** SetDefaultFolder marks one folder default. */
   setDefaultFolder: bind<[number], void>("API.SetDefaultFolder", (id: number) => [id]),
   /** SetDefaultProfile sets the general default profile id ("" = none). */
@@ -819,6 +860,8 @@ export const API = {
    * keeps the poller's auth in sync (--api-key).
    */
   setLlamaOptions: bind<[Record<string, string>], void>("API.SetLlamaOptions", (o: Record<string, string>) => [o]),
+  /** SetLlamaRunnerOverride persists a per-model llama.cpp runner ID. */
+  setLlamaRunnerOverride: bind<[string, string], void>("API.SetLlamaRunnerOverride", (modelID: string, runnerID: string) => [modelID, runnerID]),
   /** SetMlxOptions persists the mlx-serve engine-level options map. */
   setMlxOptions: bind<[Record<string, string>], void>("API.SetMlxOptions", (o: Record<string, string>) => [o]),
   /** SetModelProfile assigns (or clears, with ""/"general") a model's profile. */

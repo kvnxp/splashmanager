@@ -291,7 +291,7 @@ func (p *ProcessManager) startChain() bool {
 		p.chain = p.chain[1:]
 		modelID, modelPath, modelFormat, ovr, gl, port, seq := p.loadID, p.pendPath, p.pendFormat, p.pendOvr, p.pendGL, p.pendPort, p.stopSeq
 		p.mu.Unlock()
-		plan, err := launchEngine(kind, p.engineBinPath(kind), modelID, modelPath, modelFormat, ovr, gl, port, true)
+		plan, err := launchEngine(kind, p.engineBinPathFor(kind, ovr), modelID, modelPath, modelFormat, ovr, gl, port, true)
 		if err != nil {
 			p.logf("skipping %s: %v", kind, err)
 			p.mu.Lock()
@@ -461,6 +461,45 @@ func (p *ProcessManager) engineBinPath(kind EngineKind) string {
 		return llamaCppBin()
 	}
 	return p.BinaryPath()
+}
+
+// engineBinPathFor resolves a llama.cpp runner override before the normal
+// managed llama-server path. Other engine kinds keep their existing resolution.
+func (p *ProcessManager) engineBinPathFor(kind EngineKind, ovr map[string]any) string {
+	if kind != EngineLlamaCpp {
+		return p.engineBinPath(kind)
+	}
+	runnerID := ""
+	explicitRunner := false
+	if ovr != nil {
+		runnerID = stringDefault(ovr[store.OverrideLlamaRunner], "")
+		explicitRunner = runnerID != ""
+	}
+	p.mu.Lock()
+	st := p.st
+	p.mu.Unlock()
+	if runnerID == "" && st != nil {
+		runnerID = st.LlamaRunner()
+	}
+	if st != nil {
+		if strings.HasPrefix(runnerID, "official:") {
+			version := strings.TrimPrefix(runnerID, "official:")
+			bin := filepath.Join(llamaCppEnginesRoot(), version, "llama-server")
+			if fi, err := os.Stat(bin); err == nil && !fi.IsDir() {
+				return bin
+			}
+			if explicitRunner {
+				return ""
+			}
+		}
+		if bin := customLlamaRunnerBin(st, runnerID); bin != "" {
+			return bin
+		}
+		if explicitRunner {
+			return ""
+		}
+	}
+	return p.engineBinPath(kind)
 }
 
 // fallbackAfterFailure runs from the supervising run() when it gives up on

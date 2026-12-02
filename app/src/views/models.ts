@@ -528,6 +528,23 @@ async function detailModal(m: Model) {
     engineChoices.unshift({ value: engineVal, label: ENGINE_LABELS[engineVal] ?? engineVal });
   }
   const engine = choiceField(engineVal, engineChoices, "engine kind", true, "Auto · Default");
+  const llamaRunnerVal = await API.getLlamaRunnerOverride(m.id).catch(() => "");
+  const customRunners = m.format === "gguf"
+    ? await API.customLlamaRunners().catch(() => [])
+    : [];
+  const llamaVersions = m.format === "gguf"
+    ? await API.installedEnginesFor("llama-cpp").catch(() => [])
+    : [];
+  const llamaRunner = choiceField(
+    llamaRunnerVal,
+    [
+      ...llamaVersions.map((r) => ({ value: `official:${r.version}`, label: `${r.version} · official` })),
+      ...customRunners.map((r) => ({ value: r.id, label: `${r.tag} · custom` })),
+    ],
+    "runner tag",
+    true,
+    "Default llama.cpp runner",
+  );
   // what Auto resolves to: the GGUF default is mlx-serve (its --engine auto
   // routes .gguf), everything else falls to the general default (splash)
   const effEngine = () => engine.read() || (m.format === "gguf" ? "mlx-serve" : "splash");
@@ -664,6 +681,7 @@ async function detailModal(m: Model) {
     set("llama_override_tensor", llamaOverrideTensor.read());
     set("draft_path", draftPath);
     set("engine", engine.read());
+    set("llama_runner", llamaRunner.read());
     set("model_type", mtype.read());
     return next;
   };
@@ -999,6 +1017,7 @@ async function detailModal(m: Model) {
       h("dt", { "data-field": "kv_quant" }, "KV cache", infoTip("KV cache (MLX-serve)", "KV cache quantization — 4-bit and 8-bit shrink the cache. MLX-serve-only: Splash quantizes with 8-bit/bf16 instead. For GGUF models it maps to the embedded llama.cpp KV quant.")), h("dd", { "data-field": "kv_quant" }, kvQuant.input),
       h("dt", { "data-field": "kv_attn_mode" }, "KV attention path", infoTip("KV attention path", "Read path for quantized KV — Dense reads it dense, Fused fuses the projections. Only applies with 4-bit/8-bit quantization.")), h("dd", { "data-field": "kv_attn_mode" }, kvAttnMode.input),
       h("dt", { "data-field": "embedding_max_length" }, "Embedding max length", infoTip("Embedding max length", "Per-input token ceiling for /v1/embeddings — inputs over it answer 400, no truncation. Embeddings-type models only.")), h("dd", { "data-field": "embedding_max_length" }, embeddingMaxLength.input),
+      h("dt", { "data-field": "llama_runner" }, "llama.cpp runner", infoTip("llama.cpp runner", "Choose a custom imported llama.cpp build by tag. Default uses the general llama.cpp runner setting.")), h("dd", { "data-field": "llama_runner" }, llamaRunner.input),
       h("dt", { "data-field": "llama_parallel" }, "Parallel sequences", infoTip("Parallel sequences", "llama.cpp decodes up to N requests together — each holds a FULL context of KV from load. 1 = lowest memory (the default); raising it multiplies the KV cost. llama.cpp only.")), h("dd", { "data-field": "llama_parallel" }, llamaParallel.input),
       h("dt", { "data-field": "llama_flash_attn" }, "Flash Attention", infoTip("Flash Attention", "llama.cpp Flash Attention (-fa). Auto lets the engine decide; several models require On to quantize the KV cache. llama.cpp only.")), h("dd", { "data-field": "llama_flash_attn" }, llamaFlashAttn.input),
       h("dt", { "data-field": "llama_swa_full" }, "SWA cache size", infoTip("SWA cache size", "Full-size sliding-window attention cache instead of the windowed default — better quality at long context but multiplies KV memory on SWA models (e.g. gpt-oss). llama.cpp only.")), h("dd", { "data-field": "llama_swa_full" }, llamaSwaFull.input),
@@ -1083,6 +1102,7 @@ async function detailModal(m: Model) {
     show("model_type", mlx);
     show("embedding_max_length", mlx && mtype.read() === "embeddings");
     show("gguf_engine", mlx && m.format === "gguf");
+    show("llama_runner", lcpp);
   };
   onVisibilityChange = updateVisibility;
   updateVisibility();

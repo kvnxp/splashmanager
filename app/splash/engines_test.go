@@ -2,6 +2,7 @@ package splash
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
@@ -205,6 +206,96 @@ func TestEngineInstallSwitchRemove(t *testing.T) {
 	}
 }
 
+func TestCustomLlamaRunnerLifecycle(t *testing.T) {
+	withEnginesRoot(t)
+	api := newEngineTestService(t)
+
+	srcDir := t.TempDir()
+	src := filepath.Join(srcDir, "llama-server")
+	script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"llama.cpp version custom-build\"; fi\n"
+	if err := os.WriteFile(src, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runner, err := api.AddCustomLlamaRunner("prism-b12232", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runner.Tag != "prism-b12232" || runner.Version == "" {
+		t.Fatalf("unexpected runner: %+v", runner)
+	}
+	if got := api.CustomLlamaRunners(); len(got) != 1 || got[0].Tag != runner.Tag {
+		t.Fatalf("runner list: %+v", got)
+	}
+	if got := api.InstalledEnginesFor(EngineLlamaCpp); len(got) != 0 {
+		t.Fatalf("custom runner leaked into official versions: %+v", got)
+	}
+	if _, err := api.AddCustomLlamaRunner("PRISM-B12232", src); err == nil {
+		t.Fatal("duplicate tag accepted")
+	}
+	if err := api.SetCustomLlamaRunner(runner.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := api.CustomLlamaRunners(); len(got) != 1 || !got[0].Current {
+		t.Fatalf("runner not current: %+v", got)
+	}
+	api.svc.mu.RLock()
+	st := api.svc.st
+	api.svc.mu.RUnlock()
+	if err := st.SetOverride(store.Override{
+		ModelID: "model.gguf",
+		Flags:   map[string]any{store.OverrideLlamaRunner: runner.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.RemoveCustomLlamaRunner(runner.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := api.CustomLlamaRunners(); len(got) != 0 {
+		t.Fatalf("runner not removed: %+v", got)
+	}
+	ovr, err := st.Overrides("model.gguf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := ovr.Flags[store.OverrideLlamaRunner]; exists {
+		t.Fatalf("per-model runner override not cleared: %+v", ovr.Flags)
+	}
+}
+
+func TestCustomLlamaRunnerZip(t *testing.T) {
+	withEnginesRoot(t)
+	api := newEngineTestService(t)
+
+	src := filepath.Join(t.TempDir(), "llama.zip")
+	f, err := os.Create(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("bundle/bin/llama-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"version 1.2.3\"; fi\n"))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	runner, err := api.AddCustomLlamaRunner("zip-runner", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runner.Version != "1.2.3" {
+		t.Fatalf("version: %q", runner.Version)
+	}
+	if fi, err := os.Stat(runner.InstalledPath); err != nil || fi.Mode()&0o111 == 0 {
+		t.Fatalf("llama-server not executable: %v", err)
+	}
+}
+
 func TestMLXServeEngineLifecycle(t *testing.T) {
 	withEnginesRoot(t)
 	api := newEngineTestService(t)
@@ -227,6 +318,35 @@ func TestMLXServeEngineLifecycle(t *testing.T) {
 	}
 	if got := api.InstalledEngines(); len(got) != 0 {
 		t.Fatalf("splash list polluted by mlx-serve install: %+v", got)
+	}
+}
+
+func TestReleaseCheckErrorDiagnostics(t *testing.T) {
+	withEnginesRoot(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "rate limit", http.StatusForbidden)
+	}))
+	defer srv.Close()
+	old := githubLatestURL
+	githubLatestURL = srv.URL
+	defer func() { githubLatestURL = old }()
+
+	api := newEngineTestService(t)
+	if _, err := api.LatestEngineVersionFor(EngineSplash); err == nil {
+		t.Fatal("expected release check error")
+	}
+	if got := api.EngineReleaseErrorFor(EngineSplash); !strings.Contains(got, "HTTP 403") {
+		t.Fatalf("release error not persisted: %q", got)
+	}
+	recent := api.RecentLogs(20)
+	found := false
+	for _, line := range recent {
+		if line.Source == "app" && strings.Contains(line.Text, "release check failed") && strings.Contains(line.Text, "HTTP 403") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("release failure missing from Logs: %+v", recent)
 	}
 }
 

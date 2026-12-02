@@ -1317,6 +1317,42 @@ func (a API) SetEngineOverride(modelID, kind string) error {
 	return st.SetOverride(store.Override{ModelID: modelID, Flags: flags})
 }
 
+// GetLlamaRunnerOverride returns the per-model llama.cpp runner ID ("" =
+// use the general llama.cpp runner default).
+func (a API) GetLlamaRunnerOverride(modelID string) (string, error) {
+	st, err := a.store()
+	if err != nil {
+		return "", err
+	}
+	ovr, err := st.Overrides(modelID)
+	if err != nil {
+		return "", err
+	}
+	return stringDefault(ovr.Flags[store.OverrideLlamaRunner], ""), nil
+}
+
+// SetLlamaRunnerOverride persists a per-model llama.cpp runner ID.
+func (a API) SetLlamaRunnerOverride(modelID, runnerID string) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	ovr, err := st.Overrides(modelID)
+	if err != nil {
+		return err
+	}
+	flags := ovr.Flags
+	if flags == nil {
+		flags = map[string]any{}
+	}
+	if runnerID == "" {
+		delete(flags, store.OverrideLlamaRunner)
+	} else {
+		flags[store.OverrideLlamaRunner] = runnerID
+	}
+	return st.SetOverride(store.Override{ModelID: modelID, Flags: flags})
+}
+
 // ModelTypes lists the model type tags the UI can attach to a model (they
 // steer engine flags at launch).
 func (a API) ModelTypes() []string {

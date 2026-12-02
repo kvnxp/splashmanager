@@ -131,6 +131,7 @@ async function engineSection() {
     const kind = "splash";
     const versions = (await API.installedEnginesFor(kind)).filter((e) => e.kind === kind);
     const latest = await API.latestEngineVersionFor(kind).catch(() => "");
+    const releaseError = await API.engineReleaseErrorFor(kind).catch(() => "");
     const offline = !latest;
     const installStatus = await API.engineInstallStatusFor(kind).catch(() => "");
     const busy = /^(starting|downloading|installing)/.test(installStatus);
@@ -227,7 +228,7 @@ async function engineSection() {
             h("div", { class: "setting-desc" }, "Install the latest Splash runtime from the release source, or point at any Splash runtime: its `splash` launcher, install/launcher.py, the engine binary (engine/splash), the runtime root folder, or Splash.app itself.")),
           h("div", { class: "setting-control" }, busy ? cancel : installLatest, change)),
         h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "UPDATES"),
-        settingRow("Latest version", offline ? "Could not reach the release source (offline?)." : "Latest release on the source (paperniuk/splash).",
+        settingRow("Latest version", offline ? (releaseError || "Could not reach the release source.") : "Latest release on the source (paperniuk/splash).",
           [offline ? Badge("offline", "warn") : Badge(`Splash ${latest}`, "ok"), downloadBtn]),
         settingRow("Install from archive", "Pick a local splash-<version>-arm64-macos26.tar.gz release archive.", browseBtn),
         ...(installStatus ? [settingRow("Install status", "Progress streams to the Logs view.",
@@ -266,7 +267,7 @@ async function engineSection() {
         selectControl ?? change),
       // updates
       h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "UPDATES"),
-      settingRow("Latest version", offline ? "Could not reach the release source (offline?)." : "Latest release on the source (paperniuk/splash).",
+      settingRow("Latest version", offline ? (releaseError || "Could not reach the release source.") : "Latest release on the source (paperniuk/splash).",
         [offline ? Badge("offline", "warn") : Badge(`Splash ${latest}`, "ok"), downloadBtn]),
       settingRow("Install from archive", "Pick a local splash-<version>-arm64-macos26.tar.gz release archive.", browseBtn),
       settingRow("Auto-update", "Check for a new Splash engine on startup and install it automatically. You will be notified when a new version is available.", [autoUpdateToggle]),
@@ -522,6 +523,46 @@ async function engineSection() {
   };
   dlRow.append(dlToggle);
 
+  const openCustomLlamaRunnerModal = (refresh: () => void) => {
+    const tagInput = h("input", { class: "input", placeholder: "e.g. prism-b12232" }) as HTMLInputElement;
+    const sourceLabel = h("div", { class: "setting-desc", style: "word-break:break-all" }, "No file selected");
+    let sourcePath = "";
+    const browse = h("button", { class: "btn", onclick: async () => {
+      try {
+        sourcePath = await API.browseCustomLlamaRunner();
+        sourceLabel.textContent = sourcePath || "No file selected";
+        updateAdd();
+      } catch (e) { alert(String(e)); }
+    } }, "Browse…");
+    const add = h("button", { class: "btn btn-primary", disabled: true }, "Add runner") as HTMLButtonElement;
+    const updateAdd = () => { add.disabled = !sourcePath || tagInput.value.trim() === ""; };
+    tagInput.oninput = updateAdd;
+    add.onclick = async () => {
+      add.disabled = true;
+      add.textContent = "Adding…";
+      try {
+        const runner = await API.addCustomLlamaRunner(tagInput.value.trim(), sourcePath);
+        Toast(`Custom llama.cpp runner added: ${runner.tag}`);
+        refresh();
+        m.close();
+      } catch (e) { alert(String(e)); }
+      finally {
+        add.textContent = "Add runner";
+        updateAdd();
+      }
+    };
+    const m = Modal("Add custom llama.cpp runner",
+      h("div", {},
+        h("div", { class: "setting-desc", style: "margin-bottom:8px" }, "Choose a tar.gz, zip, or llama-server executable."),
+        h("div", { class: "row", style: "gap:8px" }, browse, sourceLabel),
+        h("div", { class: "setting-desc", style: "margin-top:10px" }, "Tag"),
+        tagInput,
+        h("div", { class: "row", style:"justify-content:flex-end;margin-top:12px" }, add),
+      ),
+    );
+    openModal(m);
+  };
+
   // --- llama.cpp card (install, versions, status) ---
   const lcppCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" });
   const renderLcpp = async () => {
@@ -529,7 +570,9 @@ async function engineSection() {
     const status = await API.engineInstallStatusFor(kind).catch(() => "");
     const busy = /^(starting|downloading|installing)/.test(status);
     const versions = await API.installedEnginesFor(kind).catch(() => [] as InstalledEngine[]);
+    const customRunners = await API.customLlamaRunners().catch(() => []);
     const latest = await API.latestLlamaCppVersion().catch(() => "");
+    const llamaReleaseError = await API.engineReleaseErrorFor("llama-cpp").catch(() => "");
     const haveLatest = versions.some((e) => e.version === latest);
     const install = h("button", { class: "btn btn-primary", disabled: busy || haveLatest, onclick: async () => {
       try {
@@ -557,6 +600,34 @@ async function engineSection() {
     lcppCard.replaceChildren(
       h("div", { class: "sidebar-section", style: "padding-left:0" }, "LLAMA.CPP"),
       settingRow("Engine", "llama-server (llama.cpp): loads GGUF models at startup with its own OpenAI surface. Reads the context from the model's native window (gpt-oss: 131072).", [busy ? cancel : install, browse]),
+      h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" },
+        "CUSTOM RUNNERS",
+        h("button", { class: "btn", style: "margin-left:8px", onclick: () => openCustomLlamaRunnerModal(() => void renderLcpp()) }, "+ Add")),
+      ...(customRunners.length > 0
+        ? customRunners.map((r) => settingRow(
+            r.tag,
+            `${r.version || "version unknown"} · ${(r.size / 1048576).toFixed(0)} MB · ${r.source_name}`,
+            [
+              ...(r.current ? [Badge("current", "ok")] : [
+                h("button", { class: "btn", onclick: async () => {
+                  try {
+                    await API.setCustomLlamaRunner(r.id);
+                    Toast(`${r.tag} is the default llama.cpp runner`);
+                    void renderLcpp();
+                  } catch (e) { alert(String(e)); }
+                } }, "Set default"),
+              ]),
+              h("button", { class: "btn btn-danger", onclick: async () => {
+                if (!confirm(`Remove custom llama.cpp runner ${r.tag}?`)) return;
+                try {
+                  await API.removeCustomLlamaRunner(r.id);
+                  Toast(`Removed ${r.tag}`);
+                  void renderLcpp();
+                } catch (e) { alert(String(e)); }
+              } }, "Remove"),
+            ],
+          ))
+        : [h("div", { class: "setting-desc", style:"padding:6px 0" }, "No custom llama.cpp runners added.")]),
       ...(versions.length > 0
         ? [
             h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED VERSIONS"),
