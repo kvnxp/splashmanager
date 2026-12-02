@@ -818,14 +818,17 @@ async function detailModal(m: Model) {
   const colA = h(
     "div",
     { class: "modal-col" },
-    h(
-      "dl",
-      { class: "detail-grid" },
-      h("dt", {}, "Path"), h("dd", {}, m.path),
-      h("dt", {}, "Format"), h("dd", {}, m.format || "—"),
-      h("dt", {}, "Family"), h("dd", {}, m.family || "—"),
-      h("dt", {}, "Quant"), h("dd", {}, m.quant || "—"),
-      h("dt", {}, "Size"), h("dd", {}, bytes(m.size)),
+    // compact identity: one metadata line + a reveal-in-Finder button
+    h("div", { class: "row", style: "gap:8px;align-items:center" },
+      h("span", { class: "muted", style: "font-size:0.8rem" },
+        [m.format, m.family, m.quant, bytes(m.size)].filter(Boolean).join(" · ")),
+      (() => {
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("viewBox", "0 0 16 16");
+        svg.setAttribute("class", "btn-svg");
+        svg.innerHTML = '<path d="M2.2 5.4c0-.9.7-1.6 1.6-1.6h2.8l1.6 1.6h4.6c.9 0 1.6.7 1.6 1.6v5.4c0 .9-.7 1.6-1.6 1.6H3.8c-.9 0-1.6-.7-1.6-1.6Z"/>';
+        return h("button", { class: "btn btn-ghost", style: "padding:4px 6px", title: `Reveal in Finder — ${m.path}`, "aria-label": "Reveal in Finder", onclick: () => { API.revealPath(m.path).catch((e) => alert(String(e))); } }, svg);
+      })(),
     ),
     h("div", { class: "settings-card", style: "margin-bottom:0.75rem" },
       h("div", { class: "setting-row", style: "align-items:flex-start" },

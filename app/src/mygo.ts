@@ -658,6 +658,8 @@ export const API = {
    * skip).
    */
   retryDownload: bind<[string], void>("API.RetryDownload", (id: string) => [id]),
+  /** RevealPath shows a file in Finder (macOS open -R). */
+  revealPath: bind<[string], void>("API.RevealPath", (path: string) => [path]),
   /** SaveLaunchOptions persists the general launch options. */
   saveLaunchOptions: bind<[Record<string, string>], void>("API.SaveLaunchOptions", (opts: Record<string, string>) => [opts]),
   /** SaveProfile inserts or updates a profile. */

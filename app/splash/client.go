@@ -877,6 +877,14 @@ func (a API) MlxOptions() (map[string]string, error) {
 	return st.MLXOptions(), nil
 }
 
+// RevealPath shows a file in Finder (macOS open -R).
+func (a API) RevealPath(path string) error {
+	if path == "" {
+		return fmt.Errorf("empty path")
+	}
+	return exec.Command("open", "-R", path).Start()
+}
+
 // LlamaOptions returns the llama.cpp engine-level options map (Settings →
 // Engine → llama.cpp; {} when unset).
 func (a API) LlamaOptions() (map[string]string, error) {
