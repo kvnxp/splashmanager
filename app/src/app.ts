@@ -1,4 +1,14 @@
 import { h } from "./ui";
+
+// uncaught frontend errors surface as a toast — silent failures ("click
+// does nothing") are otherwise invisible
+window.addEventListener("unhandledrejection", (e) => {
+  const r = (e as PromiseRejectionEvent).reason;
+  Toast("error: " + (r?.message ?? String(r)));
+});
+window.addEventListener("error", (e) => {
+  Toast("error: " + ((e as ErrorEvent).message ?? "unknown"));
+});
 import { events } from "./mygo";
 import { state, onStateChange } from "./state";
 import { StatusDot } from "./components/status-dot";

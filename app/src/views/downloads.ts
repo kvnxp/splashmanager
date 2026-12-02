@@ -246,7 +246,7 @@ export function DownloadView(): HTMLElement {
     }
     list.replaceChildren(
       ...pages.map((m) =>
-        h("div", { class: "model-row", role: "button", tabindex: "0", onclick: () => void openRepoDetail(tab, m.id) },
+        h("div", { class: "model-row", role: "button", tabindex: "0", onclick: () => { openRepoDetail(tab, m.id).then((mm) => { if (mm) openModal(mm); }).catch((e) => alert(`Could not open ${m.id}: ${e}`)); } },
           h("div", { class: "model-main" },
             h("div", { class: "model-name" }, m.id),
             m.sub ? h("div", { class: "model-sub muted" }, m.sub) : null),
@@ -257,7 +257,10 @@ export function DownloadView(): HTMLElement {
             svg.setAttribute("viewBox", "0 0 16 16");
             svg.setAttribute("class", "btn-svg");
             svg.innerHTML = '<path d="M8 2.2v7"/><path d="M5.2 6.6 8 9.4l2.8-2.8"/><path d="M3.2 13.6h9.6"/>';
-            const b = h("button", { class: "btn btn-ghost", style: "padding:4px 6px", title: "Download", "aria-label": `Download ${m.id}`, onclick: (ev: Event) => { ev.stopPropagation(); void openRepoDetail(tab, m.id); } }, svg);
+            const b = h("button", { class: "btn btn-ghost", style: "padding:4px 6px", title: "Download", "aria-label": `Download ${m.id}`, onclick: (ev: Event) => {
+              ev.stopPropagation();
+              openRepoDetail(tab, m.id).then((mm) => { if (mm) openModal(mm); }).catch((e) => alert(`Could not open ${m.id}: ${e}`));
+            } }, svg);
             return b;
           })(),
         ),
