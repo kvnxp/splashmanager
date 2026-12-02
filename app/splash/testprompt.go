@@ -64,7 +64,6 @@ func (a API) TestPrompt(prompt string) (TestResult, error) {
 	if err := client.doLong(ctx, "POST", "/v1/chat/completions", payload, &r, 70*time.Second); err != nil {
 		return res, err
 	}
-	res.Ms = time.Since(start).Milliseconds()
 	if len(r.Choices) > 0 {
 		res.Text = strings.TrimSpace(r.Choices[0].Message.Content)
 	}
@@ -73,8 +72,11 @@ func (a API) TestPrompt(prompt string) (TestResult, error) {
 		// engines without usage: estimate by whitespace chunks
 		res.Tokens = len(strings.Fields(res.Text))
 	}
-	if res.Ms > 0 {
-		res.TokS = float64(res.Tokens) / (float64(res.Ms) / 1000)
+	// sub-millisecond round trips (local test engines) still show a rate
+	elapsed := time.Since(start)
+	res.Ms = elapsed.Milliseconds()
+	if elapsed.Seconds() > 0 {
+		res.TokS = float64(res.Tokens) / elapsed.Seconds()
 	}
 	_ = pm
 	return res, nil
