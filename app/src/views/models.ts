@@ -612,6 +612,9 @@ async function detailModal(m: Model) {
   const llamaDefragThold = choiceField(flags.llama_defrag_thold, [], "e.g. 0.3", true, "0.1 · Default");
   const llamaCacheReuse = choiceField(flags.llama_cache_reuse, [], "e.g. 128", true, "64 · Default");
   const llamaCtxCheckpoints = choiceField(flags.llama_ctx_checkpoints, [], "e.g. 8", true, "32 · Default");
+  const llamaLora = choiceField(flags.llama_lora, [], "/loras/writer.gguf=0.8, /loras/coder.gguf", true, "None · Default");
+  const llamaControlVector = choiceField(flags.llama_control_vector, [], "/vec/ctrl.gguf, /vec/other.gguf", true, "None · Default");
+  const llamaOverrideTensor = choiceField(flags.llama_override_tensor, [], "exps=CPU, attn_v=CPU", true, "None · Default");
   let draftPath = typeof flags.draft_path === "string" ? flags.draft_path : "";
   const draftLabel = () => draftPath || "Family default — the released draft from the Hugging Face cache.";
 
@@ -656,6 +659,9 @@ async function detailModal(m: Model) {
     set("llama_defrag_thold", llamaDefragThold.read());
     set("llama_cache_reuse", llamaCacheReuse.read());
     set("llama_ctx_checkpoints", llamaCtxCheckpoints.read());
+    set("llama_lora", llamaLora.read());
+    set("llama_control_vector", llamaControlVector.read());
+    set("llama_override_tensor", llamaOverrideTensor.read());
     set("draft_path", draftPath);
     set("engine", engine.read());
     set("model_type", mtype.read());
@@ -703,6 +709,9 @@ async function detailModal(m: Model) {
     ["llama_defrag_thold", llamaDefragThold],
     ["llama_cache_reuse", llamaCacheReuse],
     ["llama_ctx_checkpoints", llamaCtxCheckpoints],
+    ["llama_lora", llamaLora],
+    ["llama_control_vector", llamaControlVector],
+    ["llama_override_tensor", llamaOverrideTensor],
     ["engine", engine], ["model_type", mtype],
   ];
   const baseline = new Map<string, string>(SERVE_FIELDS.map(([k, f]) => [k, f.read()]));
@@ -1013,6 +1022,9 @@ async function detailModal(m: Model) {
       h("dt", { "data-field": "llama_defrag_thold" }, "Defrag threshold", infoTip("Defrag threshold", "KV fragmentation level that triggers cache defragmentation (--defrag-thold 0.0–1.0; default 0.1). Higher = less CPU on defrag, more wasted memory. llama.cpp only.")), h("dd", { "data-field": "llama_defrag_thold" }, llamaDefragThold.input),
       h("dt", { "data-field": "llama_cache_reuse" }, "Cache reuse", infoTip("Cache reuse", "Minimum prompt-cache chunk reused via context shift between requests (--cache-reuse; default 64 tokens). Lower reuses more, higher wastes less. llama.cpp only.")), h("dd", { "data-field": "llama_cache_reuse" }, llamaCacheReuse.input),
       h("dt", { "data-field": "llama_ctx_checkpoints" }, "Ctx checkpoints", infoTip("Ctx checkpoints", "Per-slot context checkpoints for the slot save/restore actions (--ctx-checkpoints; default 32) — pairs with the engine's Slot save/restore option. llama.cpp only.")), h("dd", { "data-field": "llama_ctx_checkpoints" }, llamaCtxCheckpoints.input),
+      h("dt", { "data-field": "llama_lora" }, "LoRA adapters", infoTip("LoRA adapters", "Comma-separated adapters: \"path=0.8\" scales (--lora-scaled), a bare path applies at scale 1 (--lora). Must match the base model's architecture. llama.cpp only.")), h("dd", { "data-field": "llama_lora" }, llamaLora.input),
+      h("dt", { "data-field": "llama_control_vector" }, "Control vectors", infoTip("Control vectors", "Comma-separated .gguf control-vector files (--control-vector) steering generation style. Must match the base architecture. llama.cpp only.")), h("dd", { "data-field": "llama_control_vector" }, llamaControlVector.input),
+      h("dt", { "data-field": "llama_override_tensor" }, "Tensor overrides", infoTip("Tensor overrides", "Advanced: regex=buffer rules (--override-tensor), e.g. exps=CPU keeps only expert tensors on the CPU — finer-grained than the MoE toggles. llama.cpp only.")), h("dd", { "data-field": "llama_override_tensor" }, llamaOverrideTensor.input),
       h("dt", { "data-field": "gguf_engine" }, "GGUF engine", infoTip("GGUF engine", "Which embedded engine runs .gguf inputs — Auto reads the file's architecture (ds4 quants go to the embedded ds4 engine, the rest to llama.cpp). GGUF models on MLX-serve only.")), h("dd", { "data-field": "gguf_engine" }, ggufEngine.input),
     ),
   );
@@ -1067,7 +1079,7 @@ async function detailModal(m: Model) {
     show("kv_quant", mlx || lcpp);
     show("kv_attn_mode", mlx && (kvQuant.read() === "4" || kvQuant.read() === "8"));
     show("llama_parallel", lcpp);
-    for (const k of ["llama_flash_attn", "llama_swa_full", "llama_gpu_layers", "llama_cpu_moe", "llama_n_cpu_moe", "llama_batch_size", "llama_ubatch_size", "llama_kv_unified", "llama_kv_unified_per_slot", "llama_cache_ram", "llama_load_mode", "llama_threads", "llama_keep", "llama_spec_n_max", "llama_mmproj", "llama_no_mmproj", "llama_kv_offload", "llama_threads_batch", "llama_swa_checkpoints", "llama_defrag_thold", "llama_cache_reuse", "llama_ctx_checkpoints"]) show(k, lcpp);
+    for (const k of ["llama_flash_attn", "llama_swa_full", "llama_gpu_layers", "llama_cpu_moe", "llama_n_cpu_moe", "llama_batch_size", "llama_ubatch_size", "llama_kv_unified", "llama_kv_unified_per_slot", "llama_cache_ram", "llama_load_mode", "llama_threads", "llama_keep", "llama_spec_n_max", "llama_mmproj", "llama_no_mmproj", "llama_kv_offload", "llama_threads_batch", "llama_swa_checkpoints", "llama_defrag_thold", "llama_cache_reuse", "llama_ctx_checkpoints", "llama_lora", "llama_control_vector", "llama_override_tensor"]) show(k, lcpp);
     show("model_type", mlx);
     show("embedding_max_length", mlx && mtype.read() === "embeddings");
     show("gguf_engine", mlx && m.format === "gguf");

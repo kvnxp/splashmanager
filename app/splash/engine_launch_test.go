@@ -237,6 +237,9 @@ func TestLaunchLlamaCppFlags(t *testing.T) {
 		"llama_defrag_thold":        "0.3",
 		"llama_cache_reuse":         "128",
 		"llama_ctx_checkpoints":     "8",
+		"llama_lora":                "/loras/writer.gguf=0.8, /loras/coder.gguf",
+		"llama_control_vector":      "/vec/ctrl.gguf",
+		"llama_override_tensor":     "exps=CPU, attn_v=CPU",
 	})
 	for _, want := range []string{
 		"--host 127.0.0.1 --port 8000 --metrics --no-webui --model " + filepath.Join(gguf, "m.gguf") + " --alias m",
@@ -265,6 +268,11 @@ func TestLaunchLlamaCppFlags(t *testing.T) {
 		"--defrag-thold 0.3",
 		"--cache-reuse 128",
 		"--ctx-checkpoints 8",
+		"--lora-scaled /loras/writer.gguf 0.8",
+		"--lora /loras/coder.gguf",
+		"--control-vector /vec/ctrl.gguf",
+		"--override-tensor exps=CPU",
+		"--override-tensor attn_v=CPU",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %q", want, got)

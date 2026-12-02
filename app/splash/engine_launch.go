@@ -293,6 +293,36 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 	if ovr("llama_no_cache_idle_slots") == "on" {
 		args = append(args, "--no-cache-idle-slots")
 	}
+	// LoRA adapters / control vectors / tensor placement overrides: text
+	// lists in the modal — comma-separated. "path=scale" entries scale the
+	// adapter (--lora-scaled); a bare path uses --lora (scale 1).
+	if v := ovr("llama_lora"); v != "" {
+		for _, part := range strings.Split(v, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			if path, scale, ok := strings.Cut(part, "="); ok {
+				args = append(args, "--lora-scaled", path, scale)
+			} else {
+				args = append(args, "--lora", part)
+			}
+		}
+	}
+	if v := ovr("llama_control_vector"); v != "" {
+		for _, part := range strings.Split(v, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				args = append(args, "--control-vector", part)
+			}
+		}
+	}
+	if v := ovr("llama_override_tensor"); v != "" {
+		for _, part := range strings.Split(v, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				args = append(args, "--override-tensor", part)
+			}
+		}
+	}
 	if ovr("llama_slots_save") == "on" {
 		// --slots enables the /slots endpoint; --slot-save-path enables the
 		// save/restore slot actions (state files land in the data dir)

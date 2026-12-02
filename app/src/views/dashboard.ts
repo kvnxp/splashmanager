@@ -1,7 +1,8 @@
 import { h } from "../ui";
 import { Modal, openModal } from "../components/modal";
+import { Toast } from "../components/toast";
 import { state, onStateChange, type SplashState } from "../state";
-import type { ActiveRequest, EngineMetrics, GapCause, LoadProgress, LlamaMetrics, LlamaRequest } from "../mygo";
+import type { ActiveRequest, EngineMetrics, GapCause, LoadProgress, LlamaMetrics, LlamaRequest, Session, SlotState } from "../mygo";
 import { API } from "../mygo";
 import { Card } from "../components/card";
 import { Badge, type BadgeTone } from "../components/badge";
@@ -71,7 +72,7 @@ function requestRow(r: ActiveRequest) {
 // active request, stacked). Splash reads its /status rows; mlx-serve and
 // llama.cpp have no per-request status API, so the banner shows what they
 // do report: running/prefilling gauges and the log-parsed prefill.
-function liveBanner(s: DashState, mlx: EngineMetrics | null, lcpp: LlamaMetrics | null, lcppReq: LlamaRequest | null) {
+function liveBanner(s: DashState, mlx: EngineMetrics | null, lcpp: LlamaMetrics | null, lcppReq: LlamaRequest | null, llamaSessions: Session[] = [], llamaSlots: SlotState[] = []) {
   const st = s.status;
   const loading = s.procStatus === "starting" && !!s.procModel;
   const model = loading ? s.procModel! : s.model || st?.instance?.model?.replace(/^local\//, "") || "—";
@@ -107,6 +108,24 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcpp: LlamaMetrics 
           `${tok(llamaLast.live)} · ${lcpp ? num(lcpp.predicted_tokens_total) : "?"} tok total`)));
     }
     if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, "no active requests"));
+    // session quick-restore: with saved sessions and an idle slot, one row
+    // restores the context without leaving the dashboard
+    if (llamaSessions.length > 0) {
+      const sel = h("select", { class: "select", style: "width:auto;max-width:16rem" },
+        ...llamaSessions.map((se) => h("option", { value: se.name }, se.name))) as HTMLSelectElement;
+      const idle = llamaSlots.find((sl) => !sl.processing);
+      const btn = h("button", { class: "btn", disabled: !idle, title: idle ? `Restore into slot ${idle.id}` : "All slots busy" }, "Restore");
+      btn.onclick = async () => {
+        if (!idle) return;
+        try {
+          await API.restoreSlot(idle.id, sel.value);
+          Toast(`${sel.value} restored into slot ${idle.id}`);
+        } catch (e) { alert(String(e)); }
+      };
+      rows.push(h("div", { class: "live-row" },
+        Badge("session", "neutral"), sel, btn,
+        h("span", { class: "live-stats" }, idle ? `→ slot ${idle.id}` : "no idle slot")));
+    }
   } else if (state.engineKind === "mlx-serve") {
     const g = mlx?.gauges;
     if (g && (g.requests_running > 0 || g.requests_prefilling > 0)) {
@@ -396,8 +415,10 @@ export function DashboardView(): HTMLElement {
   let lcpp: LlamaMetrics | null = null;
   let lcppReq: LlamaRequest | null = null;
   let lcppLoading = false;
+  let lcppSessions: Session[] = [];
+  let lcppSlots: SlotState[] = [];
   const render = () => {
-    const b = liveBanner(state, mlx, lcpp, lcppReq);
+    const b = liveBanner(state, mlx, lcpp, lcppReq, lcppSessions, lcppSlots);
     root.replaceChild(b, banner);
     banner = b;
     if (state.engineKind === "mlx-serve") body.replaceChildren(...mlxSections(mlx, mlxLoading));
@@ -413,6 +434,8 @@ export function DashboardView(): HTMLElement {
     if (state.engineKind === "llama-cpp") {
       lcppLoading = true;
       void API.llamaRequestMetrics().then((r) => { lcppReq = r; }).catch(() => { lcppReq = null; });
+      void API.listSessions().then((ss) => { lcppSessions = ss ?? []; }).catch(() => { lcppSessions = []; });
+      void API.slots().then((sl) => { lcppSlots = sl ?? []; }).catch(() => { lcppSlots = []; });
       void API.llamaMetrics().then((m) => {
         // live decode tok/s: token delta over the poll interval; counters
         // move only while generation runs, so idle polls read as null
