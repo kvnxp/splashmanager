@@ -47,7 +47,8 @@ body {
 }
 
 /* Chrome (sidebar, toolbar, buttons, rows) is not text; content stays selectable. */
-.sidebar, .titlebar, .btn, .sidebar-item, .modal-title, .toast, .metric-grid, .model-row { user-select: none; }
+.sidebar, .titlebar, .btn, .nav-badge { margin-left: auto; font-variant-numeric: tabular-nums; }
+.sidebar-item, .modal-title, .toast, .metric-grid, .model-row { user-select: none; }
 .log-view { user-select: text; }
 
 #app { height: 100vh; }

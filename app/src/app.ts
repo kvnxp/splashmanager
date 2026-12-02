@@ -9,6 +9,8 @@ import { ProfilesView } from "./views/profiles";
 import { LogsView } from "./views/logs";
 import { IntegrationsView } from "./views/integrations";
 import { SettingsView, type SettingsSection } from "./views/settings";
+import { Toast } from "./components/toast";
+import { API } from "./mygo";
 
 const ICONS: Record<string, string> = {
   dashboard: '<circle cx="8" cy="8" r="6.2"/><path d="M8 4.8v3.2l2 1.6"/>',
@@ -65,6 +67,9 @@ export function App(root: HTMLElement) {
     return svg;
   };
 
+  // the Download item carries the global downloads-center badge: the count
+  // of active downloads, visible from any view (updated by the poll below)
+  let dlBadge: HTMLElement | null = null;
   const navButton = (id: NavId | "settings", label: string, sub = false) =>
     h("button", {
       class: `sidebar-item ${sub ? "sidebar-sub" : ""} ${id === active ? "active" : ""}`,
@@ -76,7 +81,39 @@ export function App(root: HTMLElement) {
     },
       ...(sub ? [] : [h("span", { class: "sidebar-icon" }, icon(id))]),
       label,
+      ...(id === "downloads"
+        ? [(dlBadge = h("span", { class: "badge ok nav-badge", style: "display:none" }, ""))]
+        : []),
     );
+
+  // downloads-center poll: badge count in the sidebar, toast when a job
+  // finishes (seen map makes the toast fire once per job)
+  const dlSeen = new Map<string, string>();
+  const pollDownloads = () => {
+    void API.downloads().then((js) => {
+      let active = 0;
+      const now = new Map<string, string>();
+      for (const j of js ?? []) {
+        now.set(j.id, j.status);
+        if (j.status === "downloading" || j.status === "queued") active++;
+        const prev = dlSeen.get(j.id);
+        if (prev && prev !== "done" && j.status === "done") {
+          Toast(`${j.repo} downloaded — available in Models`);
+        }
+      }
+      dlSeen.clear();
+      for (const [k, v] of now) dlSeen.set(k, v);
+      if (dlBadge) {
+        dlBadge.textContent = active > 0 ? String(active) : "";
+        dlBadge.style.display = active > 0 ? "" : "none";
+      }
+    }).catch(() => { /* backend busy */ });
+  };
+  window.setInterval(() => {
+    if (!document.body.isConnected) return;
+    pollDownloads();
+  }, 2500);
+  pollDownloads();
 
   const renderNav = () => {
     const settingsOpen = active === "settings";
