@@ -184,7 +184,7 @@ func TestProviderListErrors(t *testing.T) {
 func TestListProviderFiles(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/"):
+		case strings.HasPrefix(r.URL.Path, "/owner/repo/tree/"):
 			w.Write([]byte(`[{"type":"directory","path":"sub"},{"type":"file","size":7,"path":"config.json"},{"type":"file","size":99,"path":"model.bin"}]`))
 		default:
 			http.Error(w, "not found", http.StatusNotFound)
@@ -283,7 +283,7 @@ func TestDownloadFilesEndToEnd(t *testing.T) {
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/"):
+		case strings.HasPrefix(r.URL.Path, "/owner/repo/tree/"):
 			w.Write([]byte(`[{"type":"file","size":5,"path":"a.txt"},{"type":"file","size":7,"path":"b/c.bin"}]`))
 		case r.URL.Path == "/owner/repo/resolve/main/a.txt":
 			gotAuth = r.Header.Get("Authorization")
@@ -403,7 +403,7 @@ func TestDownloadResume(t *testing.T) {
 	var gotRange string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/"):
+		case strings.HasPrefix(r.URL.Path, "/owner/repo/tree/"):
 			w.Write([]byte(`[{"type":"file","size":5,"path":"a.txt"}]`))
 		case r.URL.Path == "/owner/repo/resolve/main/a.txt":
 			gotRange = r.Header.Get("Range")
@@ -454,7 +454,7 @@ func TestDownloadCancelAndRetry(t *testing.T) {
 	slow := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/"):
+		case strings.HasPrefix(r.URL.Path, "/owner/repo/tree/"):
 			w.Write([]byte(`[{"type":"file","size":200,"path":"big.bin"}]`))
 		case r.URL.Path == "/owner/repo/resolve/main/big.bin":
 			// drip 1 byte at a time; wait for the test's release on retry
@@ -558,7 +558,7 @@ func TestDownloadQueuePersistence(t *testing.T) {
 func TestDownloadLifecycleActions(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/models/o/r/tree/"):
+		case strings.HasPrefix(r.URL.Path, "/o/r/tree/"):
 			w.Write([]byte(`[{"type":"file","size":5,"path":"a"}]`))
 		case r.URL.Path == "/o/r/resolve/main/a":
 			w.Write([]byte("hello"))
@@ -607,7 +607,7 @@ func TestDownloadLifecycleActions(t *testing.T) {
 // TestDownloadSelection: the paths filter keeps only the requested files.
 func TestDownloadSelection(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/") {
+		if strings.HasPrefix(r.URL.Path, "/owner/repo/tree/") {
 			w.Write([]byte(`[{"type":"file","size":5,"path":"a.txt"},{"type":"file","size":9,"path":"big.gguf"}]`))
 			return
 		}
@@ -651,7 +651,7 @@ func TestDownloadSkipsCompleteFiles(t *testing.T) {
 	var fetches int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/"):
+		case strings.HasPrefix(r.URL.Path, "/owner/repo/tree/"):
 			w.Write([]byte(`[{"type":"file","size":5,"path":"a.txt"}]`))
 		case r.URL.Path == "/owner/repo/resolve/main/a.txt":
 			fetches++
@@ -704,7 +704,7 @@ func TestDownloadSHA256(t *testing.T) {
 		oldFileHF, oldFileMS := hfFileURL, msFileURL
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
-			case strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/"):
+			case strings.HasPrefix(r.URL.Path, "/owner/repo/tree/"):
 				w.Write([]byte(`[{"type":"file","size":5,"path":"a.txt","lfs":{"oid":"` + tc.sha + `","size":5}}]`))
 			case r.URL.Path == "/owner/repo/resolve/main/a.txt":
 				w.Write([]byte("hello"))
@@ -747,7 +747,7 @@ func TestDownloadRevision(t *testing.T) {
 	var treePath, filePath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/"):
+		case strings.HasPrefix(r.URL.Path, "/owner/repo/tree/"):
 			treePath = r.URL.Path
 			w.Write([]byte(`[{"type":"file","size":5,"path":"a.txt"}]`))
 		case r.URL.Path == "/owner/repo/resolve/dev/a.txt":

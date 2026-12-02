@@ -246,7 +246,7 @@ export function DownloadView(): HTMLElement {
     }
     list.replaceChildren(
       ...pages.map((m) =>
-        h("div", { class: "model-row", role: "button", tabindex: "0", onclick: () => { openRepoDetail(tab, m.id).then((mm) => { if (mm) openModal(mm); }).catch((e) => alert(`Could not open ${m.id}: ${e}`)); } },
+        h("div", { class: "model-row", role: "button", tabindex: "0", onclick: () => openRepoDetail(tab, m.id) },
           h("div", { class: "model-main" },
             h("div", { class: "model-name" }, m.id),
             m.sub ? h("div", { class: "model-sub muted" }, m.sub) : null),
@@ -259,7 +259,7 @@ export function DownloadView(): HTMLElement {
             svg.innerHTML = '<path d="M8 2.2v7"/><path d="M5.2 6.6 8 9.4l2.8-2.8"/><path d="M3.2 13.6h9.6"/>';
             const b = h("button", { class: "btn btn-ghost", style: "padding:4px 6px", title: "Download", "aria-label": `Download ${m.id}`, onclick: (ev: Event) => {
               ev.stopPropagation();
-              openRepoDetail(tab, m.id).then((mm) => { if (mm) openModal(mm); }).catch((e) => alert(`Could not open ${m.id}: ${e}`));
+              openRepoDetail(tab, m.id);
             } }, svg);
             return b;
           })(),
@@ -394,164 +394,30 @@ function preferredGroup(groups: { key: string; label: string; files: ProviderFil
 
 // openRepoDetail shows the repo's file tree with a smart preselection and
 // starts the download through the manager.
-async function openRepoDetail(tab: TabID, repo: string, revision = "") {
+// openRepoDetail opens the repo modal immediately (loading placeholders
+// everywhere), fills the file list when it lands, and fetches the model
+// page card lazily on the first Info view. Errors surface inline + toast.
+function openRepoDetail(tab: TabID, repo: string, revisionArg = ""): void {
   const provider = tab === "hf" ? "huggingface" : "modelscope";
-  if (!revision) revision = tab === "hf" ? "main" : "master";
-  let files: ProviderFile[];
-  let folders: Folder[];
-  let card: ModelInfoCard | null = null;
-  try {
-    [files, folders, card] = await Promise.all([
-      API.listProviderFiles(provider, repo, revision),
-      API.folders().then((fs) => fs ?? []),
-      API.modelInfoCard(provider, repo, revision).catch(() => null),
-    ]);
-  } catch (e) {
-    alert(`Could not list ${repo}: ${e}`);
-    return;
-  }
-  if (files.length === 0) {
-    alert(`${repo}: the provider lists no files.`);
-    return;
-  }
-  const { aux, groups } = weightGroups(files);
-  const chosen = new Set<string>();
-  const addFiles = (fs: ProviderFile[], on: boolean) => {
-    for (const f of fs) {
-      if (on) chosen.add(f.Path); else chosen.delete(f.Path);
-    }
-  };
-  // smart preselect: auxiliary files + the recommended weight group
-  addFiles(aux, true);
-  const reco = preferredGroup(groups);
-  for (const g of groups) addFiles(g.files, g.key === reco);
+  let revision = revisionArg || (tab === "hf" ? "main" : "master");
+  const pageURL = tab === "hf"
+    ? `https://huggingface.co/${repo}`
+    : `https://modelscope.cn/models/${repo}`;
 
+  // ---- skeletons ----
+  const subtitle = h("div", { class: "row", style: "gap:4px;flex-wrap:wrap;margin-bottom:10px" },
+    Badge("loading…", "neutral"));
+  const infoBox = h("div", { class: "placeholder" }, "Loading model info…");
+  const filesBox = h("div", { class: "placeholder" }, "Loading files…");
   const totalBox = h("div", { class: "muted", style: "font-size:0.8rem;margin-top:6px" });
-  let free = 0;
-  let onDisk = { bytes: 0, files: 0 };
-  let refreshTotal = () => {
-    let n = 0;
-    for (const f of files) if (chosen.has(f.Path)) n += f.Size;
-    totalBox.textContent = `${chosen.size} file${chosen.size === 1 ? "" : "s"} selected · ${bytes(n)}`
-      + (free > 0 ? ` · free ${bytes(free)}` : "")
-      + (onDisk.files > 0 ? ` · already on disk: ${onDisk.files} file${onDisk.files === 1 ? "" : "s"} (${bytes(onDisk.bytes)})` : "");
-  };
-
-  const rows: HTMLElement[] = [];
-  const checkRow = (f: ProviderFile) => {
-    const cb = h("input", { type: "checkbox" }) as HTMLInputElement;
-    cb.checked = chosen.has(f.Path);
-    cb.onchange = () => { addFiles([f], cb.checked); refreshTotal(); };
-    return h("label", { class: "model-row", style: "padding:4px 8px" },
-      cb,
-      h("div", { class: "model-main", style: "min-width:0" },
-        h("div", { class: "model-name", style: "font-size:0.85rem;word-break:break-all" }, f.Path)),
-      h("div", { class: "model-side muted" }, bytes(f.Size)));
-  };
-  for (const g of groups) {
-    const size = g.files.reduce((a, f) => a + f.Size, 0);
-    const gcb = h("input", { type: "checkbox" }) as HTMLInputElement;
-    gcb.checked = g.files.every((f) => chosen.has(f.Path));
-    gcb.onchange = () => { addFiles(g.files, gcb.checked); syncChecks(); refreshTotal(); };
-    rows.push(h("div", { class: "model-row", style: "background:color-mix(in srgb, var(--fg) 5%, transparent);padding:6px 8px" },
-      gcb,
-      h("div", { class: "model-main" },
-        h("div", { class: "model-name" }, g.label),
-        h("div", { class: "model-sub muted" }, `${g.files.length} file${g.files.length === 1 ? "" : "s"}`)),
-      h("div", { class: "model-side muted" }, bytes(size))));
-    for (const f of g.files) {
-      const row = checkRow(f);
-      (row as HTMLElement & { _file?: string })._file = f.Path;
-      rows.push(row);
-    }
-  }
-  for (const f of aux) rows.push(checkRow(f));
-  const syncChecks = () => {
-    for (const r of rows) {
-      const path = (r as HTMLElement & { _file?: string })._file;
-      if (path == null) continue;
-      const cb = r.querySelector("input[type=checkbox]") as HTMLInputElement | null;
-      if (cb) cb.checked = chosen.has(path);
-    }
-    for (const g of groups) {
-      // group headers precede their file rows: reflect "all selected"
-      const idx = rows.findIndex((r) => (r as HTMLElement & { _file?: string })._file === g.files[0]?.Path);
-      if (idx <= 0) continue;
-      const cb = rows[idx - 1]?.querySelector("input[type=checkbox]") as HTMLInputElement | null;
-      if (cb) cb.checked = g.files.every((f) => chosen.has(f.Path));
-    }
-  };
-
   const revInput = h("input", { class: "input", type: "text", style: "width:auto;min-width:10rem", value: revision }) as HTMLInputElement;
-  revInput.onchange = () => {
-    const next = revInput.value.trim() || (tab === "hf" ? "main" : "master");
-    if (next !== revision) {
-      m.close();
-      void openRepoDetail(tab, repo, next);
-    }
-  };
-  const destSel = h("select", { class: "select" },
-    ...folders.map((f) => h("option", { value: f.path }, f.path)),
-  ) as HTMLSelectElement;
-  const def = folders.find((f) => f.default) ?? folders[0];
-  if (def) destSel.value = def.path;
-  const refreshDisk = async () => {
-    if (!destSel.value) return;
-    try {
-      [free, onDisk] = await Promise.all([
-        API.diskFree(destSel.value).catch(() => 0),
-        API.modelOnDisk(provider, repo, destSel.value).catch(() => ({ bytes: 0, files: 0 })),
-      ]);
-      refreshTotal();
-    } catch { /* keep the selection line as-is */ }
-  };
-  void refreshDisk();
-  destSel.onchange = () => { void refreshDisk(); };
-  if (folders.length === 0) {
-    destSel.disabled = true;
-  }
+  const destSel = h("select", { class: "select" }) as HTMLSelectElement;
+  const startBtn = h("button", { class: "btn btn-primary", disabled: true }) as HTMLButtonElement;
+  startBtn.textContent = "Download";
 
-  const startBtn = h("button", {
-    class: "btn btn-primary", disabled: folders.length === 0,
-    onclick: async () => {
-      const paths = [...chosen];
-      if (paths.length === 0) { Toast("Select at least one file"); return; }
-      try {
-        await API.downloadFiles(provider, repo, destSel.value, revInput.value.trim(), paths);
-        Toast(`Downloading ${repo} — see the panel above`);
-        m.close();
-      } catch (e) {
-        alert(String(e));
-      }
-    },
-  }) as HTMLButtonElement;
-
-  // ---- modal: subtitle badges + Info/Files tabs + footer ----
-  const subtitle = h("div", { class: "row", style: "gap:4px;flex-wrap:wrap;margin-bottom:10px" });
-  const badge = (label: string, title = "") => {
-    const b = Badge(label, "neutral");
-    b.style.whiteSpace = "nowrap";
-    if (title) b.title = title;
-    return b;
-  };
-  const repoSize = files.reduce((a, f) => a + f.Size, 0);
-  if (card && card.params) subtitle.append(badge(card.params, "parameters"));
-  subtitle.append(badge(bytes(repoSize), "full repo at this revision"));
-  if (card && card.pipeline) subtitle.append(badge(card.pipeline, "task"));
-  for (const t of (card?.tags ?? []).slice(0, 5)) subtitle.append(badge(t));
-  for (const f of card?.features ?? []) {
-    const fb = Badge(f, "ok");
-    fb.style.whiteSpace = "nowrap";
-    subtitle.append(fb);
-  }
-  const infoTab = h("div", { style: "display:none" },
-    card && card.readme
-      ? h("pre", { style: "white-space:pre-wrap;font-size:0.75rem;max-height:40vh;overflow-y:auto;margin:0;font-family:inherit" }, card.readme)
-      : h("div", { class: "placeholder" }, card ? "This model has no README." : "Model page info unavailable."),
-    card ? h("p", { class: "muted", style: "font-size:0.7rem;margin:8px 0 0" },
-      `${num(card.downloads)} downloads · ${num(card.likes)} likes${card.last_modified ? " · updated " + card.last_modified.slice(0, 10) : ""}`) : null);
+  const infoTab = h("div", { style: "display:none" }, infoBox);
   const filesTab = h("div", {},
-    h("div", { class: "model-list", style: "max-height:40vh;overflow-y:auto;border:1px solid color-mix(in srgb, var(--fg) 12%, transparent);border-radius:8px" }, ...rows),
+    h("div", { class: "model-list", style: "max-height:40vh;overflow-y:auto;border:1px solid color-mix(in srgb, var(--fg) 12%, transparent);border-radius:8px" }, filesBox),
     totalBox,
     h("div", { class: "setting-row", style: "margin-top:12px" },
       h("div", { class: "setting-text" },
@@ -563,40 +429,236 @@ async function openRepoDetail(tab: TabID, repo: string, revision = "") {
     h("div", { class: "setting-row" },
       h("div", { class: "setting-text" },
         h("div", { class: "setting-title" }, "Destination folder"),
-        h("div", { class: "setting-desc" }, folders.length === 0
-          ? "No model folders configured — add one in Models first."
-          : "Files land in <folder>/<org>/<repo>; the library rescans when the download finishes.")),
+        h("div", { class: "setting-desc" }, "Files land in <folder>/<org>/<repo>; the library rescans when the download finishes.")),
       destSel),
   );
   const tabsRow = h("div", { class: "tabs", role: "tablist", style: "margin-bottom:10px" });
-  const mkTab = (label: string, showEl: HTMLElement, hideEl: HTMLElement) =>
+  const mkTab = (label: string, showEl: HTMLElement, hideEl: HTMLElement, onclick?: () => void) =>
     h("button", { class: "tab", role: "tab", onclick: (ev: Event) => {
       for (const b of tabsRow.children) (b as HTMLElement).classList.remove("tab-active");
       (ev.currentTarget as HTMLElement).classList.add("tab-active");
       showEl.style.display = "";
       hideEl.style.display = "none";
+      onclick?.();
     } }, label);
-  tabsRow.append(mkTab("Files", filesTab, infoTab), mkTab("Info", infoTab, filesTab));
+  tabsRow.append(mkTab("Files", filesTab, infoTab), mkTab("Info", infoTab, filesTab, () => { void loadCard(); }));
   (tabsRow.children[0] as HTMLElement).classList.add("tab-active");
 
   const body = h("div", {}, subtitle, tabsRow, filesTab, infoTab);
-  refreshTotal();
-  refreshTotal = (() => {
-    const orig = refreshTotal;
-    return () => {
-      orig();
-      let n = 0;
-      for (const f of files) if (chosen.has(f.Path)) n += f.Size;
-      startBtn.textContent = n > 0 ? `Download · ${bytes(n)}` : "Download";
-    };
-  })();
-  refreshTotal();
   const m = Modal(repo, body, { full: true });
   m.el.append(h("div", { class: "modal-foot" },
-    h("a", { href: card?.page_url ?? "#", target: "_blank", rel: "noopener", class: "muted", style: "font-size:0.75rem;margin-right:auto" },
-      "Model page ↗"),
+    h("a", { href: pageURL, target: "_blank", rel: "noopener", class: "muted", style: "font-size:0.75rem;margin-right:auto" }, "Model page ↗"),
     h("button", { class: "btn", onclick: () => m.close() }, "Cancel"),
     startBtn,
   ));
-  return m;
+  openModal(m);
+
+  let files: ProviderFile[] | null = null;
+  let folders: Folder[] = [];
+  let card: ModelInfoCard | null = null;
+  let cardFetched = false;
+  let free = 0;
+  let onDisk = { bytes: 0, files: 0 };
+  const chosen = new Set<string>();
+
+  const badge = (label: string, title = "", tone: "neutral" | "ok" = "neutral") => {
+    const b = Badge(label, tone);
+    b.style.whiteSpace = "nowrap";
+    if (title) b.title = title;
+    return b;
+  };
+
+  const refreshTotal = () => {
+    let n = 0;
+    if (files) for (const f of files) if (chosen.has(f.Path)) n += f.Size;
+    totalBox.textContent = files
+      ? `${chosen.size} file${chosen.size === 1 ? "" : "s"} selected · ${bytes(n)}`
+        + (free > 0 ? ` · free ${bytes(free)}` : "")
+        + (onDisk.files > 0 ? ` · already on disk: ${onDisk.files} file${onDisk.files === 1 ? "" : "s"} (${bytes(onDisk.bytes)})` : "")
+      : "";
+    startBtn.disabled = !(files && chosen.size > 0 && destSel.value);
+    startBtn.textContent = files ? (n > 0 ? `Download · ${bytes(n)}` : "Download") : "Download";
+  };
+
+  const refreshDisk = async () => {
+    if (!destSel.value) return;
+    try {
+      [free, onDisk] = await Promise.all([
+        API.diskFree(destSel.value).catch(() => 0),
+        API.modelOnDisk(provider, repo, destSel.value).catch(() => ({ bytes: 0, files: 0 })),
+      ]);
+      refreshTotal();
+    } catch { /* keep the selection line as-is */ }
+  };
+
+  // weight groups: same base name across shards/quant variants
+  const weightGroups = (fs: ProviderFile[]) => {
+    const aux: ProviderFile[] = [];
+    const byKey = new Map<string, ProviderFile[]>();
+    for (const f of fs) {
+      if (!/\.(gguf|safetensors)$/i.test(f.Path)) { aux.push(f); continue; }
+      const base = f.Path.split("/").pop() ?? f.Path;
+      let key = base.replace(/-(\d{5}-of-\d{5}|\d+-of-\d+)\.(gguf|safetensors)$/i, "").replace(/\.(gguf|safetensors)$/i, "");
+      key = key.replace(/[-_.]?q\d(_[a-z0-9_]+)?/gi, "");
+      if (!byKey.has(key)) byKey.set(key, []);
+      byKey.get(key)!.push(f);
+    }
+    const groups = [...byKey.entries()].map(([key, fs2]) => ({
+      key,
+      label: (fs2[0]?.Path.split("/").pop() ?? key).replace(/-(\d{5}-of-\d{5}|\d+-of-\d+)\.(gguf|safetensors)$/i, "").replace(/\.(gguf|safetensors)$/i, ""),
+      files: fs2,
+    }));
+    return { aux, groups };
+  };
+  const preferredGroup = (groups: { key: string; files: ProviderFile[] }[]) => {
+    for (const re of [/q4_k_m/i, /q6_k/i, /q5_k_m/i, /q4_0/i, /q8_0/i]) {
+      for (const g of groups) if (g.files.some((f) => re.test(f.Path))) return g.key;
+    }
+    let best = "";
+    let bestSize = Infinity;
+    for (const g of groups) {
+      const size = g.files.reduce((a, f) => a + f.Size, 0);
+      if (size < bestSize) { bestSize = size; best = g.key; }
+    }
+    return best;
+  };
+
+  const fillFiles = () => {
+    if (!files) return;
+    // subtitle: size badge (+params/task/tags/features when the card is in)
+    subtitle.replaceChildren();
+    if (card && card.params) subtitle.append(badge(card.params, "parameters"));
+    subtitle.append(badge(bytes(files.reduce((a, f) => a + f.Size, 0)), "full repo at this revision"));
+    if (card && card.pipeline) subtitle.append(badge(card.pipeline, "task"));
+    for (const t of (card?.tags ?? []).slice(0, 5)) subtitle.append(badge(t));
+    for (const f of card?.features ?? []) subtitle.append(badge(f, "", "ok"));
+
+    const { aux, groups } = weightGroups(files);
+    const addFiles = (fs: ProviderFile[], on: boolean) => {
+      for (const f of fs) { if (on) chosen.add(f.Path); else chosen.delete(f.Path); }
+    };
+    addFiles(aux, true);
+    const reco = preferredGroup(groups);
+    for (const g of groups) addFiles(g.files, g.key === reco);
+
+    const rows: HTMLElement[] = [];
+    const syncChecks = () => {
+      for (const r of rows) {
+        const path = (r as HTMLElement & { _file?: string })._file;
+        if (path == null) continue;
+        const cb = r.querySelector("input[type=checkbox]") as HTMLInputElement | null;
+        if (cb) cb.checked = chosen.has(path);
+      }
+      for (const g of groups) {
+        const idx = rows.findIndex((r) => (r as HTMLElement & { _file?: string })._file === g.files[0]?.Path);
+        if (idx <= 0) continue;
+        const cb = rows[idx - 1]?.querySelector("input[type=checkbox]") as HTMLInputElement | null;
+        if (cb) cb.checked = g.files.every((f) => chosen.has(f.Path));
+      }
+    };
+    const checkRow = (f: ProviderFile) => {
+      const cb = h("input", { type: "checkbox" }) as HTMLInputElement;
+      cb.checked = chosen.has(f.Path);
+      cb.onchange = () => { addFiles([f], cb.checked); syncChecks(); refreshTotal(); };
+      const row = h("label", { class: "model-row", style: "padding:4px 8px" },
+        cb,
+        h("div", { class: "model-main", style: "min-width:0" },
+          h("div", { class: "model-name", style: "font-size:0.85rem;word-break:break-all" }, f.Path)),
+        h("div", { class: "model-side muted" }, bytes(f.Size)));
+      (row as HTMLElement & { _file?: string })._file = f.Path;
+      return row;
+    };
+    for (const g of groups) {
+      const size = g.files.reduce((a, f) => a + f.Size, 0);
+      const gcb = h("input", { type: "checkbox" }) as HTMLInputElement;
+      gcb.checked = g.files.every((f) => chosen.has(f.Path));
+      gcb.onchange = () => { addFiles(g.files, gcb.checked); syncChecks(); refreshTotal(); };
+      rows.push(h("div", { class: "model-row", style: "background:color-mix(in srgb, var(--fg) 5%, transparent);padding:6px 8px" },
+        gcb,
+        h("div", { class: "model-main" },
+          h("div", { class: "model-name" }, g.label),
+          h("div", { class: "model-sub muted" }, `${g.files.length} file${g.files.length === 1 ? "" : "s"}`)),
+        h("div", { class: "model-side muted" }, bytes(size))));
+      for (const f of g.files) rows.push(checkRow(f));
+    }
+    for (const f of aux) rows.push(checkRow(f));
+
+    filesBox.replaceChildren(h("div", { class: "model-list" }, ...rows));
+    destSel.replaceChildren(...(folders.length
+      ? folders.map((f) => h("option", { value: f.path }, f.path))
+      : [h("option", { value: "" }, "no folders configured")]));
+    const def = folders.find((f) => f.default) ?? folders[0];
+    if (def) destSel.value = def.path;
+    startBtn.disabled = chosen.size === 0 || folders.length === 0;
+    startBtn.onclick = async () => {
+      const paths = [...chosen];
+      if (paths.length === 0) { Toast("Select at least one file"); return; }
+      try {
+        await API.downloadFiles(provider, repo, destSel.value, revInput.value.trim(), paths);
+        Toast(`Downloading ${repo} — see the panel above`);
+        m.close();
+      } catch (e) { alert(String(e)); }
+    };
+    void refreshDisk();
+    refreshTotal();
+  };
+
+  const fillCard = (c: ModelInfoCard) => {
+    card = c;
+    cardFetched = true;
+    const meta = h("p", { class: "muted", style: "font-size:0.7rem;margin:8px 0 0" },
+      `${num(c.downloads)} downloads · ${num(c.likes)} likes${c.last_modified ? " · updated " + c.last_modified.slice(0, 10) : ""}`);
+    infoBox.replaceChildren(
+      c.readme
+        ? h("pre", { style: "white-space:pre-wrap;font-size:0.75rem;max-height:40vh;overflow-y:auto;margin:0;font-family:inherit" }, c.readme)
+        : h("div", { class: "placeholder" }, "This model has no README."),
+      meta);
+    if (files) fillFiles(); // add the params/task/tags badges now
+  };
+
+  const loadCard = async () => {
+    if (cardFetched) return;
+    cardFetched = true;
+    try {
+      fillCard(await API.modelInfoCard(provider, repo, revision));
+    } catch {
+      infoBox.replaceChildren(h("div", { class: "placeholder" }, "Model page info unavailable."));
+    }
+  };
+
+  const load = async () => {
+    try {
+      const [fs, fd] = await Promise.all([
+        API.listProviderFiles(provider, repo, revision),
+        API.folders().then((f) => f ?? []),
+      ]);
+      files = fs ?? [];
+      folders = fd;
+      if (files.length === 0) {
+        filesBox.replaceChildren(h("div", { class: "placeholder" }, "The provider lists no files at this revision."));
+        return;
+      }
+      fillFiles();
+      if (filesTab.style.display !== "none") void loadCard();
+    } catch (e) {
+      filesBox.replaceChildren(
+        h("div", { class: "placeholder" }, `Could not list ${repo}.`),
+        h("div", { class: "muted", style: "font-size:0.75rem;word-break:break-all" }, String(e)),
+        h("button", { class: "btn", style: "margin-top:8px", onclick: () => void load() }, "Retry"),
+      );
+      Toast(`Could not list ${repo}: ${e}`);
+    }
+  };
+
+  revInput.onchange = () => {
+    const next = revInput.value.trim() || (tab === "hf" ? "main" : "master");
+    if (next !== revision) {
+      revision = next;
+      files = null;
+      chosen.clear();
+      filesBox.replaceChildren(h("div", { class: "placeholder" }, "Loading files…"));
+      void load();
+    }
+  };
+  void load();
 }

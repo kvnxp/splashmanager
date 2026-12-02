@@ -632,7 +632,8 @@ func listProviderFiles(provider string, repo string, revision string, token stri
 				OID string `json:"oid"` // sha256 of the LFS object
 			} `json:"lfs"`
 		}
-		url := fmt.Sprintf("%s/models/%s/tree/%s?recursive=true", hfModelURL, repo, url.PathEscape(rev))
+		// hfModelURL already ends in /api/models — do not add another /models
+		url := fmt.Sprintf("%s/%s/tree/%s?recursive=true", hfModelURL, repo, url.PathEscape(rev))
 		if err := providerGet(context.Background(), url, token, &raw); err != nil {
 			return nil, err
 		}
