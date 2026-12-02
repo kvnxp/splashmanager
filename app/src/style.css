@@ -443,6 +443,15 @@ body {
 .modal-title { margin: 0; font-size: 0.9375rem; font-weight: 600; }
 
 .modal-body { flex: 1 1 auto; min-height: 0; padding: 1rem 1.125rem; overflow: auto; }
+.modal-foot {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.625rem 1.125rem;
+  border-top: 1px solid var(--hairline);
+  background: var(--card);
+  border-radius: 0 0 0.75rem 0.75rem;
+}
 
 .detail-grid {
   display: grid;

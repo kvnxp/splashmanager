@@ -921,24 +921,26 @@ async function detailModal(m: Model) {
       h("dt", { "data-field": "llama_threads_batch" }, "Prefill threads", infoTip("Prefill threads", "CPU threads during batch/prompt processing (--threads-batch; default = generation threads). llama.cpp only.")), h("dd", { "data-field": "llama_threads_batch" }, llamaThreadsBatch.input),
       h("dt", { "data-field": "gguf_engine" }, "GGUF engine", infoTip("GGUF engine", "Which embedded engine runs .gguf inputs — Auto reads the file's architecture (ds4 quants go to the embedded ds4 engine, the rest to llama.cpp). GGUF models on MLX-serve only.")), h("dd", { "data-field": "gguf_engine" }, ggufEngine.input),
     ),
-    h("div", { class: "row", style: "margin-top:14px" },
-      h("button", { class: "btn btn-primary", onclick: async () => {
-        // the same watched flow as the row's Load: progress and errors
-        // surface on the model row / error modal, not a silent close
-        m2.close();
-        await doLoad(m);
-      } }, "Load"),
-      h("button", { class: "btn btn-danger", onclick: async () => {
-        try { await API.unloadModel(); m2.close(); } catch (e) { alert(String(e)); }
-      } }, "Unload"),
-    ),
-    h("p", { class: "muted", style: "margin-top:8px" }, "Load restarts the Splash server with this model and options; unload stops it (soft weight release first). Configure the binary path in Settings → Engine."),
   );
   const body = h("div", { class: "modal-cols" }, colA, colB);
   // the sticky Save footer lives at the scroll bottom (modal-body is the
   // scroll container; the body's 1rem bottom padding is offset out)
   draftControl = body.querySelector(".draft-control");
   body.append(footer);
+  // modal footer bar: Load/Unload live outside the scroll (always at hand)
+  const foot = h("div", { class: "modal-foot" },
+    h("button", { class: "btn btn-primary", onclick: async () => {
+      // the same watched flow as the row's Load: progress and errors
+      // surface on the model row / error modal, not a silent close
+      m2.close();
+      await doLoad(m);
+    } }, "Load"),
+    h("button", { class: "btn btn-danger", onclick: async () => {
+      try { await API.unloadModel(); m2.close(); } catch (e) { alert(String(e)); }
+    } }, "Unload"),
+    h("span", { class: "muted", style: "margin-left:auto;font-size:0.7rem;text-align:right" },
+      "Load restarts the engine with this model and options; unload stops it (soft weight release first)."),
+  );
 
   // engine-dependent field visibility: splash-only fields hide on
   // mlx-serve and vice versa; the conditional mlx-serve fields follow
@@ -966,5 +968,6 @@ async function detailModal(m: Model) {
   updateVisibility();
   renderDirty();
   const m2 = Modal(m.id, body, { full: true });
+  m2.el.append(foot);
   return m2;
 }
