@@ -182,6 +182,7 @@ export function DownloadView(): HTMLElement {
   let tab: TabID = "hf";
   let search = "";
   let sort = "";
+  let formatFilter = ""; // "" = all, "gguf", "mlx"
   // page state: HF cursor or MS page number (as string)
   let page = "";
   let pages: ModelEntry[] = [];
@@ -239,13 +240,16 @@ export function DownloadView(): HTMLElement {
   };
 
   const renderList = () => {
+    const visible = formatFilter ? pages.filter((m) => m.format === formatFilter) : pages;
     moreBox.replaceChildren();
-    if (pages.length === 0) {
-      list.replaceChildren(h("div", { class: "placeholder" }, search ? `No models found for “${search}”.` : "No models found."));
+    if (visible.length === 0) {
+      list.replaceChildren(h("div", { class: "placeholder" }, search
+        ? `No ${formatFilter || ""} models found for “${search}”.`
+        : `No ${formatFilter} models on this page — load more.`));
       return;
     }
     list.replaceChildren(
-      ...pages.map((m) =>
+      ...visible.map((m) =>
         h("div", { class: "model-row", role: "button", tabindex: "0", onclick: () => openRepoDetail(tab, m.id) },
           h("div", { class: "model-main" },
             h("div", { class: "model-name" }, m.id),
@@ -272,7 +276,7 @@ export function DownloadView(): HTMLElement {
       moreBox.append(h("button", { class: "btn", onclick: () => {
         page = tab === "hf" ? next : String((parseInt(page, 10) || 1) + 1);
         void render(true);
-      } }, `Load more${total > pages.length ? ` (${pages.length}/${total})` : ""}`));
+      } }, `Load more${total > visible.length ? ` (${visible.length}/${total})` : ""}`));
     } else if (pages.length > 0) {
       moreBox.append(h("div", { class: "muted", style: "font-size:0.75rem;text-align:center;margin:4px" }, "End of results"));
     }
@@ -290,6 +294,20 @@ export function DownloadView(): HTMLElement {
     sortSel.style.display = tab === "hf" ? "" : "none";
   };
 
+  // format chips: the provider reports gguf/mlx from its libraries/tags —
+  // client-side filter over the loaded pages (pagination keeps working)
+  const chips = h("div", { class: "row", style: "gap:6px" });
+  const chipDefs: [string, string][] = [["All", ""], ["GGUF", "gguf"], ["MLX", "mlx"]];
+  const setChips = () => {
+    chips.replaceChildren(...chipDefs.map(([label, val]) =>
+      h("button", {
+        class: `btn ${formatFilter === val ? "btn-primary" : ""}`,
+        style: "padding:2px 10px",
+        onclick: () => { formatFilter = val; setChips(); renderList(); },
+      }, label)));
+  };
+  setChips();
+
   const root = h(
     "section",
     { class: "view" },
@@ -305,7 +323,7 @@ export function DownloadView(): HTMLElement {
       ),
     ),
     jobsBox,
-    h("div", { class: "row", style: "gap:8px;margin-bottom:8px" }, searchInput, sortSel),
+    h("div", { class: "row", style: "gap:8px;margin-bottom:8px" }, searchInput, sortSel, chips),
     h("div", { class: "tabs", role: "tablist" }, ...tabBtns),
     list,
     moreBox,

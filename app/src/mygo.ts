@@ -277,11 +277,13 @@ export interface ModelCapsEntry {
  */
 export interface ModelEntry {
   id: string;
-  /** secondary line (task/pipeline, license) */
   sub: string;
-  /** bytes, 0 when the provider does not report it */
   size: number;
   downloads: number;
+  tags: string[];
+  library: string;
+  /** gguf | mlx | "" (unknown) */
+  format: string;
 }
 
 /** ModelInfo is one entry of GET /v1/models. */

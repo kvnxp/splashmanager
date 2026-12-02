@@ -16,10 +16,35 @@ import (
 // ModelEntry is one model from a download provider's list (HuggingFace or
 // ModelScope); the Download view renders it.
 type ModelEntry struct {
-	ID        string `json:"id"`
-	Sub       string `json:"sub"`  // secondary line (task/pipeline, license)
-	Size      int64  `json:"size"` // bytes, 0 when the provider does not report it
-	Downloads int64  `json:"downloads"`
+	ID        string   `json:"id"`
+	Sub       string   `json:"sub"`
+	Size      int64    `json:"size"`
+	Downloads int64    `json:"downloads"`
+	Tags      []string `json:"tags"`
+	Library   string   `json:"library"`
+	Format    string   `json:"format"` // gguf | mlx | "" (unknown)
+}
+
+// formatOf derives the serving format from the provider's libraries/tags.
+func formatOf(library string, tags []string) string {
+	has := func(sub string) bool {
+		if strings.Contains(strings.ToLower(library), sub) {
+			return true
+		}
+		for _, t := range tags {
+			if strings.Contains(strings.ToLower(t), sub) {
+				return true
+			}
+		}
+		return false
+	}
+	if has("gguf") {
+		return "gguf"
+	}
+	if has("mlx") {
+		return "mlx"
+	}
+	return ""
 }
 
 // ProviderList is one page of a provider's model list. Next carries the
@@ -250,7 +275,11 @@ func (a API) ListHFModels(search string, sort string, cursor string) (ProviderLi
 			}
 			sub += lic
 		}
-		out = append(out, ModelEntry{ID: m.ID, Sub: sub, Downloads: m.Downloads})
+		out = append(out, ModelEntry{
+			ID: m.ID, Sub: sub, Downloads: m.Downloads,
+			Tags: m.Tags, Library: m.Library,
+			Format: formatOf(m.Library, m.Tags),
+		})
 	}
 	return ProviderList{Models: out, Next: nextCursor(header.Get("Link"))}, nil
 }
