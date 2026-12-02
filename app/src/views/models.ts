@@ -800,9 +800,12 @@ async function detailModal(m: Model) {
   // user tunes against memory
   ctx.input.append(estimateLine);
 
-  const body = h(
+  // two-column layout on wide screens: identity/engine/profile/draft on
+  // the left, the long serve-options grid on the right (1 column when the
+  // window is narrow)
+  const colA = h(
     "div",
-    {},
+    { class: "modal-col" },
     h(
       "dl",
       { class: "detail-grid" },
@@ -882,6 +885,10 @@ async function detailModal(m: Model) {
       ),
       );
     })(),
+  );
+  const colB = h(
+    "div",
+    { class: "modal-col" },
     h("h3", { style: "margin:16px 0 6px" }, "Serve options"),
     h("div", { class: "detail-grid" },
       h("dt", {}, "Max context", infoTip("Max context", "Maximum tokens the server loads for the model. Up to 1,010,000 (K/M suffixes); YaRN beyond the native window. The engine refuses unservable values. Auto = engine default.")), h("dd", {}, ctx.input),
@@ -927,6 +934,7 @@ async function detailModal(m: Model) {
     ),
     h("p", { class: "muted", style: "margin-top:8px" }, "Load restarts the Splash server with this model and options; unload stops it (soft weight release first). Configure the binary path in Settings → Engine."),
   );
+  const body = h("div", { class: "modal-cols" }, colA, colB);
   // the sticky Save footer lives at the scroll bottom (modal-body is the
   // scroll container; the body's 1rem bottom padding is offset out)
   draftControl = body.querySelector(".draft-control");
@@ -957,6 +965,6 @@ async function detailModal(m: Model) {
   onVisibilityChange = updateVisibility;
   updateVisibility();
   renderDirty();
-  const m2 = Modal(m.id, body, { wide: true });
+  const m2 = Modal(m.id, body, { full: true });
   return m2;
 }

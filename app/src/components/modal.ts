@@ -4,9 +4,9 @@ import { h, clear } from "../ui";
 // containment, top layer, Esc dismissal come from the browser). Light
 // dismiss (click outside) is added with the pointer-position fallback, since
 // closedby="any" is unsupported in WebKit.
-export function Modal(title: string, body: HTMLElement, opts: { wide?: boolean } = {}): { el: HTMLDialogElement; close: () => void } {
+export function Modal(title: string, body: HTMLElement, opts: { wide?: boolean; full?: boolean } = {}): { el: HTMLDialogElement; close: () => void } {
   const dlg = document.createElement("dialog");
-  dlg.className = `modal-sheet ${opts.wide ? "modal-wide" : ""}`;
+  dlg.className = `modal-sheet ${opts.full ? "modal-full" : opts.wide ? "modal-wide" : ""}`;
   dlg.setAttribute("closedby", "any");
 
   const id = `modal-title-${Math.random().toString(36).slice(2, 8)}`;

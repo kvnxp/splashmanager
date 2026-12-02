@@ -415,6 +415,14 @@ body {
 .modal-sheet[open] { display: flex; flex-direction: column; }
 
 .modal-wide { inline-size: min(42rem, 94vw); }
+.modal-full { inline-size: min(92rem, 96vw); max-block-size: 94vh; }
+
+/* Model modal two-column layout (collapses to one on narrow windows) */
+.modal-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 0 1.5rem; align-items: start; }
+.modal-col { min-width: 0; }
+@media (max-width: 64rem) {
+  .modal-cols { grid-template-columns: 1fr; }
+}
 
 .modal-head {
   display: flex;
