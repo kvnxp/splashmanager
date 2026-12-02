@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"splashmanager/apiserver"
@@ -983,6 +984,58 @@ func (a API) ModelCapsBatch() (map[string]ModelCapsEntry, error) {
 		out[m.ID] = entry
 	}
 	return out, nil
+}
+
+// DiskFree returns the free bytes on the volume holding path.
+func (a API) DiskFree(path string) (int64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, err
+	}
+	return int64(st.Bavail) * int64(st.Bsize), nil
+}
+
+// ModelOnDisk walks <folder>/<org>/<repo> and sums the complete files
+// already present (the already-downloaded badge in the download dialog;
+// .part files do not count).
+// OnDiskInfo is what's already downloaded: bytes + complete file count.
+type OnDiskInfo struct {
+	Bytes int64 `json:"bytes"`
+	Files int   `json:"files"`
+}
+
+// ModelOnDisk walks <folder>/<org>/<repo> and sums the complete files
+// already present (the already-downloaded badge in the download dialog;
+// .part files do not count).
+func (a API) ModelOnDisk(provider, repo, destFolder string) (OnDiskInfo, error) {
+	org, name := repo, repo
+	if i := strings.IndexByte(repo, '/'); i >= 0 {
+		org, name = repo[:i], repo[i+1:]
+	}
+	dir := filepath.Join(destFolder, org, name)
+	var info OnDiskInfo
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil // missing dir = nothing on disk
+		}
+		if d.IsDir() || strings.HasSuffix(p, ".part") {
+			return nil
+		}
+		if fi, err := d.Info(); err == nil {
+			info.Bytes += fi.Size()
+			info.Files++
+		}
+		return nil
+	})
+	return info, nil
+}
+
+// OpenURL opens a URL in the system browser (gated-model links).
+func (a API) OpenURL(url string) error {
+	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+		return fmt.Errorf("not an http(s) URL")
+	}
+	return exec.Command("open", url).Start()
 }
 
 // RevealPath shows a file in Finder (macOS open -R).

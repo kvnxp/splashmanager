@@ -2,6 +2,8 @@ package splash
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -36,9 +38,10 @@ const (
 // DownloadFile is one repo file within a job: Size comes from the provider
 // listing, Done tracks downloaded bytes (Done == Size skips the file).
 type DownloadFile struct {
-	Path string `json:"path"`
-	Size int64  `json:"size"`
-	Done int64  `json:"done"`
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	Done   int64  `json:"done"`
+	SHA256 string `json:"sha256,omitempty"` // LFS integrity (HF); "" = size check only
 }
 
 // DownloadJob is one repo download: a selection of files into a library
@@ -213,6 +216,13 @@ func (m *DownloadManager) run(j *DownloadJob, ctx context.Context, cancel contex
 		if f.Size > 0 && f.Done >= f.Size {
 			continue
 		}
+		// a complete file on disk from an earlier run skips traffic
+		if f.Size > 0 {
+			if st, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f.Path))); err == nil && st.Size() == f.Size {
+				m.setProgress(j, i, f.Size)
+				continue
+			}
+		}
 		var lastErr error
 		for attempt := 0; attempt < 3; attempt++ {
 			if attempt > 0 {
@@ -357,7 +367,36 @@ func (m *DownloadManager) downloadFile(ctx context.Context, j *DownloadJob, idx 
 	if err := out.Close(); err != nil {
 		return err
 	}
-	return os.Rename(part, target)
+	if err := os.Rename(part, target); err != nil {
+		return err
+	}
+	// integrity: LFS files carry a sha256 the provider lists — hash the
+	// finished file and delete a mismatch (the retry refetches it)
+	if f.SHA256 != "" {
+		sum, err := fileSHA256(target)
+		if err != nil {
+			return err
+		}
+		if sum != f.SHA256 {
+			_ = os.Remove(target)
+			return fmt.Errorf("sha256 mismatch — corrupt download removed")
+		}
+	}
+	return nil
+}
+
+// fileSHA256 hashes a file with crypto/sha256.
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // setProgress records one file's byte count and persists (throttled by the
@@ -435,7 +474,7 @@ func (m *DownloadManager) Enqueue(provider, repo, destFolder string, paths []str
 		CreatedAt:  time.Now(),
 	}
 	for i, f := range files {
-		j.Files[i] = DownloadFile{Path: f.Path, Size: f.Size}
+		j.Files[i] = DownloadFile{Path: f.Path, Size: f.Size, SHA256: f.SHA256}
 	}
 	m.mu.Lock()
 	m.jobs = append(m.jobs, j)

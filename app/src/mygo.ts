@@ -44,6 +44,8 @@ export interface DownloadFile {
   path: string;
   size: number;
   done: number;
+  /** LFS integrity (HF); "" = size check only */
+  sha256?: string;
 }
 
 /**
@@ -286,6 +288,17 @@ export interface ModelInfo {
   served: boolean;
 }
 
+/**
+ * ModelOnDisk walks <folder>/<org>/<repo> and sums the complete files
+ * already present (the already-downloaded badge in the download dialog;
+ * .part files do not count).
+ * OnDiskInfo is what's already downloaded: bytes + complete file count.
+ */
+export interface OnDiskInfo {
+  bytes: number;
+  files: number;
+}
+
 export interface Override {
   model_id: string;
   flags: Record<string, unknown>;
@@ -311,6 +324,8 @@ export interface ProfileFieldSpec {
 export interface ProviderFile {
   Path: string;
   Size: number;
+  /** LFS oid (HuggingFace); "" = size check only */
+  sha256?: string;
 }
 
 /**
@@ -438,6 +453,8 @@ export const API = {
   deleteModel: bind<[string], void>("API.DeleteModel", (id: string) => [id]),
   /** DeleteProfile removes a profile and its assignments. */
   deleteProfile: bind<[string], void>("API.DeleteProfile", (id: string) => [id]),
+  /** DiskFree returns the free bytes on the volume holding path. */
+  diskFree: bind<[string], number>("API.DiskFree", (path: string) => [path]),
   /**
    * DownloadFiles enqueues a background download of the selected repo files
    * (empty selection = every file) into a configured library folder. Returns
@@ -614,6 +631,12 @@ export const API = {
    * the frontend turns that into the model+context estimate.
    */
   modelMemoryMeta: bind<[string], MemoryMeta>("API.ModelMemoryMeta", (modelID: string) => [modelID]),
+  /**
+   * ModelOnDisk walks <folder>/<org>/<repo> and sums the complete files
+   * already present (the already-downloaded badge in the download dialog;
+   * .part files do not count).
+   */
+  modelOnDisk: bind<[string, string, string], OnDiskInfo>("API.ModelOnDisk", (provider: string, repo: string, destFolder: string) => [provider, repo, destFolder]),
   /** ModelProfiles returns {modelID: profileID} assignments. */
   modelProfiles: bind<[], Record<string, string>>("API.ModelProfiles", () => []),
   /**
@@ -621,6 +644,8 @@ export const API = {
    * steer engine flags at launch).
    */
   modelTypes: bind<[], string[]>("API.ModelTypes", () => []),
+  /** OpenURL opens a URL in the system browser (gated-model links). */
+  openURL: bind<[string], void>("API.OpenURL", (url: string) => [url]),
   /**
    * PickFolder opens the native folder picker and returns the path ("" when
    * canceled).

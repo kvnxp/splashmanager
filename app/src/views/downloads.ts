@@ -127,6 +127,12 @@ function jobsSection(jobs: DownloadJob[], speeds: Map<string, number | null>): H
     if (j.status === "failed" || j.status === "cancelled") {
       actions.append(btn("Retry", "", async () => { await API.retryDownload(j.id); }));
       actions.append(btn("Clear", "", async () => { await API.clearDownload(j.id); }));
+      if (j.status === "failed") {
+        const url = j.provider === "modelscope"
+          ? `https://modelscope.cn/models/${j.repo}`
+          : `https://huggingface.co/${j.repo}`;
+        actions.append(h("button", { class: "btn", title: "Open the repo in the browser", onclick: () => { API.openURL(url).catch((e) => alert(String(e))); } }, "Open ↗"));
+      }
     }
     if (j.status === "done") {
       actions.append(btn("Delete", "btn-danger", async () => { await API.deleteDownload(j.id, true); Toast("Model deleted"); }));
@@ -402,10 +408,14 @@ async function openRepoDetail(tab: TabID, repo: string) {
   for (const g of groups) addFiles(g.files, g.key === reco);
 
   const totalBox = h("div", { class: "muted", style: "font-size:0.8rem;margin-top:6px" });
+  let free = 0;
+  let onDisk = { bytes: 0, files: 0 };
   const refreshTotal = () => {
     let n = 0;
     for (const f of files) if (chosen.has(f.Path)) n += f.Size;
-    totalBox.textContent = `${chosen.size} file${chosen.size === 1 ? "" : "s"} selected · ${bytes(n)}`;
+    totalBox.textContent = `${chosen.size} file${chosen.size === 1 ? "" : "s"} selected · ${bytes(n)}`
+      + (free > 0 ? ` · free ${bytes(free)}` : "")
+      + (onDisk.files > 0 ? ` · already on disk: ${onDisk.files} file${onDisk.files === 1 ? "" : "s"} (${bytes(onDisk.bytes)})` : "");
   };
 
   const rows: HTMLElement[] = [];
@@ -458,6 +468,18 @@ async function openRepoDetail(tab: TabID, repo: string) {
   ) as HTMLSelectElement;
   const def = folders.find((f) => f.default) ?? folders[0];
   if (def) destSel.value = def.path;
+  const refreshDisk = async () => {
+    if (!destSel.value) return;
+    try {
+      [free, onDisk] = await Promise.all([
+        API.diskFree(destSel.value).catch(() => 0),
+        API.modelOnDisk(provider, repo, destSel.value).catch(() => ({ bytes: 0, files: 0 })),
+      ]);
+      refreshTotal();
+    } catch { /* keep the selection line as-is */ }
+  };
+  void refreshDisk();
+  destSel.onchange = () => { void refreshDisk(); };
   if (folders.length === 0) {
     destSel.disabled = true;
   }

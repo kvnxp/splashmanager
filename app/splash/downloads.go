@@ -332,8 +332,9 @@ func (a API) ListModelScopeModels(search string, sort string, page int) (Provide
 
 // ProviderFile is one file inside a provider model repo.
 type ProviderFile struct {
-	Path string `json:"Path"`
-	Size int64  `json:"Size"`
+	Path   string `json:"Path"`
+	Size   int64  `json:"Size"`
+	SHA256 string `json:"sha256,omitempty"` // LFS oid (HuggingFace); "" = size check only
 }
 
 // ListProviderFiles returns the files of one provider model repo (only
@@ -423,6 +424,9 @@ func listProviderFiles(provider string, repo string, token string) ([]ProviderFi
 			Type string `json:"type"`
 			Size int64  `json:"size"`
 			Path string `json:"path"`
+			LFS  struct {
+				OID string `json:"oid"` // sha256 of the LFS object
+			} `json:"lfs"`
 		}
 		url := fmt.Sprintf("%s/models/%s/tree/main?recursive=true", hfModelURL, repo)
 		if err := providerGet(context.Background(), url, token, &raw); err != nil {
@@ -433,7 +437,7 @@ func listProviderFiles(provider string, repo string, token string) ([]ProviderFi
 			if f.Type != "file" {
 				continue
 			}
-			out = append(out, ProviderFile{Path: f.Path, Size: f.Size})
+			out = append(out, ProviderFile{Path: f.Path, Size: f.Size, SHA256: f.LFS.OID})
 		}
 		return out, nil
 	case "modelscope":

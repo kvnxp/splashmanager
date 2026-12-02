@@ -620,3 +620,99 @@ func TestPreflightDisk(t *testing.T) {
 		t.Fatalf("tiny need must pass: %v", err)
 	}
 }
+
+// TestDownloadSkipsCompleteFiles: a full file on disk from an earlier run
+// (no queue state) skips the transfer entirely — the content must survive.
+func TestDownloadSkipsCompleteFiles(t *testing.T) {
+	var fetches int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/"):
+			w.Write([]byte(`[{"type":"file","size":5,"path":"a.txt"}]`))
+		case r.URL.Path == "/owner/repo/resolve/main/a.txt":
+			fetches++
+			w.Write([]byte("hello"))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	oldHF, oldMS := hfModelURL, msModelURL
+	oldFileHF, oldFileMS := hfFileURL, msFileURL
+	hfModelURL, msModelURL, hfFileURL, msFileURL = srv.URL, srv.URL, srv.URL, srv.URL
+	defer func() { hfModelURL, msModelURL, hfFileURL, msFileURL = oldHF, oldMS, oldFileHF, oldFileMS }()
+	api := newEngineTestService(t)
+	dest := t.TempDir()
+	if _, err := api.AddFolder(dest); err != nil {
+		t.Fatal(err)
+	}
+	// stage the complete file as if a previous run finished
+	if err := os.MkdirAll(filepath.Join(dest, "owner", "repo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "owner", "repo", "a.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, api, id, DLDone, 5*time.Second)
+	if fetches != 0 {
+		t.Fatalf("complete file must skip the transfer, got %d fetches", fetches)
+	}
+	b, err := os.ReadFile(filepath.Join(dest, "owner", "repo", "a.txt"))
+	if err != nil || string(b) != "hello" {
+		t.Fatalf("file untouched: %q %v", b, err)
+	}
+}
+
+// TestDownloadSHA256: an LFS sha256 mismatch deletes the corrupt file and
+// fails the job; a matching hash completes.
+func TestDownloadSHA256(t *testing.T) {
+	// sha256("hello") = 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+	const goodSHA = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+	for _, tc := range []struct {
+		sha  string
+		want string
+	}{{goodSHA, DLDone}, {"deadbeef", DLFailed}} {
+		oldHF, oldMS := hfModelURL, msModelURL
+		oldFileHF, oldFileMS := hfFileURL, msFileURL
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/models/owner/repo/tree/"):
+				w.Write([]byte(`[{"type":"file","size":5,"path":"a.txt","lfs":{"oid":"` + tc.sha + `","size":5}}]`))
+			case r.URL.Path == "/owner/repo/resolve/main/a.txt":
+				w.Write([]byte("hello"))
+			default:
+				http.Error(w, "not found", http.StatusNotFound)
+			}
+		}))
+		hfModelURL, msModelURL, hfFileURL, msFileURL = srv.URL, srv.URL, srv.URL, srv.URL
+		defer func() { hfModelURL, msModelURL, hfFileURL, msFileURL = oldHF, oldMS, oldFileHF, oldFileMS }()
+		api := newEngineTestService(t)
+		dest := t.TempDir()
+		if _, err := api.AddFolder(dest); err != nil {
+			t.Fatal(err)
+		}
+		id, err := api.DownloadFiles("huggingface", "owner/repo", dest, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := waitFor(t, api, id, tc.want, 5*time.Second)
+		if tc.want == DLFailed {
+			if !strings.Contains(j.Error, "sha256 mismatch") {
+				t.Fatalf("mismatch error text: %q", j.Error)
+			}
+			if _, err := os.Stat(filepath.Join(dest, "owner", "repo", "a.txt")); !os.IsNotExist(err) {
+				t.Fatal("corrupt file must be removed")
+			}
+		} else {
+			b, err := os.ReadFile(filepath.Join(dest, "owner", "repo", "a.txt"))
+			if err != nil || string(b) != "hello" {
+				t.Fatalf("verified file: %q %v", b, err)
+			}
+		}
+		srv.Close()
+	}
+}
