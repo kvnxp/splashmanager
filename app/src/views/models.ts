@@ -789,7 +789,7 @@ async function detailModal(m: Model) {
   // selected; sequences: mlx-serve serves GGUF over 4 llama.cpp sequences,
   // everything else starts at 1.
   let memMeta: MemoryMeta | null = null;
-  const estimateLine = h("div", { class: "muted", style: "font-size:0.75rem;margin-top:4px" });
+  const estimateLine = h("div", { class: "muted", style: "font-size:0.6875rem;margin-top:2px;line-height:1.35" });
   const GB = (n: number) => `${(n / 1073741824).toFixed(1)} GB`;
   const kvBytesPerElem = () => {
     if (effEngine() === "splash") {
@@ -835,17 +835,17 @@ async function detailModal(m: Model) {
       color =
         (meta.weights_bytes > ceiling * 0.9 || kv > meta.ram_bytes * 0.9) ? "var(--error)"
         : (meta.weights_bytes > ceiling * 0.8 || kv > meta.ram_bytes * 0.8) ? "var(--warn)" : "";
-      estimateLine.textContent = `≈ ${GB(meta.weights_bytes)} modelo + ${GB(kv)} contexto${seqNote} en CPU = ${GB(total)} total de ${GB(ceiling)} GPU + ${GB(meta.ram_bytes)} RAM`;
+      estimateLine.textContent = `≈ ${GB(meta.weights_bytes)} modelo + ${GB(kv)} KV${seqNote} en CPU = ${GB(total)} de ${GB(ceiling)} GPU + ${GB(meta.ram_bytes)} RAM`;
     } else {
       color =
         ceiling > 0 && total > ceiling * 0.9 ? "var(--error)"
         : ceiling > 0 && total > ceiling * 0.8 ? "var(--warn)" : "";
-      estimateLine.textContent = `≈ ${GB(meta.weights_bytes)} modelo + ${GB(kv)} contexto${seqNote} = ${GB(total)} de ${GB(ceiling)} útiles (${GB(meta.ram_bytes)} RAM)`;
+      estimateLine.textContent = `≈ ${GB(meta.weights_bytes)} modelo + ${GB(kv)} KV${seqNote} = ${GB(total)} / ${GB(ceiling)} GPU (${GB(meta.ram_bytes)} RAM)`;
     }
-    // llama.cpp silently ignores a KV quant without Flash Attention — say so
-    if (effEngine() === "llama-cpp" && (kvQuant.read() === "4" || kvQuant.read() === "8") && llamaFlashAttn.read() !== "on") {
-      estimateLine.textContent += " · la quant de KV requiere Flash Attention On";
-      if (!color) color = "var(--warn)";
+    // llama.cpp ignores a KV quant when Flash Attention is explicitly off
+    // (Auto lets the engine decide) — informational, no color change
+    if (effEngine() === "llama-cpp" && (kvQuant.read() === "4" || kvQuant.read() === "8") && llamaFlashAttn.read() === "off") {
+      estimateLine.textContent += " · con FA Off la quant de KV se ignora";
     }
     estimateLine.style.color = color;
   };
