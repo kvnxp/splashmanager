@@ -233,6 +233,10 @@ func TestLaunchLlamaCppFlags(t *testing.T) {
 		"llama_mmproj":              "/models/vision.mmproj",
 		"llama_kv_offload":          "off",
 		"llama_threads_batch":       "8",
+		"llama_swa_checkpoints":     "16",
+		"llama_defrag_thold":        "0.3",
+		"llama_cache_reuse":         "128",
+		"llama_ctx_checkpoints":     "8",
 	})
 	for _, want := range []string{
 		"--host 127.0.0.1 --port 8000 --metrics --no-webui --model " + filepath.Join(gguf, "m.gguf") + " --alias m",
@@ -257,6 +261,10 @@ func TestLaunchLlamaCppFlags(t *testing.T) {
 		"--mmproj /models/vision.mmproj",
 		"-nkvo",
 		"-tb 8",
+		"--swa-checkpoints 16",
+		"--defrag-thold 0.3",
+		"--cache-reuse 128",
+		"--ctx-checkpoints 8",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %q", want, got)

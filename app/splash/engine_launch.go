@@ -275,6 +275,18 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 	if v := ovr("llama_threads_batch"); v != "" {
 		args = append(args, "-tb", v)
 	}
+	if v := ovr("llama_swa_checkpoints"); v != "" {
+		args = append(args, "--swa-checkpoints", v)
+	}
+	if v := ovr("llama_defrag_thold"); v != "" {
+		args = append(args, "--defrag-thold", v)
+	}
+	if v := ovr("llama_cache_reuse"); v != "" {
+		args = append(args, "--cache-reuse", v)
+	}
+	if v := ovr("llama_ctx_checkpoints"); v != "" {
+		args = append(args, "--ctx-checkpoints", v)
+	}
 	if v := ovr("llama_api_key"); v != "" {
 		args = append(args, "--api-key", v)
 	}
