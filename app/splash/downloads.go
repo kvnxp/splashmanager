@@ -345,6 +345,188 @@ func (a API) ListProviderFiles(provider string, repo string, revision string) ([
 	return listProviderFiles(provider, repo, revision, tok)
 }
 
+// ModelInfoCard is the download page's model summary: what the provider
+// pages show next to the download button.
+type ModelInfoCard struct {
+	Provider     string   `json:"provider"`
+	Repo         string   `json:"repo"`
+	Params       string   `json:"params"` // "20.9B", "" when the provider does not report it
+	Pipeline     string   `json:"pipeline"`
+	Tags         []string `json:"tags"`
+	Features     []string `json:"features"` // Tool use / Vision / Video / Speech…
+	Downloads    int64    `json:"downloads"`
+	Likes        int64    `json:"likes"`
+	LastModified string   `json:"last_modified"`
+	Readme       string   `json:"readme"` // plain text, trimmed
+	PageURL      string   `json:"page_url"`
+}
+
+// featureBadges maps a provider's pipeline/tags onto the feature badges
+// the download pages list. Only features the provider actually reports.
+func featureBadges(pipeline string, tags []string) []string {
+	has := func(sub string) bool {
+		for _, t := range tags {
+			if strings.Contains(strings.ToLower(t), sub) {
+				return true
+			}
+		}
+		return false
+	}
+	var out []string
+	add := func(f string) {
+		for _, o := range out {
+			if o == f {
+				return
+			}
+		}
+		out = append(out, f)
+	}
+	switch pipeline {
+	case "text-generation", "text2text-generation":
+		add("Text generation")
+	case "image-text-to-text", "image-to-image", "any-to-any":
+		add("Vision")
+		if pipeline == "image-text-to-text" {
+			add("Text generation")
+		}
+	case "video-to-video", "image-to-video":
+		add("Video")
+	case "text-to-speech", "text-to-audio":
+		add("Speech")
+	case "text-ranking":
+		add("Reranking")
+	case "text-embedding", "feature-extraction":
+		add("Embeddings")
+	}
+	if has("tools") || has("tool-use") || has("tool_use") {
+		add("Tool use")
+	}
+	if has("vision") || has("multimodal") {
+		add("Vision")
+	}
+	if has("video") {
+		add("Video")
+	}
+	return out
+}
+
+// humanParams formats a parameter count the way the download pages do
+// (2B, 20.9B, 1.2T).
+func humanParams(n float64) string {
+	switch {
+	case n >= 1e12:
+		return fmt.Sprintf("%.1fT", n/1e12)
+	case n >= 1e9:
+		if n >= 1e10 {
+			return fmt.Sprintf("%.1fB", n/1e9)
+		}
+		return fmt.Sprintf("%.1fB", n/1e9)
+	case n >= 1e6:
+		return fmt.Sprintf("%dM", int(n/1e6))
+	default:
+		return ""
+	}
+}
+
+// trimReadme keeps the plain-text README readable without rendering markdown.
+func trimReadme(text string, max int) string {
+	text = strings.ToValidUTF8(text, "")
+	text = strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
+	if len(text) > max {
+		if i := strings.LastIndex(text[:max], "\n"); i > max/2 {
+			max = i
+		}
+		text = text[:max] + "\n\n… (full README on the model page)"
+	}
+	return text
+}
+
+// ModelInfoCard fetches a provider model's page summary. HuggingFace: one
+// detail call + the raw README. ModelScope: best-effort — its detail
+// fields vary, so absent data stays empty (never invented).
+func (a API) ModelInfoCard(provider string, repo string, revision string) (ModelInfoCard, error) {
+	keys := a.downloadKeys()
+	out := ModelInfoCard{Provider: provider, Repo: repo}
+	ctx := context.Background()
+	rev := revision
+	if rev == "" {
+		rev = "main"
+		if provider == "modelscope" {
+			rev = "master"
+		}
+	}
+	switch provider {
+	case "huggingface":
+		var raw struct {
+			ModelID      string   `json:"modelId"`
+			Tags         []string `json:"tags"`
+			Pipeline     string   `json:"pipeline_tag"`
+			Downloads    int64    `json:"downloads"`
+			Likes        int64    `json:"likes"`
+			LastModified string   `json:"lastModified"`
+			Safetensors  *struct {
+				Total float64 `json:"total"`
+			} `json:"safetensors"`
+			GGUF *struct {
+				Total float64 `json:"total"`
+			} `json:"gguf"`
+		}
+		if err := providerGet(ctx, fmt.Sprintf("%s/%s", hfModelURL, repo), keys.HF, &raw); err != nil {
+			return out, err
+		}
+		out.Pipeline = raw.Pipeline
+		out.Tags = raw.Tags
+		out.Features = featureBadges(raw.Pipeline, raw.Tags)
+		out.Downloads, out.Likes, out.LastModified = raw.Downloads, raw.Likes, raw.LastModified
+		switch {
+		case raw.Safetensors != nil && raw.Safetensors.Total > 0:
+			out.Params = humanParams(raw.Safetensors.Total)
+		case raw.GGUF != nil && raw.GGUF.Total > 0:
+			out.Params = humanParams(raw.GGUF.Total)
+		}
+		out.PageURL = "https://huggingface.co/" + repo
+		body, header, err := providerGetRaw(ctx, fmt.Sprintf("%s/%s/raw/%s/README.md", hfFileURL, repo, url.PathEscape(rev)), keys.HF)
+		if err == nil {
+			out.Readme = trimReadme(string(body), 4000)
+		}
+		_ = header
+		return out, nil
+	case "modelscope":
+		out.PageURL = "https://modelscope.cn/models/" + repo
+		var raw struct {
+			Code int            `json:"Code"`
+			Data map[string]any `json:"Data"`
+		}
+		if err := providerGet(ctx, fmt.Sprintf("%s/api/v1/models/%s", msFileURL, repo), keys.ModelScope, &raw); err != nil {
+			return out, err
+		}
+		if raw.Code == 200 && raw.Data != nil {
+			if tags, ok := raw.Data["Tags"].([]any); ok {
+				for _, t := range tags {
+					if ts, ok := t.(string); ok && ts != "" {
+						out.Tags = append(out.Tags, ts)
+					}
+				}
+				out.Features = featureBadges("", out.Tags)
+			}
+			if dl, ok := raw.Data["Downloads"].(float64); ok {
+				out.Downloads = int64(dl)
+			}
+			if p, ok := raw.Data["Params"].(float64); ok && p > 0 {
+				out.Params = humanParams(p)
+			}
+		}
+		body, header, err := providerGetRaw(ctx, fmt.Sprintf("%s/api/v1/models/%s/repo?Revision=%s&FilePath=README.md", msFileURL, repo, url.QueryEscape(rev)), keys.ModelScope)
+		if err == nil {
+			out.Readme = trimReadme(string(body), 4000)
+		}
+		_ = header
+		return out, nil
+	default:
+		return out, fmt.Errorf("unknown provider: %s", provider)
+	}
+}
+
 // DownloadFiles enqueues a background download of the selected repo files
 // (empty selection = every file) into a configured library folder. Returns
 // the job id; progress rides API.Downloads.

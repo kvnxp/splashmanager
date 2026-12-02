@@ -752,3 +752,47 @@ func TestDownloadRevision(t *testing.T) {
 		t.Fatalf("revision paths: tree=%q file=%q", treePath, filePath)
 	}
 }
+
+// TestModelInfoCard: the HF detail call yields params/tags/features and a
+// trimmed README; unknown data stays empty (never invented).
+func TestModelInfoCard(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/org/repo":
+			w.Write([]byte(`{"modelId":"org/repo","tags":["text-generation","tools","vision"],"pipeline_tag":"image-text-to-text","downloads":1234,"likes":56,"lastModified":"2026-01-02","safetensors":{"total":20914757184}}`))
+		case r.URL.Path == "/org/repo/raw/main/README.md":
+			w.Write([]byte("# A model\n\nLine one.\nLine two.\n" + strings.Repeat("filler ", 900)))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	oldHF, oldFileHF := hfModelURL, hfFileURL
+	hfModelURL, hfFileURL = srv.URL, srv.URL
+	defer func() { hfModelURL, hfFileURL = oldHF, oldFileHF }()
+	api := newEngineTestService(t)
+	card, err := api.ModelInfoCard("huggingface", "org/repo", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if card.Params != "20.9B" {
+		t.Errorf("params: %q", card.Params)
+	}
+	if card.Pipeline != "image-text-to-text" {
+		t.Errorf("pipeline: %q", card.Pipeline)
+	}
+	feats := strings.Join(card.Features, ",")
+	if !strings.Contains(feats, "Vision") || !strings.Contains(feats, "Tool use") {
+		t.Errorf("features: %v", card.Features)
+	}
+	if !strings.HasPrefix(card.Readme, "# A model") || !strings.Contains(card.Readme, "full README on the model page") {
+		t.Errorf("readme trimmed wrong: %.120s", card.Readme)
+	}
+	if card.PageURL != "https://huggingface.co/org/repo" {
+		t.Errorf("page url: %q", card.PageURL)
+	}
+	// missing detail endpoint → the error surfaces
+	if _, err := api.ModelInfoCard("huggingface", "missing/repo", "main"); err == nil {
+		t.Fatal("missing repo must error")
+	}
+}

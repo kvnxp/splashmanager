@@ -291,6 +291,27 @@ export interface ModelInfo {
 }
 
 /**
+ * ModelInfoCard is the download page's model summary: what the provider
+ * pages show next to the download button.
+ */
+export interface ModelInfoCard {
+  provider: string;
+  repo: string;
+  /** "20.9B", "" when the provider does not report it */
+  params: string;
+  pipeline: string;
+  tags: string[];
+  /** Tool use / Vision / Video / Speech… */
+  features: string[];
+  downloads: number;
+  likes: number;
+  last_modified: string;
+  /** plain text, trimmed */
+  readme: string;
+  page_url: string;
+}
+
+/**
  * ModelOnDisk walks <folder>/<org>/<repo> and sums the complete files
  * already present (the already-downloaded badge in the download dialog;
  * .part files do not count).
@@ -660,6 +681,12 @@ export const API = {
    * call — the model list renders an icon per row.
    */
   modelCapsBatch: bind<[], Record<string, ModelCapsEntry>>("API.ModelCapsBatch", () => []),
+  /**
+   * ModelInfoCard fetches a provider model's page summary. HuggingFace: one
+   * detail call + the raw README. ModelScope: best-effort — its detail
+   * fields vary, so absent data stays empty (never invented).
+   */
+  modelInfoCard: bind<[string, string, string], ModelInfoCard>("API.ModelInfoCard", (provider: string, repo: string, revision: string) => [provider, repo, revision]),
   /**
    * ModelMemoryMeta returns one model's architecture geometry (from the scan:
    * the GGUF header or the MLX config.json) plus the Mac's physical RAM —

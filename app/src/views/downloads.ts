@@ -4,6 +4,8 @@ import { Toast } from "../components/toast";
 import { API } from "../mygo";
 import type { DownloadFile, DownloadJob, Folder, ModelEntry, ProviderFile, ProviderList } from "../mygo";
 import { bytes, num, pct } from "../format";
+import { Badge } from "../components/badge";
+import type { ModelInfoCard } from "../mygo";
 
 // compact renders a count for the row's side cell: 159.9M / 12.3K.
 function compact(n: number): string {
@@ -250,6 +252,14 @@ export function DownloadView(): HTMLElement {
             m.sub ? h("div", { class: "model-sub muted" }, m.sub) : null),
           h("div", { class: "model-side muted" },
             [m.downloads > 0 ? `${compact(m.downloads)} downloads` : null, m.size > 0 ? bytes(m.size) : null].filter((x) => x !== null).join(" · ")),
+          (() => {
+            const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+            svg.setAttribute("viewBox", "0 0 16 16");
+            svg.setAttribute("class", "btn-svg");
+            svg.innerHTML = '<path d="M8 2.2v7"/><path d="M5.2 6.6 8 9.4l2.8-2.8"/><path d="M3.2 13.6h9.6"/>';
+            const b = h("button", { class: "btn btn-ghost", style: "padding:4px 6px", title: "Download", "aria-label": `Download ${m.id}`, onclick: (ev: Event) => { ev.stopPropagation(); void openRepoDetail(tab, m.id); } }, svg);
+            return b;
+          })(),
         ),
       ),
     );
@@ -386,8 +396,13 @@ async function openRepoDetail(tab: TabID, repo: string, revision = "") {
   if (!revision) revision = tab === "hf" ? "main" : "master";
   let files: ProviderFile[];
   let folders: Folder[];
+  let card: ModelInfoCard | null = null;
   try {
-    [files, folders] = await Promise.all([API.listProviderFiles(provider, repo, revision), API.folders().then((fs) => fs ?? [])]);
+    [files, folders, card] = await Promise.all([
+      API.listProviderFiles(provider, repo, revision),
+      API.folders().then((fs) => fs ?? []),
+      API.modelInfoCard(provider, repo, revision).catch(() => null),
+    ]);
   } catch (e) {
     alert(`Could not list ${repo}: ${e}`);
     return;
@@ -411,7 +426,7 @@ async function openRepoDetail(tab: TabID, repo: string, revision = "") {
   const totalBox = h("div", { class: "muted", style: "font-size:0.8rem;margin-top:6px" });
   let free = 0;
   let onDisk = { bytes: 0, files: 0 };
-  const refreshTotal = () => {
+  let refreshTotal = () => {
     let n = 0;
     for (const f of files) if (chosen.has(f.Path)) n += f.Size;
     totalBox.textContent = `${chosen.size} file${chosen.size === 1 ? "" : "s"} selected · ${bytes(n)}`
@@ -506,10 +521,33 @@ async function openRepoDetail(tab: TabID, repo: string, revision = "") {
         alert(String(e));
       }
     },
-  }, "Download");
+  }) as HTMLButtonElement;
 
-  const body = h("div", {},
-    h("p", { class: "muted", style: "margin-top:0" }, repo),
+  // ---- modal: subtitle badges + Info/Files tabs + footer ----
+  const subtitle = h("div", { class: "row", style: "gap:4px;flex-wrap:wrap;margin-bottom:10px" });
+  const badge = (label: string, title = "") => {
+    const b = Badge(label, "neutral");
+    b.style.whiteSpace = "nowrap";
+    if (title) b.title = title;
+    return b;
+  };
+  const repoSize = files.reduce((a, f) => a + f.Size, 0);
+  if (card && card.params) subtitle.append(badge(card.params, "parameters"));
+  subtitle.append(badge(bytes(repoSize), "full repo at this revision"));
+  if (card && card.pipeline) subtitle.append(badge(card.pipeline, "task"));
+  for (const t of (card?.tags ?? []).slice(0, 5)) subtitle.append(badge(t));
+  for (const f of card?.features ?? []) {
+    const fb = Badge(f, "ok");
+    fb.style.whiteSpace = "nowrap";
+    subtitle.append(fb);
+  }
+  const infoTab = h("div", { style: "display:none" },
+    card && card.readme
+      ? h("pre", { style: "white-space:pre-wrap;font-size:0.75rem;max-height:40vh;overflow-y:auto;margin:0;font-family:inherit" }, card.readme)
+      : h("div", { class: "placeholder" }, card ? "This model has no README." : "Model page info unavailable."),
+    card ? h("p", { class: "muted", style: "font-size:0.7rem;margin:8px 0 0" },
+      `${num(card.downloads)} downloads · ${num(card.likes)} likes${card.last_modified ? " · updated " + card.last_modified.slice(0, 10) : ""}`) : null);
+  const filesTab = h("div", {},
     h("div", { class: "model-list", style: "max-height:40vh;overflow-y:auto;border:1px solid color-mix(in srgb, var(--fg) 12%, transparent);border-radius:8px" }, ...rows),
     totalBox,
     h("div", { class: "setting-row", style: "margin-top:12px" },
@@ -526,9 +564,36 @@ async function openRepoDetail(tab: TabID, repo: string, revision = "") {
           ? "No model folders configured — add one in Models first."
           : "Files land in <folder>/<org>/<repo>; the library rescans when the download finishes.")),
       destSel),
-    h("div", { class: "row", style: "margin-top:14px" }, startBtn),
   );
+  const tabsRow = h("div", { class: "tabs", role: "tablist", style: "margin-bottom:10px" });
+  const mkTab = (label: string, showEl: HTMLElement, hideEl: HTMLElement) =>
+    h("button", { class: "tab", role: "tab", onclick: (ev: Event) => {
+      for (const b of tabsRow.children) (b as HTMLElement).classList.remove("tab-active");
+      (ev.currentTarget as HTMLElement).classList.add("tab-active");
+      showEl.style.display = "";
+      hideEl.style.display = "none";
+    } }, label);
+  tabsRow.append(mkTab("Files", filesTab, infoTab), mkTab("Info", infoTab, filesTab));
+  (tabsRow.children[0] as HTMLElement).classList.add("tab-active");
+
+  const body = h("div", {}, subtitle, tabsRow, filesTab, infoTab);
   refreshTotal();
-  const m = Modal(`Download ${repo}`, body, { wide: true });
+  refreshTotal = (() => {
+    const orig = refreshTotal;
+    return () => {
+      orig();
+      let n = 0;
+      for (const f of files) if (chosen.has(f.Path)) n += f.Size;
+      startBtn.textContent = n > 0 ? `Download · ${bytes(n)}` : "Download";
+    };
+  })();
+  refreshTotal();
+  const m = Modal(repo, body, { full: true });
+  m.el.append(h("div", { class: "modal-foot" },
+    h("a", { href: card?.page_url ?? "#", target: "_blank", rel: "noopener", class: "muted", style: "font-size:0.75rem;margin-right:auto" },
+      "Model page ↗"),
+    h("button", { class: "btn", onclick: () => m.close() }, "Cancel"),
+    startBtn,
+  ));
   return m;
 }
