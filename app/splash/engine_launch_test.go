@@ -41,6 +41,7 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 		"max_resident_mem":     "24GB",
 		"warmup":               "full",
 		"prefill_chunk":        "2048",
+		"ple_gpu":              "on",
 		"timeout":              "0",
 		"log_level":            "debug",
 		"max_resident_models":  "2",
@@ -66,6 +67,7 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 		"--max-resident-mem 24GB",
 		"--warmup-full",
 		"--prefill-chunk 2048",
+		"--ple-gpu",
 		"--timeout 0",
 		"--log-level debug",
 		"--max-resident-models 2",
@@ -117,9 +119,12 @@ func TestLaunchEngineMLXServeDefaultsOmit(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "mlx-serve")
 	plan := launchMLXServe(bin, "/models/x", "mlx", map[string]any{
 		"idle_release": "off",
-	}, nil, 8000)
+	}, map[string]string{
+		"prefill_chunk": "4096",
+		"ple_gpu":       "on",
+	}, 8000)
 	joined := strings.Join(plan.Args, " ")
-	for _, banned := range []string{"--idle-evict-secs", "--drafter", "--kv-quant", "--kv-attn-mode", "--engine", "--embedding-max-length", "--no-vision", "--ctx-size", "--os-reserve-gib", "--skip-mem-preflight", "--max-resident-mem", "--wired-margin-gib", "--warmup-full", "--no-warmup-eager", "--prefill-chunk", "--timeout", "--log-level", "--max-resident-models", "--prefix-cache-entries"} {
+	for _, banned := range []string{"--idle-evict-secs", "--drafter", "--kv-quant", "--kv-attn-mode", "--engine", "--embedding-max-length", "--no-vision", "--ctx-size", "--os-reserve-gib", "--skip-mem-preflight", "--max-resident-mem", "--wired-margin-gib", "--warmup-full", "--no-warmup-eager", "--prefill-chunk", "--ple-gpu", "--timeout", "--log-level", "--max-resident-models", "--prefix-cache-entries"} {
 		if strings.Contains(joined, banned) {
 			t.Errorf("default must omit %s: %q", banned, joined)
 		}

@@ -83,6 +83,16 @@ const providerLimit = 50
 
 var providerHTTP = &http.Client{Timeout: 20 * time.Second}
 
+// File downloads may run for minutes or hours. Client.Timeout is a total
+// request budget (headers + body), so it must not apply to large model files.
+// Only the wait for response headers is bounded; cancellation remains handled
+// by the job context.
+var providerDownloadHTTP = func() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = 30 * time.Second
+	return &http.Client{Transport: tr}
+}()
+
 // providerGet fetches a provider endpoint with an optional Bearer token and
 // unmarshals the 200 body into out.
 func providerGet(ctx context.Context, rawURL, token string, out any) error {

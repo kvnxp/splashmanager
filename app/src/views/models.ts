@@ -570,6 +570,11 @@ async function detailModal(m: Model) {
     { value: "ds4", label: "ds4" },
     { value: "llama", label: "llama.cpp" },
   ], "", true, "Auto · Default");
+  const prefillChunk = choiceField(flags.prefill_chunk, [], "e.g. 2048", true, "Engine default");
+  const pleGpu = choiceField(flags.ple_gpu, [
+    { value: "on", label: "On" },
+    { value: "off", label: "Off" },
+  ], "", true, "Engine default");
   // llama.cpp parallel sequences — the KV is allocated per sequence, so
   // this is the big memory lever for GGUF models on llama.cpp
   const llamaParallel = choiceField(flags.llama_parallel, [
@@ -653,6 +658,8 @@ async function detailModal(m: Model) {
     set("kv_attn_mode", kvAttnMode.read());
     set("embedding_max_length", embeddingMaxLength.read());
     set("gguf_engine", ggufEngine.read());
+    set("prefill_chunk", prefillChunk.read());
+    set("ple_gpu", pleGpu.read());
     set("llama_parallel", llamaParallel.read());
     set("llama_flash_attn", llamaFlashAttn.read());
     set("llama_swa_full", llamaSwaFull.read());
@@ -704,6 +711,7 @@ async function detailModal(m: Model) {
     ["state_format", stateFormat], ["expert_memory", expert], ["ple_memory", ple],
     ["kv_quant", kvQuant], ["kv_attn_mode", kvAttnMode],
     ["embedding_max_length", embeddingMaxLength], ["gguf_engine", ggufEngine],
+    ["prefill_chunk", prefillChunk], ["ple_gpu", pleGpu],
     ["llama_parallel", llamaParallel],
     ["llama_flash_attn", llamaFlashAttn],
     ["llama_swa_full", llamaSwaFull],
@@ -1017,6 +1025,8 @@ async function detailModal(m: Model) {
       h("dt", { "data-field": "kv_quant" }, "KV cache", infoTip("KV cache (MLX-serve)", "KV cache quantization — 4-bit and 8-bit shrink the cache. MLX-serve-only: Splash quantizes with 8-bit/bf16 instead. For GGUF models it maps to the embedded llama.cpp KV quant.")), h("dd", { "data-field": "kv_quant" }, kvQuant.input),
       h("dt", { "data-field": "kv_attn_mode" }, "KV attention path", infoTip("KV attention path", "Read path for quantized KV — Dense reads it dense, Fused fuses the projections. Only applies with 4-bit/8-bit quantization.")), h("dd", { "data-field": "kv_attn_mode" }, kvAttnMode.input),
       h("dt", { "data-field": "embedding_max_length" }, "Embedding max length", infoTip("Embedding max length", "Per-input token ceiling for /v1/embeddings — inputs over it answer 400, no truncation. Embeddings-type models only.")), h("dd", { "data-field": "embedding_max_length" }, embeddingMaxLength.input),
+      h("dt", { "data-field": "prefill_chunk" }, "Prefill chunk", infoTip("Prefill chunk", "Maximum tokens processed in each prefill batch for this model (--prefill-chunk). Smaller values reduce temporary compute memory.")), h("dd", { "data-field": "prefill_chunk" }, prefillChunk.input),
+      h("dt", { "data-field": "ple_gpu" }, "PLE on GPU", infoTip("PLE on GPU", "Run this model's PLE path on the GPU (--ple-gpu). Engine default is used when this field is empty.")), h("dd", { "data-field": "ple_gpu" }, pleGpu.input),
       h("dt", { "data-field": "llama_runner" }, "llama.cpp runner", infoTip("llama.cpp runner", "Choose a custom imported llama.cpp build by tag. Default uses the general llama.cpp runner setting.")), h("dd", { "data-field": "llama_runner" }, llamaRunner.input),
       h("dt", { "data-field": "llama_parallel" }, "Parallel sequences", infoTip("Parallel sequences", "llama.cpp decodes up to N requests together — each holds a FULL context of KV from load. 1 = lowest memory (the default); raising it multiplies the KV cost. llama.cpp only.")), h("dd", { "data-field": "llama_parallel" }, llamaParallel.input),
       h("dt", { "data-field": "llama_flash_attn" }, "Flash Attention", infoTip("Flash Attention", "llama.cpp Flash Attention (-fa). Auto lets the engine decide; several models require On to quantize the KV cache. llama.cpp only.")), h("dd", { "data-field": "llama_flash_attn" }, llamaFlashAttn.input),
@@ -1102,6 +1112,8 @@ async function detailModal(m: Model) {
     show("model_type", mlx);
     show("embedding_max_length", mlx && mtype.read() === "embeddings");
     show("gguf_engine", mlx && m.format === "gguf");
+    show("prefill_chunk", mlx);
+    show("ple_gpu", mlx);
     show("llama_runner", lcpp);
   };
   onVisibilityChange = updateVisibility;

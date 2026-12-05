@@ -495,7 +495,6 @@ async function engineSection() {
     settingRow("Wired margin (GiB)", "How far a memory plan may go under the GPU wired limit — empty = engine default (8).", numInput("wired_margin_gib", { min: 2, max: 32, placeholder: "8" })),
     h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "RUNTIME"),
     settingRow("Warmup", "Compile Metal kernels before a model reports ready (full) or skip the eager warmup (skip). Empty = engine default (eager).", selectInput("warmup", "Eager · Default", [["full", "Full — kernels before ready"], ["skip", "Skip the eager warmup"]])),
-    settingRow("Prefill chunk", "Max tokens per prefill batch — empty = engine default (auto-shrinks when memory is tight). Lower = smaller compute buffers.", numInput("prefill_chunk", { min: 1, placeholder: "auto" })),
     settingRow("Request timeout (s)", "Abort a request after N seconds without a token — empty = engine default (300), 0 = never.", numInput("timeout", { min: 0, placeholder: "300" })),
     settingRow("Default max tokens", "Generation cap when the client omits max_tokens — the engine default is 100 (low). Empty = keep 100.", numInput("max_tokens", { min: 1, placeholder: "100" })),
     settingRow("Log level", "Engine log verbosity.", selectInput("log_level", "info · Default", [["warn", "warn"], ["error", "error"], ["debug", "debug"]])),

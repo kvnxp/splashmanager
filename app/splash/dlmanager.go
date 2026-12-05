@@ -325,7 +325,7 @@ func (m *DownloadManager) downloadFile(ctx context.Context, j *DownloadJob, idx 
 	if done > 0 {
 		req.Header.Set("Range", "bytes="+strconv.FormatInt(done, 10)+"-")
 	}
-	resp, err := providerHTTP.Do(req)
+	resp, err := providerDownloadHTTP.Do(req)
 	if err != nil {
 		return err
 	}

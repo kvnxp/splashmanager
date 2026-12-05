@@ -1,6 +1,7 @@
 package splash
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -738,6 +739,55 @@ func TestDownloadSHA256(t *testing.T) {
 			}
 		}
 		srv.Close()
+	}
+}
+
+func TestDownloadBodyOutlivesMetadataTimeout(t *testing.T) {
+	oldHF := hfFileURL
+	oldMetadataHTTP := providerHTTP
+	oldDownloadHTTP := providerDownloadHTTP
+	defer func() {
+		hfFileURL = oldHF
+		providerHTTP = oldMetadataHTTP
+		providerDownloadHTTP = oldDownloadHTTP
+	}()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/owner/repo/resolve/main/model.bin" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Length", "5")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("he"))
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		time.Sleep(50 * time.Millisecond)
+		_, _ = w.Write([]byte("llo"))
+	}))
+	defer srv.Close()
+
+	hfFileURL = srv.URL
+	providerHTTP = &http.Client{Timeout: 10 * time.Millisecond}
+	providerDownloadHTTP = &http.Client{}
+	api := newEngineTestService(t)
+	dest := t.TempDir()
+	m := NewDownloadManager(api.svc)
+	job := &DownloadJob{
+		ID: "long-body", Provider: "huggingface", Repo: "owner/repo",
+		DestFolder: dest,
+		Files:      []DownloadFile{{Path: "model.bin", Size: 5}},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := m.downloadFile(ctx, job, 0, ""); err != nil {
+		t.Fatalf("long body failed: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(job.downloadDir(), "model.bin"))
+	if err != nil || string(b) != "hello" {
+		t.Fatalf("downloaded body: %q %v", b, err)
 	}
 }
 

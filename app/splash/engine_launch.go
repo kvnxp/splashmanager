@@ -133,8 +133,13 @@ func launchMLXServe(binPath, modelPath, format string, overrideFlags map[string]
 	case "skip":
 		args = append(args, "--no-warmup-eager")
 	}
-	if v := stringDefault(overrideFlags["prefill_chunk"], launchOpts["prefill_chunk"]); v != "" {
+	// prefill and PLE placement are model-specific. Their values do not
+	// inherit engine-level MLX settings, so one model cannot change another.
+	if v := stringDefault(overrideFlags["prefill_chunk"], ""); v != "" {
 		args = append(args, "--prefill-chunk", v)
+	}
+	if stringDefault(overrideFlags["ple_gpu"], "") == "on" {
+		args = append(args, "--ple-gpu")
 	}
 	if v := stringDefault(overrideFlags["timeout"], launchOpts["timeout"]); v != "" {
 		args = append(args, "--timeout", v)
