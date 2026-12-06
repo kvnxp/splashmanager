@@ -11,8 +11,8 @@ import (
 
 	"splashmanager/apiserver"
 	"splashmanager/logbuf"
-	"splashmanager/store"
 	"splashmanager/splash"
+	"splashmanager/store"
 )
 
 // SplashStateEvent is sent to the page every time the poll loop runs.
@@ -107,6 +107,7 @@ func main() {
 		}
 	}()
 
+	quitting := false
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:           "SplashManager",
@@ -122,7 +123,6 @@ func main() {
 		// brings the window back. Only a real quit may close the window —
 		// prepareQuit closes the windows through OnClose, so an
 		// unconditional PreventDefault would cancel the quit itself.
-		quitting := false
 		win.OnClose(func(e *mygo.CloseEvent) {
 			if quitting {
 				return
@@ -213,9 +213,16 @@ func main() {
 	// port. stop() is a hard kill — synchronous and fast (a soft release is
 	// pointless right before the process goes).
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		// OnBeforeQuit also runs when macOS is shutting down. Mark the app as
+		// quitting before the window's OnClose handler runs, otherwise the
+		// menu-bar window can cancel the system's quit request.
+		quitting = true
 		if _, err := svc.API().UnloadModel(); err != nil {
 			log.Println("unload on quit:", err)
 		}
+	})
+	mygo.App.OnQuitCanceled(func() {
+		quitting = false
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
