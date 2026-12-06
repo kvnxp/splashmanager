@@ -87,6 +87,47 @@ func TestGGUFMetaGeometry(t *testing.T) {
 	}
 }
 
+func TestReadGGUFHeaderBoolAlignment(t *testing.T) {
+	b := append([]byte("GGUF"), 3, 0, 0, 0)
+	var count [8]byte
+	binary.LittleEndian.PutUint64(count[:], 0)
+	b = append(b, count[:]...)
+	binary.LittleEndian.PutUint64(count[:], 2)
+	b = append(b, count[:]...)
+
+	appendKV := func(name string, typ uint32, val []byte) {
+		var n [8]byte
+		binary.LittleEndian.PutUint64(n[:], uint64(len(name)))
+		b = append(b, n[:]...)
+		b = append(b, name...)
+		var t [4]byte
+		binary.LittleEndian.PutUint32(t[:], typ)
+		b = append(b, t[:]...)
+		b = append(b, val...)
+	}
+	appendKV("general.bos_token_special", 7, []byte{1})
+	appendKV("general.architecture", 8, appendU64String("qwen4exp"))
+
+	path := filepath.Join(t.TempDir(), "bool-alignment.gguf")
+	if err := os.WriteFile(path, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	kvs, err := ReadGGUFHeader(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ggufFamily(kvs); got != "qwen4exp" {
+		t.Fatalf("family: got %q, want qwen4exp", got)
+	}
+}
+
+func appendU64String(s string) []byte {
+	out := make([]byte, 8+len(s))
+	binary.LittleEndian.PutUint64(out[:8], uint64(len(s)))
+	copy(out[8:], s)
+	return out
+}
+
 func TestScanFolderHFHubCacheLayout(t *testing.T) {
 	// ~/models/unslothStudio/hub — HF hub cache: the ggufs live in
 	// models--org--repo/snapshots/<commit-hash>/ and the scanner must name

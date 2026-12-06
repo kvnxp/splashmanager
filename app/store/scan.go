@@ -155,11 +155,11 @@ func ReadGGUFHeader(path string) ([]GGUFKV, error) {
 			}
 			kvs = append(kvs, GGUFKV{key, float64(v)})
 		case ggufTypeBool:
-			v, err := readU32()
-			if err != nil {
+			var v [1]byte
+			if _, err := io.ReadFull(br, v[:]); err != nil {
 				return kvs, err
 			}
-			kvs = append(kvs, GGUFKV{key, v != 0})
+			kvs = append(kvs, GGUFKV{key, v[0] != 0})
 		case ggufTypeArr:
 			// skip the array: string elements read through (tokenizer
 			// vocabularies), scalar elements seeked past
@@ -353,6 +353,10 @@ func ScanFolder(folder string) ([]Model, error) {
 			if !strings.EqualFold(filepath.Ext(p), ".gguf") {
 				continue
 			}
+			baseName := strings.ToLower(filepath.Base(p))
+			if strings.Contains(baseName, "mmproj") || strings.Contains(baseName, "imatrix") {
+				continue
+			}
 			// HF split shards -0000K-of-0000N: only the first is a model.
 			base := strings.TrimSuffix(filepath.Base(p), ".gguf")
 			if splitShardMatch(base) != "" {
@@ -382,7 +386,11 @@ func looksLikeModelDir(d string) bool {
 		return false
 	}
 	for _, e := range entries {
-		if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ".gguf") {
+		if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".gguf") {
+			continue
+		}
+		name := strings.ToLower(e.Name())
+		if !strings.Contains(name, "mmproj") && !strings.Contains(name, "imatrix") {
 			return true
 		}
 	}

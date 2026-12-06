@@ -620,6 +620,39 @@ async function detailModal(m: Model) {
   const llamaThreads = choiceField(flags.llama_threads, [], "e.g. 8", true, "Auto · Default");
   const llamaKeep = choiceField(flags.llama_keep, [], "e.g. 16", true, "0 · Default");
   const llamaSpecNMax = choiceField(flags.llama_spec_n_max, [], "e.g. 4", true, "3 · Default");
+  const llamaSpecType = choiceField(flags.llama_spec_type, [
+    { value: "mtp", label: "MTP" },
+    { value: "dspark", label: "DSpark" },
+    { value: "dflash", label: "DFlash" },
+    { value: "dflash2", label: "DFlash2" },
+    { value: "ngram", label: "Ngram" },
+    { value: "mtp-ngram", label: "MTP+Ngram" },
+  ], "", true, "Auto · Default");
+  const llamaSplitMode = choiceField(flags.llama_split_mode, [
+    { value: "row", label: "Row parallel" },
+    { value: "tensor", label: "Tensor parallel" },
+  ], "", true, "Default split mode");
+  const llamaReasoningBudget = choiceField(flags.llama_reasoning_budget, [
+    { value: "-1", label: "Unlimited" },
+    { value: "0", label: "Off" },
+  ], "e.g. 32768", true, "Auto · Default");
+  const llamaSpecNgramMatch = choiceField(flags.llama_spec_ngram_match, [], "e.g. 24", true, "24 · Default");
+  const llamaSpecNgramMin = choiceField(flags.llama_spec_ngram_min, [], "e.g. 48", true, "48 · Default");
+  const llamaSpecNgramMax = choiceField(flags.llama_spec_ngram_max, [], "e.g. 64", true, "64 · Default");
+  const llamaFit = choiceField(flags.llama_fit, [
+    { value: "on", label: "On" },
+    { value: "off", label: "Off" },
+  ], "", true, "Auto · Default");
+  const llamaFitTarget = choiceField(flags.llama_fit_target, [], "MiB per GPU, e.g. 2005", true, "1024 · Default");
+  const llamaReasoning = choiceField(flags.llama_reasoning, [
+    { value: "on", label: "On" },
+    { value: "off", label: "Off" },
+  ], "", true, "Auto · Default");
+  const llamaReasoningPreserve = choiceField(flags.llama_reasoning_preserve, [
+    { value: "on", label: "On" },
+    { value: "off", label: "Off" },
+  ], "", true, "Auto · Default");
+  const llamaPle = choiceField(flags.llama_ple, [], "path to an engram .gguf file", true, "Embedded · Default");
   const llamaMmproj = choiceField(flags.llama_mmproj, [], "path to the .mmproj file", true, "Auto · Default");
   const llamaNoMmproj = choiceField(flags.llama_no_mmproj, [
     { value: "on", label: "Off" },
@@ -675,6 +708,17 @@ async function detailModal(m: Model) {
     set("llama_threads", llamaThreads.read());
     set("llama_keep", llamaKeep.read());
     set("llama_spec_n_max", llamaSpecNMax.read());
+    set("llama_spec_type", llamaSpecType.read());
+    set("llama_spec_ngram_match", llamaSpecNgramMatch.read());
+    set("llama_spec_ngram_min", llamaSpecNgramMin.read());
+    set("llama_spec_ngram_max", llamaSpecNgramMax.read());
+    set("llama_split_mode", llamaSplitMode.read());
+    set("llama_reasoning_budget", llamaReasoningBudget.read());
+    set("llama_fit", llamaFit.read());
+    set("llama_fit_target", llamaFitTarget.read());
+    set("llama_reasoning", llamaReasoning.read());
+    set("llama_reasoning_preserve", llamaReasoningPreserve.read());
+    set("llama_ple", llamaPle.read());
     set("llama_mmproj", llamaMmproj.read());
     set("llama_no_mmproj", llamaNoMmproj.read());
     set("llama_kv_offload", llamaKvOffload.read());
@@ -727,6 +771,17 @@ async function detailModal(m: Model) {
     ["llama_threads", llamaThreads],
     ["llama_keep", llamaKeep],
     ["llama_spec_n_max", llamaSpecNMax],
+    ["llama_spec_type", llamaSpecType],
+    ["llama_spec_ngram_match", llamaSpecNgramMatch],
+    ["llama_spec_ngram_min", llamaSpecNgramMin],
+    ["llama_spec_ngram_max", llamaSpecNgramMax],
+    ["llama_split_mode", llamaSplitMode],
+    ["llama_reasoning_budget", llamaReasoningBudget],
+    ["llama_fit", llamaFit],
+    ["llama_fit_target", llamaFitTarget],
+    ["llama_reasoning", llamaReasoning],
+    ["llama_reasoning_preserve", llamaReasoningPreserve],
+    ["llama_ple", llamaPle],
     ["llama_mmproj", llamaMmproj],
     ["llama_no_mmproj", llamaNoMmproj],
     ["llama_kv_offload", llamaKvOffload],
@@ -1043,6 +1098,17 @@ async function detailModal(m: Model) {
       h("dt", { "data-field": "llama_threads" }, "CPU threads", infoTip("CPU threads", "Threads used during generation (-t; default auto). Mostly matters when layers run on the CPU. llama.cpp only.")), h("dd", { "data-field": "llama_threads" }, llamaThreads.input),
       h("dt", { "data-field": "llama_keep" }, "Keep tokens", infoTip("Keep tokens", "Tokens from the start of the prompt never evicted (--keep; default 0, -1 all). llama.cpp only.")), h("dd", { "data-field": "llama_keep" }, llamaKeep.input),
       h("dt", { "data-field": "llama_spec_n_max" }, "Draft tokens", infoTip("Draft tokens", "Tokens the draft model proposes per step in speculative decoding (--spec-draft-n-max; default 3). Needs a Draft set below. llama.cpp only.")), h("dd", { "data-field": "llama_spec_n_max" }, llamaSpecNMax.input),
+      h("dt", { "data-field": "llama_spec_type" }, "Speculative decoding", infoTip("Speculative decoding", "MTP uses Qwen4's built-in prediction head. DSpark and DFlash use external draft heads. Ngram uses prompt history. MTP+Ngram combines both strategies. Auto lets llama.cpp detect the draft. llama.cpp only.")), h("dd", { "data-field": "llama_spec_type" }, llamaSpecType.input),
+      h("dt", { "data-field": "llama_spec_ngram_match" }, "Ngram match", infoTip("Ngram match", "Lookup length for Ngram speculative decoding (--spec-ngram-mod-n-match). llama.cpp only.")), h("dd", { "data-field": "llama_spec_ngram_match" }, llamaSpecNgramMatch.input),
+      h("dt", { "data-field": "llama_spec_ngram_min" }, "Ngram draft min", infoTip("Ngram draft minimum", "Minimum Ngram draft tokens (--spec-ngram-mod-n-min). llama.cpp only.")), h("dd", { "data-field": "llama_spec_ngram_min" }, llamaSpecNgramMin.input),
+      h("dt", { "data-field": "llama_spec_ngram_max" }, "Ngram draft max", infoTip("Ngram draft maximum", "Maximum Ngram draft tokens (--spec-ngram-mod-n-max). llama.cpp only.")), h("dd", { "data-field": "llama_spec_ngram_max" }, llamaSpecNgramMax.input),
+      h("dt", { "data-field": "llama_split_mode" }, "Tensor parallelism", infoTip("Tensor parallelism", "Row parallelizes weights by rows and Tensor parallelizes weights and KV across GPUs (experimental). Requires a multi-GPU setup. llama.cpp only.")), h("dd", { "data-field": "llama_split_mode" }, llamaSplitMode.input),
+      h("dt", { "data-field": "llama_reasoning_budget" }, "Reasoning budget", infoTip("Reasoning budget", "Maximum tokens used for thinking (--reasoning-budget). 0 stops thinking immediately; -1 is unrestricted; a positive value limits it. llama.cpp only.")), h("dd", { "data-field": "llama_reasoning_budget" }, llamaReasoningBudget.input),
+      h("dt", { "data-field": "llama_fit" }, "Fit memory", infoTip("Fit memory", "Lets llama.cpp adjust unset arguments to fit GPU memory (--fit). llama.cpp only.")), h("dd", { "data-field": "llama_fit" }, llamaFit.input),
+      h("dt", { "data-field": "llama_fit_target" }, "Fit target", infoTip("Fit target", "Reserved MiB margin per GPU used by llama.cpp memory fitting (--fit-target). llama.cpp only.")), h("dd", { "data-field": "llama_fit_target" }, llamaFitTarget.input),
+      h("dt", { "data-field": "llama_reasoning" }, "Reasoning", infoTip("Reasoning", "Enables or disables thinking/reasoning mode (--reasoning). llama.cpp only.")), h("dd", { "data-field": "llama_reasoning" }, llamaReasoning.input),
+      h("dt", { "data-field": "llama_reasoning_preserve" }, "Preserve reasoning", infoTip("Preserve reasoning", "Keeps the reasoning trace across conversation turns (--reasoning-preserve). llama.cpp only.")), h("dd", { "data-field": "llama_reasoning_preserve" }, llamaReasoningPreserve.input),
+      h("dt", { "data-field": "llama_ple" }, "Engram table", infoTip("Engram table", "Replaces Qwen4's bundled Engram table with a separate downloaded GGUF file (--ple). Choose BF16, Q8_0, Q5_1, or IQ4_NL from the Engram folder. Empty keeps the table embedded in the quant. llama.cpp only.")), h("dd", { "data-field": "llama_ple" }, llamaPle.input),
       h("dt", { "data-field": "llama_mmproj" }, "Vision projector", infoTip("Vision projector", "Path to the model's .mmproj file for multimodal GGUFs (--mmproj). Auto = only when the repo ships one in the model dir. llama.cpp only.")), h("dd", { "data-field": "llama_mmproj" }, llamaMmproj.input),
       h("dt", { "data-field": "llama_no_mmproj" }, "Vision", infoTip("Vision", "On loads the multimodal projector when present; Off forbids it (--no-mmproj — saves memory on text-only use). llama.cpp only.")), h("dd", { "data-field": "llama_no_mmproj" }, llamaNoMmproj.input),
       h("dt", { "data-field": "llama_kv_offload" }, "KV offload", infoTip("KV offload", "Keep the KV cache on the GPU (the default). Off moves it to CPU (-nkvo) — slower decoding but far less GPU memory. llama.cpp only.")), h("dd", { "data-field": "llama_kv_offload" }, llamaKvOffload.input),
@@ -1108,7 +1174,7 @@ async function detailModal(m: Model) {
     show("kv_quant", mlx || lcpp);
     show("kv_attn_mode", mlx && (kvQuant.read() === "4" || kvQuant.read() === "8"));
     show("llama_parallel", lcpp);
-    for (const k of ["llama_flash_attn", "llama_swa_full", "llama_gpu_layers", "llama_cpu_moe", "llama_n_cpu_moe", "llama_batch_size", "llama_ubatch_size", "llama_kv_unified", "llama_kv_unified_per_slot", "llama_cache_ram", "llama_load_mode", "llama_threads", "llama_keep", "llama_spec_n_max", "llama_mmproj", "llama_no_mmproj", "llama_kv_offload", "llama_threads_batch", "llama_swa_checkpoints", "llama_defrag_thold", "llama_cache_reuse", "llama_ctx_checkpoints", "llama_lora", "llama_control_vector", "llama_override_tensor"]) show(k, lcpp);
+    for (const k of ["llama_flash_attn", "llama_swa_full", "llama_gpu_layers", "llama_cpu_moe", "llama_n_cpu_moe", "llama_batch_size", "llama_ubatch_size", "llama_kv_unified", "llama_kv_unified_per_slot", "llama_cache_ram", "llama_load_mode", "llama_threads", "llama_keep", "llama_spec_n_max", "llama_spec_type", "llama_spec_ngram_match", "llama_spec_ngram_min", "llama_spec_ngram_max", "llama_split_mode", "llama_reasoning_budget", "llama_fit", "llama_fit_target", "llama_reasoning", "llama_reasoning_preserve", "llama_ple", "llama_mmproj", "llama_no_mmproj", "llama_kv_offload", "llama_threads_batch", "llama_swa_checkpoints", "llama_defrag_thold", "llama_cache_reuse", "llama_ctx_checkpoints", "llama_lora", "llama_control_vector", "llama_override_tensor"]) show(k, lcpp);
     show("model_type", mlx);
     show("embedding_max_length", mlx && mtype.read() === "embeddings");
     show("gguf_engine", mlx && m.format === "gguf");

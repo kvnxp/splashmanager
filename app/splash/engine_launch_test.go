@@ -235,6 +235,10 @@ func TestLaunchLlamaCppFlags(t *testing.T) {
 		"llama_keep":                "16",
 		"draft_path":                draftDir,
 		"llama_spec_n_max":          "4",
+		"llama_spec_type":           "mtp-ngram",
+		"llama_split_mode":          "tensor",
+		"llama_reasoning_budget":    "32768",
+		"llama_ple":                 "/models/engram/Qwen4-engram-Q8_0.gguf",
 		"llama_mmproj":              "/models/vision.mmproj",
 		"llama_kv_offload":          "off",
 		"llama_threads_batch":       "8",
@@ -264,8 +268,12 @@ func TestLaunchLlamaCppFlags(t *testing.T) {
 		"-lm mlock",
 		"-t 8",
 		"--keep 16",
-		"--spec-type draft-simple --model-draft " + filepath.Join(draftDir, "draft.gguf"),
+		"--model-draft " + filepath.Join(draftDir, "draft.gguf"),
 		"--spec-draft-n-max 4",
+		"--spec-type draft-mtp,ngram-mod",
+		"--split-mode tensor",
+		"--reasoning-budget 32768",
+		"--ple /models/engram/Qwen4-engram-Q8_0.gguf",
 		"--mmproj /models/vision.mmproj",
 		"-nkvo",
 		"-tb 8",
@@ -293,6 +301,59 @@ func TestLaunchLlamaCppFlags(t *testing.T) {
 	for _, gone := range []string{"-fa", "--swa-full", "-ngl", "--cpu-moe", "-b ", "-ub ", "-kvu", "--cache-ram", "-lm", "-t ", "--keep"} {
 		if strings.Contains(got, gone) {
 			t.Errorf("empty set must omit %q: %q", gone, got)
+		}
+	}
+}
+
+func TestLaunchLlamaCppQwen4Defaults(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Qwen4-35B-A3B-UD-IQ4_XS.gguf"), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mmproj-F16.gguf"), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	launch := func(overrides map[string]any) string {
+		t.Helper()
+		plan, err := launchLlamaCpp("/bin/llama-server", "unsloth/Qwen4-35B-A3B-GGUF", dir, "gguf", overrides, nil, 8000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(plan.Args, " ")
+	}
+
+	got := launch(nil)
+	for _, want := range []string{
+		"-c 8192", "-np 4", "-kvu", "--cache-type-k q8_0", "--cache-type-v q8_0",
+		"-fa on", "--no-context-shift", "--spec-type draft-mtp,ngram-mod",
+		"--spec-draft-n-max 2", "--spec-ngram-mod-n-match 24",
+		"--spec-ngram-mod-n-min 48", "--spec-ngram-mod-n-max 64",
+		"--reasoning on", "--reasoning-preserve", "--ctx-checkpoints 6",
+		"-lm mmap+mlock", "--fit on", "--fit-target 2005",
+		"--mmproj " + filepath.Join(dir, "mmproj-F16.gguf"),
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Qwen4 default missing %q: %q", want, got)
+		}
+	}
+
+	got = launch(map[string]any{
+		"max_context": "32768",
+		"llama_parallel": "2",
+		"llama_spec_type": "mtp",
+		"llama_spec_n_max": "1",
+		"llama_fit": "off",
+		"llama_fit_target": "4096",
+	})
+	for _, want := range []string{"-c 32768", "-np 2", "--spec-type draft-mtp", "--spec-draft-n-max 1", "--fit off", "--fit-target 4096"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Qwen4 override missing %q: %q", want, got)
+		}
+	}
+	for _, gone := range []string{"-np 4", "--spec-type draft-mtp,ngram-mod", "--spec-draft-n-max 2", "--fit on", "--fit-target 2005"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("Qwen4 override did not replace %q: %q", gone, got)
 		}
 	}
 }

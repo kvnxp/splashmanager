@@ -168,32 +168,49 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 	if !strings.EqualFold(format, "gguf") {
 		return EngineLaunch{}, fmt.Errorf("llama.cpp serves .gguf models only")
 	}
+	qwen4 := strings.Contains(strings.ToLower(modelID+" "+modelPath+" "+gguf), "qwen4")
 	args := []string{"--host", "127.0.0.1", "--port", strconv.Itoa(port), "--metrics", "--no-webui",
 		"--model", gguf, "--alias", modelID}
 	// context: empty/auto omits — llama.cpp derives it from the gguf
 	// (gpt-oss declares its native 131072, unlike mlx-serve's clamp)
-	if v := stringDefault(overrideFlags["max_context"], launchOpts["max_context"]); v != "" && v != "auto" {
-		args = append(args, "-c", v)
+	maxContext := stringDefault(overrideFlags["max_context"], launchOpts["max_context"])
+	if qwen4 && maxContext == "" {
+		maxContext = "8192"
+	}
+	if maxContext != "" && maxContext != "auto" {
+		args = append(args, "-c", maxContext)
 	}
 	// KV quantization: {off,4,8} → --cache-type-k/v q8_0/q4_0
-	if v := stringDefault(overrideFlags["kv_quant"], launchOpts["kv_quant"]); v == "8" || v == "4" {
+	kvQuant := stringDefault(overrideFlags["kv_quant"], launchOpts["kv_quant"])
+	if qwen4 && kvQuant == "" {
+		kvQuant = "8"
+	}
+	if kvQuant == "8" || kvQuant == "4" {
 		q := "q8_0"
-		if v == "4" {
+		if kvQuant == "4" {
 			q = "q4_0"
 		}
 		args = append(args, "--cache-type-k", q, "--cache-type-v", q)
 	}
 	// parallel sequences: llama.cpp defaults to 1 (unlike mlx-serve's 4) —
 	// the KV is allocated per sequence, so this is the big memory lever
-	if v := stringDefault(overrideFlags["llama_parallel"], launchOpts["llama_parallel"]); v != "" {
-		args = append(args, "-np", v)
+	parallel := stringDefault(overrideFlags["llama_parallel"], launchOpts["llama_parallel"])
+	if qwen4 && parallel == "" {
+		parallel = "4"
+	}
+	if parallel != "" {
+		args = append(args, "-np", parallel)
 	}
 	// llama.cpp launch levers (flag names verified against llama-b12902).
 	// Every key is per-model flag or general launch option with the same
 	// precedence; empty = omit → llama.cpp's own default applies.
 	ovr := func(k string) string { return stringDefault(overrideFlags[k], launchOpts[k]) }
-	if v := ovr("llama_flash_attn"); v == "on" || v == "off" {
-		args = append(args, "-fa", v)
+	flashAttn := ovr("llama_flash_attn")
+	if qwen4 && flashAttn == "" {
+		flashAttn = "on"
+	}
+	if flashAttn == "on" || flashAttn == "off" {
+		args = append(args, "-fa", flashAttn)
 	}
 	if v := ovr("llama_swa_full"); v == "on" {
 		args = append(args, "--swa-full")
@@ -213,9 +230,13 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 	if v := ovr("llama_ubatch_size"); v != "" {
 		args = append(args, "-ub", v)
 	}
-	if v := ovr("llama_kv_unified"); v == "on" {
+	kvUnified := ovr("llama_kv_unified")
+	if qwen4 && kvUnified == "" {
+		kvUnified = "on"
+	}
+	if kvUnified == "on" {
 		args = append(args, "-kvu")
-	} else if v == "off" {
+	} else if kvUnified == "off" {
 		args = append(args, "--no-kvu")
 	}
 	if v := ovr("llama_kv_unified_per_slot"); v != "" {
@@ -224,8 +245,12 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 	if v := ovr("llama_cache_ram"); v != "" {
 		args = append(args, "--cache-ram", v)
 	}
-	if v := ovr("llama_load_mode"); v != "" && strings.Contains(v, "mmap") || strings.Contains(v, "mlock") || v == "none" || v == "dio" {
-		args = append(args, "-lm", v)
+	loadMode := ovr("llama_load_mode")
+	if qwen4 && loadMode == "" {
+		loadMode = "mmap+mlock"
+	}
+	if loadMode != "" && (strings.Contains(loadMode, "mmap") || strings.Contains(loadMode, "mlock") || loadMode == "none" || loadMode == "dio") {
+		args = append(args, "-lm", loadMode)
 	}
 	if v := ovr("llama_threads"); v != "" {
 		args = append(args, "-t", v)
@@ -238,13 +263,23 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 	if ovr("llama_no_cont_batching") == "on" {
 		args = append(args, "--no-cont-batching")
 	}
-	if ovr("llama_context_shift") == "on" {
+	contextShift := ovr("llama_context_shift")
+	if qwen4 && contextShift == "" {
+		contextShift = "off"
+	}
+	if contextShift == "on" {
 		args = append(args, "--context-shift")
+	} else if qwen4 && contextShift == "off" {
+		args = append(args, "--no-context-shift")
 	}
 	if ovr("llama_no_warmup") == "on" {
 		args = append(args, "--no-warmup")
 	}
-	if ovr("llama_jinja") == "on" {
+	jinja := ovr("llama_jinja")
+	if qwen4 && jinja == "" {
+		jinja = "on"
+	}
+	if jinja == "on" {
 		args = append(args, "--jinja")
 	}
 	if v := ovr("llama_chat_template"); v != "" {
@@ -263,13 +298,124 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 		if draft == "" {
 			draft = v // already a .gguf path
 		}
-		args = append(args, "--spec-type", "draft-simple", "--model-draft", draft)
+		args = append(args, "--model-draft", draft)
+		if ovr("llama_spec_type") == "" {
+			args = append(args, "--spec-type", "draft-simple")
+		}
 	}
-	if v := ovr("llama_spec_n_max"); v != "" {
-		args = append(args, "--spec-draft-n-max", v)
+	specNMax := ovr("llama_spec_n_max")
+	if qwen4 && specNMax == "" {
+		specNMax = "2"
 	}
-	if v := ovr("llama_mmproj"); v != "" {
-		args = append(args, "--mmproj", v)
+	if specNMax != "" {
+		args = append(args, "--spec-draft-n-max", specNMax)
+	}
+	specType := ovr("llama_spec_type")
+	if qwen4 && specType == "" {
+		specType = "mtp-ngram"
+	}
+	if specType != "" {
+		switch specType {
+		case "mtp":
+			args = append(args, "--spec-type", "draft-mtp")
+		case "dspark":
+			args = append(args, "--spec-type", "draft-dspark")
+		case "dflash":
+			args = append(args, "--spec-type", "draft-dflash")
+		case "dflash2":
+			args = append(args, "--spec-type", "draft-dflash2")
+		case "ngram":
+			args = append(args, "--spec-type", "ngram-mod")
+		case "mtp-ngram":
+			args = append(args, "--spec-type", "draft-mtp,ngram-mod")
+		}
+	}
+	if v := ovr("llama_split_mode"); v != "" {
+		if v == "row" || v == "tensor" {
+			args = append(args, "--split-mode", v)
+		}
+	}
+	if v := ovr("llama_reasoning_budget"); v != "" {
+		args = append(args, "--reasoning-budget", v)
+	}
+	ngramMatch := ovr("llama_spec_ngram_match")
+	if qwen4 && ngramMatch == "" {
+		ngramMatch = "24"
+	}
+	if ngramMatch != "" {
+		args = append(args, "--spec-ngram-mod-n-match", ngramMatch)
+	}
+	ngramMin := ovr("llama_spec_ngram_min")
+	if qwen4 && ngramMin == "" {
+		ngramMin = "48"
+	}
+	if ngramMin != "" {
+		args = append(args, "--spec-ngram-mod-n-min", ngramMin)
+	}
+	ngramMax := ovr("llama_spec_ngram_max")
+	if qwen4 && ngramMax == "" {
+		ngramMax = "64"
+	}
+	if ngramMax != "" {
+		args = append(args, "--spec-ngram-mod-n-max", ngramMax)
+	}
+	fit := ovr("llama_fit")
+	if qwen4 && fit == "" {
+		fit = "on"
+	}
+	if fit == "on" || fit == "off" {
+		args = append(args, "--fit", fit)
+	}
+	fitTarget := ovr("llama_fit_target")
+	if qwen4 && fitTarget == "" {
+		fitTarget = "2005"
+	}
+	if fitTarget != "" {
+		args = append(args, "--fit-target", fitTarget)
+	}
+	reasoning := ovr("llama_reasoning")
+	if qwen4 && reasoning == "" {
+		reasoning = "on"
+	}
+	if reasoning == "on" || reasoning == "off" {
+		args = append(args, "--reasoning", reasoning)
+	}
+	reasoningPreserve := ovr("llama_reasoning_preserve")
+	if qwen4 && reasoningPreserve == "" {
+		reasoningPreserve = "on"
+	}
+	if reasoningPreserve == "on" {
+		args = append(args, "--reasoning-preserve")
+	} else if reasoningPreserve == "off" {
+		args = append(args, "--no-reasoning-preserve")
+	}
+	if v := ovr("llama_ple"); v != "" {
+		args = append(args, "--ple", v)
+	}
+	mmproj := ovr("llama_mmproj")
+	if mmproj == "" && ovr("llama_no_mmproj") != "on" && qwen4 {
+		for dir := modelPath; dir != ""; dir = filepath.Dir(dir) {
+			entries, err := os.ReadDir(dir)
+			if err == nil {
+				for _, entry := range entries {
+					name := strings.ToLower(entry.Name())
+					if strings.Contains(name, "mmproj") && strings.HasSuffix(name, ".gguf") {
+						mmproj = filepath.Join(dir, entry.Name())
+						break
+					}
+				}
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			if dir != modelPath && !strings.Contains(strings.ToLower(filepath.Base(dir)), "snapshot") {
+				break
+			}
+		}
+	}
+	if mmproj != "" {
+		args = append(args, "--mmproj", mmproj)
 	}
 	if ovr("llama_no_mmproj") == "on" {
 		args = append(args, "--no-mmproj")
@@ -289,8 +435,12 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 	if v := ovr("llama_cache_reuse"); v != "" {
 		args = append(args, "--cache-reuse", v)
 	}
-	if v := ovr("llama_ctx_checkpoints"); v != "" {
-		args = append(args, "--ctx-checkpoints", v)
+	ctxCheckpoints := ovr("llama_ctx_checkpoints")
+	if qwen4 && ctxCheckpoints == "" {
+		ctxCheckpoints = "6"
+	}
+	if ctxCheckpoints != "" {
+		args = append(args, "--ctx-checkpoints", ctxCheckpoints)
 	}
 	if v := ovr("llama_api_key"); v != "" {
 		args = append(args, "--api-key", v)
