@@ -506,6 +506,22 @@ func TestMarkReadyStageFallback(t *testing.T) {
 	}
 }
 
+func TestMarkReadyWaitsForMLXLoadCompletion(t *testing.T) {
+	s := NewService("http://127.0.0.1:1")
+	pm := &ProcessManager{}
+	pm.mu.Lock()
+	pm.loadID, pm.status, pm.curKind = "m", "starting", EngineMLXServe
+	pm.mu.Unlock()
+	s.mu.Lock()
+	s.pm, s.online, s.model = pm, true, "m"
+	s.mu.Unlock()
+
+	s.markReady()
+	if got := pm.Status(); got != "starting" {
+		t.Fatalf("status = %q, want starting until /v1/load-model completes", got)
+	}
+}
+
 // A crash after a successful load must start a new failure cycle: the
 // supervisor keeps restarting (reaching a third run) instead of giving up
 // on the second crash overall.
@@ -726,5 +742,20 @@ func TestNoteProgress(t *testing.T) {
 	p.noteProgress("Decode step costs of 1 lane ...")
 	if got := p.LoadProgress().Stage; got != "ready" {
 		t.Fatalf("stage changed to %q", got)
+	}
+}
+
+func TestNoteProgressMLXServe(t *testing.T) {
+	p := &ProcessManager{stage: "starting"}
+	p.noteProgress("10:49:35 Server listening on http://127.0.0.1:8006")
+	if lp := p.LoadProgress(); lp.Stage != "loading" || lp.Step != 1 || lp.Steps != 6 {
+		t.Fatalf("listening progress = %+v", lp)
+	}
+	p.noteProgress("10:49:36 parsed tokenizer (12 MB) in 78ms")
+	p.noteProgress("10:49:36 Loaded 2875 weights from 7 file(s)")
+	p.noteProgress("10:49:42 Eval all weights, a layer at a time: 5472ms")
+	p.noteProgress("10:49:46 ngram table warm: done, 11.9 GB in 3.9 s (page cache)")
+	if lp := p.LoadProgress(); lp.Stage != "warming" || lp.Step != 5 || lp.Steps != 6 {
+		t.Fatalf("warming progress = %+v", lp)
 	}
 }

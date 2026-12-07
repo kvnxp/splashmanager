@@ -14,6 +14,7 @@ func TestDeleteModelGuardsAndDeletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	defer st.Close()
 	svc := NewService("http://127.0.0.1:1")
 	svc.SetStore(st)
@@ -75,5 +76,50 @@ func TestDeleteModelGuardsAndDeletes(t *testing.T) {
 	}
 	if err := api.DeleteModel("outside"); err == nil {
 		t.Fatal("delete refused for a path outside the folders")
+	}
+}
+
+func TestModelEnginesUsesEffectiveDefaultsAndOverrides(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := NewService("http://127.0.0.1:1")
+	svc.SetStore(st)
+
+	models := []store.Model{
+		{ID: "mlx-model", Format: "mlx", Path: "/models/mlx-model"},
+		{ID: "gguf-model", Format: "gguf", Path: "/models/gguf-model"},
+		{ID: "pinned-model", Format: "mlx", Path: "/models/pinned-model"},
+	}
+	for _, m := range models {
+		if err := st.UpsertModel(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.SetEngineKind("splash"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetOverride(store.Override{
+		ModelID: "pinned-model",
+		Flags:   map[string]any{store.OverrideEngine: "llama-cpp"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := svc.API().ModelEngines()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"mlx-model":    "splash",
+		"gguf-model":   "mlx-serve",
+		"pinned-model": "llama-cpp",
+	}
+	for id, expected := range want {
+		if got[id] != expected {
+			t.Errorf("%s engine = %q, want %q", id, got[id], expected)
+		}
 	}
 }

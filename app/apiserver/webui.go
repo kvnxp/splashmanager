@@ -67,7 +67,7 @@ func mimeFor(name string) string {
 // falls through to the authed API mux, so GET / without a browser Accept
 // keeps proxying to the engine.
 func (s *Server) webRoot(w http.ResponseWriter, r *http.Request, next http.Handler) {
-	if strings.Contains(r.Header.Get("Accept"), "text/html") {
+	if r.URL.Path == "/" && strings.Contains(r.Header.Get("Accept"), "text/html") {
 		if html, ok := indexHTML(); ok {
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = w.Write([]byte(html))

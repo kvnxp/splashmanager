@@ -1299,6 +1299,36 @@ func (a API) GetEngineOverride(modelID string) (string, error) {
 	return stringDefault(ovr.Flags[store.OverrideEngine], ""), nil
 }
 
+// ModelEngines returns the effective preferred engine for every registered
+// model. GGUF models default to mlx-serve because it routes them to the
+// embedded llama.cpp backend; explicit per-model overrides take precedence.
+func (a API) ModelEngines() (map[string]string, error) {
+	st, err := a.store()
+	if err != nil {
+		return nil, err
+	}
+	models, err := st.Models()
+	if err != nil {
+		return nil, err
+	}
+	defaultKind := EngineKindFrom(st.EngineKind())
+	out := make(map[string]string, len(models))
+	for _, m := range models {
+		kind := defaultKind
+		ovr, ovrErr := st.Overrides(m.ID)
+		if ovrErr != nil {
+			return nil, ovrErr
+		}
+		if override := stringDefault(ovr.Flags[store.OverrideEngine], ""); override != "" {
+			kind = EngineKindFrom(override)
+		} else if strings.EqualFold(m.Format, "gguf") {
+			kind = EngineMLXServe
+		}
+		out[m.ID] = string(kind)
+	}
+	return out, nil
+}
+
 // SetEngineOverride persists the per-model engine kind override.
 func (a API) SetEngineOverride(modelID, kind string) error {
 	st, err := a.store()
@@ -1729,15 +1759,21 @@ func (s *Service) markReady() {
 	if pm == nil || pm.Serving() == "" {
 		return
 	}
+	// mlx-serve can advertise the model as served before its blocking
+	// /v1/load-model request has completed. loadMLXModel is the authority for
+	// this engine and calls SetReady only after the weights are resident.
+	pm.mu.Lock()
+	kind := pm.curKind
+	pm.mu.Unlock()
+	if kind == EngineMLXServe {
+		return
+	}
 	if online && model != "" && pm.Serving() == model {
 		pm.SetReady()
 		return
 	}
 	// llama.cpp names its model with --alias (the app's registry id) and its
 	// /v1/models carries no served flag — list presence flips the attempt
-	pm.mu.Lock()
-	kind := pm.curKind
-	pm.mu.Unlock()
 	if kind == EngineLlamaCpp && online {
 		for _, m := range models {
 			if m.ID == pm.Serving() {

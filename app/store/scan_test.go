@@ -8,7 +8,6 @@ import (
 	"testing"
 )
 
-
 // fakeGGUF builds a minimal but valid GGUF header: magic, version 2, zero
 // tensor count, one KV per entry (typed: strings, numbers, bools).
 func fakeGGUF(kvs ...GGUFKV) []byte {
@@ -137,6 +136,7 @@ func TestScanFolderHFHubCacheLayout(t *testing.T) {
 	if err := os.MkdirAll(snap, 0o755); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := os.WriteFile(filepath.Join(snap, "Qwen3-30B-Q4_K_M.gguf"), fakeGGUF(GGUFKV{Name: "general.architecture", Value: "qwen3"}), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +156,36 @@ func TestScanFolderHFHubCacheLayout(t *testing.T) {
 	}
 	if m.Format != "gguf" {
 		t.Fatalf("format wrong: %+v", m)
+	}
+}
+
+func TestScanFolderHFCacheMLXUsesRepoIDAndSkipsTokenizer(t *testing.T) {
+	root := t.TempDir()
+	main := filepath.Join(root, "hub", "models--org--main-model", "snapshots", "abc123")
+	aux := filepath.Join(root, "hub", "models--org--audio-tokenizer", "snapshots", "def456")
+	for _, dir := range []string{main, aux} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(main, "config.json"), []byte(`{"model_type":"qwen3_5","architectures":["Qwen3ForCausalLM"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(aux, "config.json"), []byte(`{"model_type":"higgs_audio_v2_tokenizer","architectures":["HiggsAudioV2TokenizerModel"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{main, aux} {
+		if err := os.WriteFile(filepath.Join(dir, "model.safetensors"), []byte("weights"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	models, err := ScanFolder(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 1 || models[0].ID != "org/main-model" || models[0].Format != "mlx" {
+		t.Fatalf("models: %+v", models)
 	}
 }
 

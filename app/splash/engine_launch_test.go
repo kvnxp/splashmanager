@@ -339,11 +339,11 @@ func TestLaunchLlamaCppQwen4Defaults(t *testing.T) {
 	}
 
 	got = launch(map[string]any{
-		"max_context": "32768",
-		"llama_parallel": "2",
-		"llama_spec_type": "mtp",
+		"max_context":      "32768",
+		"llama_parallel":   "2",
+		"llama_spec_type":  "mtp",
 		"llama_spec_n_max": "1",
-		"llama_fit": "off",
+		"llama_fit":        "off",
 		"llama_fit_target": "4096",
 	})
 	for _, want := range []string{"-c 32768", "-np 2", "--spec-type draft-mtp", "--spec-draft-n-max 1", "--fit off", "--fit-target 4096"} {
@@ -355,6 +355,31 @@ func TestLaunchLlamaCppQwen4Defaults(t *testing.T) {
 		if strings.Contains(got, gone) {
 			t.Errorf("Qwen4 override did not replace %q: %q", gone, got)
 		}
+	}
+
+	dflashDir := t.TempDir()
+	dflash := filepath.Join(dflashDir, "dflash2-Qwen4-35B-A3B-BF16.gguf")
+	if err := os.WriteFile(dflash, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got = launch(map[string]any{"draft_path": dflashDir})
+	if strings.Count(got, "--spec-type") != 1 ||
+		!strings.Contains(got, "--spec-type draft-dflash2") ||
+		!strings.Contains(got, "--model-draft "+dflash) ||
+		!strings.Contains(got, "--spec-draft-n-max 7") {
+		t.Fatalf("DFlash2 launch: %q", got)
+	}
+	for _, gone := range []string{"draft-simple", "draft-mtp", "ngram-mod", "--spec-ngram-mod-"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("DFlash2 leaked %q: %q", gone, got)
+		}
+	}
+
+	mlxDraft := t.TempDir()
+	plan, err := launchLlamaCpp("/bin/llama-server", "unsloth/Qwen4-35B-A3B-GGUF", dir, "gguf",
+		map[string]any{"draft_path": mlxDraft}, nil, 8000)
+	if err == nil || plan.Bin != "" {
+		t.Fatalf("non-GGUF draft accepted: plan=%+v err=%v", plan, err)
 	}
 }
 

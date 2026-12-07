@@ -204,8 +204,9 @@ func ReadGGUFHeader(path string) ([]GGUFKV, error) {
 
 // MLXConfig is the subset of config.json Splash's MLX targets have.
 type MLXConfig struct {
-	ModelType        string `json:"model_type"`
-	Quantization     *struct {
+	ModelType     string   `json:"model_type"`
+	Architectures []string `json:"architectures"`
+	Quantization  *struct {
 		Bits  int     `json:"bits"`
 		Group float64 `json:"group_size"`
 	} `json:"quantization"`
@@ -435,13 +436,17 @@ func inspectDir(d string) *Model {
 		var c MLXConfig
 		err := json.NewDecoder(cfg).Decode(&c)
 		cfg.Close()
-		if err == nil {
+		if err == nil && !auxiliaryMLXConfig(c) {
 			size := dirSize(d)
+			id := hfHubRepoID(filepath.Join(d, "config.json"))
+			if id == "" {
+				id = name
+			}
 			quant := ""
 			if c.Quantization != nil {
 				quant = fmt.Sprintf("%d-bit", c.Quantization.Bits)
 			}
-			return &Model{ID: name, Family: c.ModelType, Quant: quant, Path: d, Size: size, Format: "mlx", Meta: mlxMeta(c)}
+			return &Model{ID: id, Family: c.ModelType, Quant: quant, Path: d, Size: size, Format: "mlx", Meta: mlxMeta(c)}
 		}
 	}
 	// GGUF dir: single file, HF split shards (-0000K-of-0000N), or both.
@@ -451,6 +456,7 @@ func inspectDir(d string) *Model {
 	if err != nil {
 		return nil
 	}
+
 	first := ""
 	firstShard := ""
 	for _, e := range entries {
@@ -472,6 +478,19 @@ func inspectDir(d string) *Model {
 		return nil
 	}
 	return inspectGGUF(first)
+}
+
+func auxiliaryMLXConfig(c MLXConfig) bool {
+	if strings.Contains(strings.ToLower(c.ModelType), "tokenizer") {
+		return true
+	}
+	for _, arch := range c.Architectures {
+		lower := strings.ToLower(arch)
+		if strings.Contains(lower, "tokenizer") || strings.Contains(lower, "audioencoder") {
+			return true
+		}
+	}
+	return false
 }
 
 func inspectGGUF(path string) *Model {

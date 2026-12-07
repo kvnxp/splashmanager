@@ -17,11 +17,8 @@ events.logLine.on((l) => {
 export function LogsView(): HTMLElement {
   const pre = h("div", { class: "log-view" });
   let source: Source = "all";
-  // Clear view pauses the stream: the engines emit lines continuously
-  // (RSS/memory every few seconds), so a plain empty would refill instantly
-  // and look broken. Paused drops live lines until Resume.
-  let paused = false;
   let shown: Line[] = []; // the lines currently displayed — Copy takes these
+  let loadGeneration = 0;
 
   const lineEl = (l: Line) =>
     h("div", { class: `log-line log-${l.source}` },
@@ -33,25 +30,25 @@ export function LogsView(): HTMLElement {
   const match = (l: Line) => source === "all" || l.source === source;
 
   const init = async () => {
+    const generation = ++loadGeneration;
     let recent: Line[] = [];
     try {
       recent = (await API.recentLogs(300)) ?? [];
     } catch (e) {
       recent = [{ source: "app", at: "--:--:--", text: "(failed to load recent logs: " + String(e) + ")" }];
     }
-    if (paused) return; // the view is paused while loading
+    if (generation !== loadGeneration) return;
     shown = recent.filter(match);
     pre.replaceChildren(...shown.map(lineEl));
     if (shown.length === 0) {
       const placeholder = { source: "app" as const, at: "--:--:--", text: "(no log lines yet — engine/app/api lines appear here as they happen)" };
-      shown = [placeholder];
       pre.append(lineEl(placeholder));
     }
     pre.scrollTop = pre.scrollHeight;
   };
 
   const append = (l: Line) => {
-    if (paused || !match(l)) return;
+    if (!match(l)) return;
     shown.push(l);
     pre.append(lineEl(l));
     pre.scrollTop = pre.scrollHeight;
@@ -91,7 +88,6 @@ export function LogsView(): HTMLElement {
           class: `btn ${s === source ? "btn-primary" : ""}`,
           onclick: () => {
             source = s;
-            paused = false; // an explicit filter change reloads history and resumes
             renderFilters();
             void init();
           },
@@ -100,21 +96,13 @@ export function LogsView(): HTMLElement {
       h("div", { style: "flex:1" }),
       h("button", { class: "btn", onclick: () => { void copyLogs(); } }, "Copy"),
       h("button", {
-        class: `btn ${paused ? "btn-primary" : ""}`,
+        class: "btn",
         onclick: () => {
-          if (paused) {
-            paused = false; // resume: reload history and stream live again
-          } else {
-            paused = true; // clear: empty now, drop live lines until resumed
-            shown = [];
-            pre.replaceChildren(
-              lineEl({ source: "app", at: "--:--:--", text: "(paused — click Resume live to continue)" }),
-            );
-          }
-          renderFilters();
-          if (!paused) void init();
+          loadGeneration++;
+          shown = [];
+          pre.replaceChildren();
         },
-      }, paused ? "Resume live" : "Clear view"),
+      }, "Clear logs"),
     );
   };
 

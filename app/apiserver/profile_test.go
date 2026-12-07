@@ -190,6 +190,31 @@ func TestAppModelsBothEndpoints(t *testing.T) {
 	}
 }
 
+func TestWebRootDoesNotCaptureModelsForBrowser(t *testing.T) {
+	s := newTestServer(t)
+	if err := s.st.UpsertModel(store.Model{ID: "m1", Family: "qwen", Path: "/m1"}); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	w := httptest.NewRecorder()
+	s.webRoot(w, req, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.appModels(w, r)
+	}))
+	if got := w.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("content type: %q body=%s", got, w.Body.String())
+	}
+	var out struct {
+		Data []map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Data) != 1 || out.Data[0]["id"] != "m1" {
+		t.Fatalf("models: %+v", out.Data)
+	}
+}
+
 // Drafts are DFlash2 helper weights, not standalone models: the /v1 and
 // /models API lists must omit them while non-draft models remain.
 func TestAppModelsHidesDrafts(t *testing.T) {
@@ -198,6 +223,7 @@ func TestAppModelsHidesDrafts(t *testing.T) {
 		{ID: "gemma3", Family: "gemma", Quant: "q4", Path: "/models/gemma3"},
 		{ID: "gemma3-dflash2", Family: "gemma", Quant: "dflash2", Path: "/models/gemma3/flash/gemma3-dflash2"},
 		{ID: "qwen3", Family: "qwen", Quant: "q2", Path: "/models/qwen3/qwen3-flash-draft"},
+		{ID: "audio-tokenizer", Family: "higgs_audio_v2_tokenizer", Path: "/models/audio-tokenizer"},
 	}
 	for _, m := range models {
 		if err := s.st.UpsertModel(m); err != nil {

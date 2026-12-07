@@ -719,6 +719,12 @@ export const API = {
    */
   modelCapsBatch: bind<[], Record<string, ModelCapsEntry>>("API.ModelCapsBatch", () => []),
   /**
+   * ModelEngines returns the effective preferred engine for every registered
+   * model. GGUF models default to mlx-serve because it routes them to the
+   * embedded llama.cpp backend; explicit per-model overrides take precedence.
+   */
+  modelEngines: bind<[], Record<string, string>>("API.ModelEngines", () => []),
+  /**
    * ModelInfoCard fetches a provider model's page summary. HuggingFace: one
    * detail call + the raw README. ModelScope: best-effort — its detail
    * fields vary, so absent data stays empty (never invented).

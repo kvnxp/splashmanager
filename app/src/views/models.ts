@@ -41,6 +41,23 @@ function formatBadge(m: Model) {
   return null;
 }
 
+const ENGINE_LABELS: Record<string, string> = {
+  "splash": "Splash",
+  "mlx-serve": "MLX-serve",
+  "llama-cpp": "llama.cpp",
+};
+
+function engineBadge(m: Model, preferred: Record<string, string>) {
+  // While loading, show the actual attempt (including a fallback), not only
+  // the configured preference. Otherwise the badge can describe the wrong
+  // engine during a fallback.
+  const kind = state.procModel === m.id && state.engineKind
+    ? state.engineKind
+    : preferred[m.id];
+  const label = kind ? ENGINE_LABELS[kind] : undefined;
+  return label ? Badge(label, "neutral") : null;
+}
+
 function servedBadge(m: Model) {
   // the managed process owns this model: trust it — the engine's /v1/models
   // id may not match the registry id, which would show a lying "not loaded"
@@ -261,9 +278,10 @@ export function ModelsView(): HTMLElement {
   );
 
   const render = async () => {
-    const [all, capsMap] = await Promise.all([
+    const [all, capsMap, engineKinds] = await Promise.all([
       API.knownModels(),
       API.modelCapsBatch().catch(() => ({}) as Record<string, ModelCapsEntry>),
+      API.modelEngines().catch(() => ({} as Record<string, string>)),
     ]);
     if ((all ?? []).length === 0) {
       list.replaceChildren(h("div", { class: "placeholder" }, "No models. Click the folder button (top right) to add a folder of models, then Rescan."));
@@ -299,6 +317,7 @@ export function ModelsView(): HTMLElement {
             })(),
             h("div", { class: "model-sub muted" }, `${m.family || "unknown family"} · ${m.quant || "—"}`)),
           formatBadge(m),
+            engineBadge(m, engineKinds),
           h("div", { class: "model-side muted" }, bytes(m.size)),
           servedBadge(m),
           procBadge(m),
@@ -619,7 +638,7 @@ async function detailModal(m: Model) {
   ], "", true, "Auto · Default");
   const llamaThreads = choiceField(flags.llama_threads, [], "e.g. 8", true, "Auto · Default");
   const llamaKeep = choiceField(flags.llama_keep, [], "e.g. 16", true, "0 · Default");
-  const llamaSpecNMax = choiceField(flags.llama_spec_n_max, [], "e.g. 4", true, "3 · Default");
+  const llamaSpecNMax = choiceField(flags.llama_spec_n_max, [], "e.g. 7", true, "Auto · DFlash2 7");
   const llamaSpecType = choiceField(flags.llama_spec_type, [
     { value: "mtp", label: "MTP" },
     { value: "dspark", label: "DSpark" },
@@ -672,6 +691,24 @@ async function detailModal(m: Model) {
   const llamaOverrideTensor = choiceField(flags.llama_override_tensor, [], "exps=CPU, attn_v=CPU", true, "None · Default");
   let draftPath = typeof flags.draft_path === "string" ? flags.draft_path : "";
   const draftLabel = () => draftPath || "Family default — the released draft from the Hugging Face cache.";
+  let draftSelect: HTMLSelectElement | null = null;
+  const refreshDraftOptions = () => {
+    if (!draftSelect) return;
+    const compatibleDrafts = effEngine() === "llama-cpp"
+      ? drafts.filter((d) => d.format === "gguf" && d.path !== m.path)
+      : drafts.filter((d) => d.path !== m.path);
+    draftSelect.replaceChildren(
+      h("option", { value: "" }, compatibleDrafts.length ? "From scanned folders…" : "No compatible drafts found"),
+      ...compatibleDrafts.map((d) => h("option", { value: d.path }, `${d.id} · ${d.path}`)),
+    );
+    if (draftPath && !compatibleDrafts.some((d) => d.path === draftPath)) {
+      draftSelect.append(h("option", {
+        value: draftPath,
+        disabled: effEngine() === "llama-cpp" || undefined,
+      }, effEngine() === "llama-cpp" ? `Incompatible draft (not GGUF): ${draftPath}` : draftPath));
+    }
+    draftSelect.value = draftPath;
+  };
 
   // auto-save: every control writes its own change through — no Save button.
   // collectFlags overlays the field reads onto the stored override (unknown
@@ -1019,7 +1056,7 @@ async function detailModal(m: Model) {
         draftPath = p;
         pathLabel.textContent = draftLabel();
         void API.modelCapabilities(m.id).then(renderCaps).catch(() => renderCaps(null));
-        if (sel) sel.value = p;
+        if (draftSelect) draftSelect.value = p;
         if (servingNow()) {
           // loaded: the draft loads with the model — mark pending restart
           markChange("draft_path");
@@ -1033,7 +1070,6 @@ async function detailModal(m: Model) {
           Toast(p ? "Draft set" : "Draft cleared — family default");
         } catch (e) { alert(String(e)); }
       };
-      let sel: HTMLSelectElement | null = null;
       return h("div", { class: "settings-card", style: "margin-bottom:0.75rem" },
         h("div", { class: "setting-row", style: "align-items:flex-start" },
           h("div", { class: "setting-text" },
@@ -1042,18 +1078,10 @@ async function detailModal(m: Model) {
             h("div", { class: "setting-desc" }, "Splash/MLX-serve decode with a DFlash2 draft; with llama.cpp the draft GGUF feeds speculative decoding (--model-draft — pick the directory holding the draft .gguf; the draft's weights also load — add them to the RAM budget).")),
           h("div", { class: "setting-control draft-control", style: "flex-direction:column;align-items:flex-end;gap:6px" },
             (() => {
-              sel = h("select", { class: "select" },
-                h("option", { value: "" }, drafts.length ? "From scanned folders…" : "No drafts found in scanned folders"),
-                ...drafts.filter((d) => d.path !== m.path).map((d) =>
-                  h("option", { value: d.path }, `${d.id} · ${d.path}`)),
-              ) as HTMLSelectElement;
-              sel.value = draftPath;
-              sel.onchange = () => { void setDraft(sel!.value); };
-              if (!drafts.some((d) => d.path === draftPath)) {
-                const custom = h("option", { value: draftPath }, draftPath);
-                sel.append(custom);
-              }
-              return sel;
+              draftSelect = h("select", { class: "select" }) as HTMLSelectElement;
+              refreshDraftOptions();
+              draftSelect.onchange = () => { void setDraft(draftSelect!.value); };
+              return draftSelect;
             })(),
             h("div", { style: "display:flex;gap:6px" },
               h("button", { class: "btn", onclick: async () => {
@@ -1097,7 +1125,7 @@ async function detailModal(m: Model) {
       h("dt", { "data-field": "llama_load_mode" }, "Load mode", infoTip("Load mode", "How the model stays in RAM (-lm): mmap, mlock (pinned, no swap), both, plain read, or DirectIO. llama.cpp only.")), h("dd", { "data-field": "llama_load_mode" }, llamaLoadMode.input),
       h("dt", { "data-field": "llama_threads" }, "CPU threads", infoTip("CPU threads", "Threads used during generation (-t; default auto). Mostly matters when layers run on the CPU. llama.cpp only.")), h("dd", { "data-field": "llama_threads" }, llamaThreads.input),
       h("dt", { "data-field": "llama_keep" }, "Keep tokens", infoTip("Keep tokens", "Tokens from the start of the prompt never evicted (--keep; default 0, -1 all). llama.cpp only.")), h("dd", { "data-field": "llama_keep" }, llamaKeep.input),
-      h("dt", { "data-field": "llama_spec_n_max" }, "Draft tokens", infoTip("Draft tokens", "Tokens the draft model proposes per step in speculative decoding (--spec-draft-n-max; default 3). Needs a Draft set below. llama.cpp only.")), h("dd", { "data-field": "llama_spec_n_max" }, llamaSpecNMax.input),
+      h("dt", { "data-field": "llama_spec_n_max" }, "Draft tokens", infoTip("Draft tokens", "Tokens the draft proposes per step (--spec-draft-n-max). DFlash2 drafts with block size 8 default to 7 here; other llama.cpp setups use the engine default. llama.cpp only.")), h("dd", { "data-field": "llama_spec_n_max" }, llamaSpecNMax.input),
       h("dt", { "data-field": "llama_spec_type" }, "Speculative decoding", infoTip("Speculative decoding", "MTP uses Qwen4's built-in prediction head. DSpark and DFlash use external draft heads. Ngram uses prompt history. MTP+Ngram combines both strategies. Auto lets llama.cpp detect the draft. llama.cpp only.")), h("dd", { "data-field": "llama_spec_type" }, llamaSpecType.input),
       h("dt", { "data-field": "llama_spec_ngram_match" }, "Ngram match", infoTip("Ngram match", "Lookup length for Ngram speculative decoding (--spec-ngram-mod-n-match). llama.cpp only.")), h("dd", { "data-field": "llama_spec_ngram_match" }, llamaSpecNgramMatch.input),
       h("dt", { "data-field": "llama_spec_ngram_min" }, "Ngram draft min", infoTip("Ngram draft minimum", "Minimum Ngram draft tokens (--spec-ngram-mod-n-min). llama.cpp only.")), h("dd", { "data-field": "llama_spec_ngram_min" }, llamaSpecNgramMin.input),
@@ -1181,6 +1209,7 @@ async function detailModal(m: Model) {
     show("prefill_chunk", mlx);
     show("ple_gpu", mlx);
     show("llama_runner", lcpp);
+    refreshDraftOptions();
   };
   onVisibilityChange = updateVisibility;
   updateVisibility();

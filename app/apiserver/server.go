@@ -24,24 +24,23 @@ import (
 	"splashmanager/store"
 )
 
-
 // Config is the server's configuration read from the store.
 type Config struct {
 	Port   int
 	APIKey string
-	Bind   string // listen host, default 127.0.0.1 (kept for reference)
+	Bind   string   // listen host, default 127.0.0.1 (kept for reference)
 	Addrs  []string // extra listen addresses (added interfaces' IPs)
 }
 
 // Server is the embedded relay.
 type Server struct {
-	st      *store.Store
-	implURL func() string // current Splash base URL
-	logs    func(source, line string) // request log sink, optional
-	autoLoad func(modelID string) (reason string, retry bool) // load-on-demand
-	engineModelID func(appID string) string // the managed engine's own id for a loaded model (mlx-serve); "" = splash namespace
-	rpc     *RPC // bridge calls for the web UI
-	hub     *Hub // web UI event fan-out
+	st            *store.Store
+	implURL       func() string                                    // current Splash base URL
+	logs          func(source, line string)                        // request log sink, optional
+	autoLoad      func(modelID string) (reason string, retry bool) // load-on-demand
+	engineModelID func(appID string) string                        // the managed engine's own id for a loaded model (mlx-serve); "" = splash namespace
+	rpc           *RPC                                             // bridge calls for the web UI
+	hub           *Hub                                             // web UI event fan-out
 
 	mu       sync.Mutex
 	srv      *http.Server
@@ -249,7 +248,7 @@ func (s *Server) appModels(w http.ResponseWriter, _ *http.Request) {
 		"data": func() []map[string]any {
 			list := make([]map[string]any, 0, len(ms))
 			for _, m := range ms {
-				if isDraftModel(m) { // DFlash2 helper weights, not standalone models
+				if isDraftModel(m) || isAuxiliaryModel(m) { // helper weights/assets, not standalone models
 					continue
 				}
 				list = append(list, map[string]any{
@@ -272,6 +271,11 @@ func (s *Server) appModels(w http.ResponseWriter, _ *http.Request) {
 func isDraftModel(m store.Model) bool {
 	s := strings.ToLower(m.ID + " " + m.Path)
 	return strings.Contains(s, "dflash2") || strings.Contains(s, "draft")
+}
+
+func isAuxiliaryModel(m store.Model) bool {
+	family := strings.ToLower(m.Family)
+	return strings.Contains(family, "tokenizer") || strings.Contains(family, "audioencoder")
 }
 
 // generation paths whose JSON bodies get the model's profile injected.

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -291,31 +292,44 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 	if v := ovr("llama_log_verbosity"); v != "" {
 		args = append(args, "--log-verbosity", v)
 	}
-	// speculative decoding: draft_path (shared with the other engines) is
-	// a draft GGUF or a directory containing one
+	// Speculative decoding: llama.cpp accepts GGUF only. Resolve directories
+	// before building argv so an MLX/safetensors draft cannot reach the engine
+	// as a directory and fail later with "failed to read magic".
+	draftPath := ""
 	if v := ovr("draft_path"); v != "" {
-		draft := store.GgufFileIn(v)
-		if draft == "" {
-			draft = v // already a .gguf path
+		draft, err := resolveLlamaDraft(v)
+		if err != nil {
+			return EngineLaunch{}, err
 		}
+		draftPath = draft
 		args = append(args, "--model-draft", draft)
-		if ovr("llama_spec_type") == "" {
-			args = append(args, "--spec-type", "draft-simple")
-		}
 	}
 	specNMax := ovr("llama_spec_n_max")
-	if qwen4 && specNMax == "" {
+	draftLower := strings.ToLower(draftPath)
+	draftDFlash2 := draftPath != "" && strings.Contains(draftLower, "dflash2")
+	draftDFlash := draftPath != "" && !draftDFlash2 && strings.Contains(draftLower, "dflash")
+	if draftDFlash2 && specNMax == "" {
+		specNMax = "7"
+	} else if qwen4 && draftPath == "" && specNMax == "" {
 		specNMax = "2"
 	}
 	if specNMax != "" {
 		args = append(args, "--spec-draft-n-max", specNMax)
 	}
 	specType := ovr("llama_spec_type")
-	if qwen4 && specType == "" {
+	if draftDFlash2 {
+		specType = "dflash2"
+	} else if draftDFlash {
+		specType = "dflash"
+	} else if draftPath != "" && specType == "" {
+		specType = "draft"
+	} else if qwen4 && draftPath == "" && specType == "" {
 		specType = "mtp-ngram"
 	}
 	if specType != "" {
 		switch specType {
+		case "draft":
+			args = append(args, "--spec-type", "draft-simple")
 		case "mtp":
 			args = append(args, "--spec-type", "draft-mtp")
 		case "dspark":
@@ -338,22 +352,23 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 	if v := ovr("llama_reasoning_budget"); v != "" {
 		args = append(args, "--reasoning-budget", v)
 	}
+	usesNgram := specType == "ngram" || specType == "mtp-ngram"
 	ngramMatch := ovr("llama_spec_ngram_match")
-	if qwen4 && ngramMatch == "" {
+	if qwen4 && usesNgram && ngramMatch == "" {
 		ngramMatch = "24"
 	}
 	if ngramMatch != "" {
 		args = append(args, "--spec-ngram-mod-n-match", ngramMatch)
 	}
 	ngramMin := ovr("llama_spec_ngram_min")
-	if qwen4 && ngramMin == "" {
+	if qwen4 && usesNgram && ngramMin == "" {
 		ngramMin = "48"
 	}
 	if ngramMin != "" {
 		args = append(args, "--spec-ngram-mod-n-min", ngramMin)
 	}
 	ngramMax := ovr("llama_spec_ngram_max")
-	if qwen4 && ngramMax == "" {
+	if qwen4 && usesNgram && ngramMax == "" {
 		ngramMax = "64"
 	}
 	if ngramMax != "" {
@@ -486,4 +501,54 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 		args = append(args, "--slots", "--slot-save-path", dir)
 	}
 	return EngineLaunch{Kind: EngineLlamaCpp, Bin: binPath, Args: args}, nil
+}
+
+func resolveLlamaDraft(path string) (string, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("llama.cpp draft not found: %s: %w", path, err)
+	}
+	if !fi.IsDir() {
+		if strings.EqualFold(filepath.Ext(path), ".gguf") {
+			return path, nil
+		}
+		return "", fmt.Errorf("llama.cpp draft must be a GGUF file: %s", path)
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return "", fmt.Errorf("read llama.cpp draft directory %s: %w", path, err)
+	}
+	var candidates []string
+	for _, entry := range entries {
+		name := strings.ToLower(entry.Name())
+		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".gguf") ||
+			strings.Contains(name, "mmproj") || strings.Contains(name, "imatrix") {
+			continue
+		}
+		candidates = append(candidates, filepath.Join(path, entry.Name()))
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		rank := func(path string) int {
+			lower := strings.ToLower(filepath.Base(path))
+			switch {
+			case strings.Contains(lower, "dflash2"):
+				return 0
+			case strings.Contains(lower, "dflash"):
+				return 1
+			case strings.Contains(lower, "draft"):
+				return 2
+			default:
+				return 3
+			}
+		}
+		ri, rj := rank(candidates[i]), rank(candidates[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return candidates[i] < candidates[j]
+	})
+	if len(candidates) == 0 {
+		return "", fmt.Errorf("llama.cpp draft must be a GGUF file or a directory containing one: %s", path)
+	}
+	return candidates[0], nil
 }

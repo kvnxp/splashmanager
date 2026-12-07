@@ -152,6 +152,16 @@ func (p *ProcessManager) noteProgress(raw string) {
 		line = raw[i+1:]
 	}
 	switch {
+	case strings.HasPrefix(line, "Server listening on "):
+		p.setStage("loading", 1, 6)
+	case strings.Contains(line, "parsed tokenizer"):
+		p.setStage("loading", 2, 6)
+	case strings.HasPrefix(line, "Loaded ") && strings.Contains(line, " weights from "):
+		p.setStage("loading", 3, 6)
+	case strings.HasPrefix(line, "Eval all weights"):
+		p.setStage("warming", 4, 6)
+	case strings.HasPrefix(line, "ngram table warm: done"):
+		p.setStage("warming", 5, 6)
 	case strings.HasPrefix(line, "Loading ·"):
 		p.setStage("loading", 0, 0)
 	case strings.HasPrefix(line, "Weights loaded in"):
@@ -400,6 +410,7 @@ func (p *ProcessManager) loadMLXModel(ctx context.Context, quit chan struct{}, m
 	}
 	p.engineID = engineID
 	p.mu.Unlock()
+	p.setStage("ready", 6, 6)
 	p.logf("mlx-serve loaded %s — serving as %q", modelPath, engineID)
 	p.SetReady()
 }
