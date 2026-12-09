@@ -157,40 +157,54 @@ function trashIcon() {
   return svg;
 }
 
-// engineChoiceModal lists the installed engines grouped by category (the
-// engines this model's format can run) and loads the model with the one the
-// user picks, for this load only.
-async function engineChoiceModal(m: Model) {
+// engineWizard asks for an engine kind (the ones this model's format can
+// run), then lists the installed builds of that kind. allowAuto adds an
+// "Auto · default" choice (null) for the model's saved engine.
+async function engineWizard(m: Model, allowAuto: boolean, title: string, onPick: (c: EngineChoice | null) => void) {
   const kinds: EngineKind[] = m.format === "gguf" ? ["mlx-serve", "llama-cpp"] : ["splash", "mlx-serve"];
-  const [groups, custom] = await Promise.all([
-    Promise.all(kinds.map((k) => API.installedEnginesFor(k).catch(() => []))),
-    m.format === "gguf" ? API.customLlamaRunners().catch(() => []) : Promise.resolve([]),
-  ]);
-  const modal = { close: () => {} };
-  const pick = (choice: EngineChoice) => {
+  const body = h("div", {});
+  const modal: { close: () => void } = { close: () => {} };
+  const pick = (c: EngineChoice | null) => {
     modal.close();
-    void doLoad(m, choice);
+    onPick(c);
   };
-  const section = (title: string, rows: HTMLElement[]) =>
-    h("div", { class: "settings-group" },
-      h("div", { class: "sidebar-section", style: "padding-left:0" }, title.toUpperCase()),
-      rows.length ? h("div", { class: "settings-card" }, ...rows) : h("div", { class: "muted", style: "padding:6px 0" }, "None installed"));
-  const row = (label: string, choice: EngineChoice) =>
-    h("div", { class: "model-row" },
-      h("div", { class: "model-main" }, h("div", { class: "model-name" }, label)),
-      h("button", { class: "btn btn-primary", onclick: () => pick(choice) }, "Load with this"));
-  const sections = kinds.map((k, i) => {
-    const installed = groups[i] ?? [];
-    const rows: HTMLElement[] = installed.map((e) =>
-      row(`${e.version}${e.current ? " · default" : ""}`, { kind: k, runner: k === "llama-cpp" ? `official:${e.version}` : undefined }));
-    if (k === "llama-cpp") {
-      for (const r of custom) rows.push(row(`${r.tag} · custom`, { kind: k, runner: r.id }));
+  const back = () => showKinds();
+  const showKinds = () => {
+    const rows: HTMLElement[] = kinds.map((k) =>
+      h("div", { class: "model-row" },
+        h("div", { class: "model-main" }, h("div", { class: "model-name" }, ENGINE_LABELS[k] ?? k)),
+        h("button", { class: "btn btn-primary", onclick: () => { void showInstalled(k); } }, "Choose")));
+    if (allowAuto) {
+      rows.push(h("div", { class: "model-row" },
+        h("div", { class: "model-main" }, h("div", { class: "model-name" }, "Auto · default")),
+        h("button", { class: "btn", onclick: () => pick(null) }, "Use default")));
     }
-    return section(ENGINE_LABELS[k] ?? k, rows);
-  });
-  const body = h("div", {}, ...sections);
-  const built = Modal(`Load ${m.id} with…`, body, { wide: true });
+    body.replaceChildren(h("p", { class: "muted", style: "margin:0 0 8px" }, "Which engine?"), ...rows);
+  };
+  const showInstalled = async (k: EngineKind) => {
+    const [installed, custom] = await Promise.all([
+      API.installedEnginesFor(k).catch(() => []),
+      k === "llama-cpp" ? API.customLlamaRunners().catch(() => []) : Promise.resolve([]),
+    ]);
+    const rows: HTMLElement[] = (installed ?? []).map((e) =>
+      h("div", { class: "model-row" },
+        h("div", { class: "model-main" }, h("div", { class: "model-name" }, `${e.version}${e.current ? " · default" : ""}`)),
+        h("button", { class: "btn btn-primary", onclick: () => pick({ kind: k, runner: k === "llama-cpp" ? `official:${e.version}` : undefined }) }, "Use")));
+    if (k === "llama-cpp") {
+      for (const r of custom) {
+        rows.push(h("div", { class: "model-row" },
+          h("div", { class: "model-main" }, h("div", { class: "model-name" }, `${r.tag} · custom`)),
+          h("button", { class: "btn btn-primary", onclick: () => pick({ kind: k, runner: r.id }) }, "Use")));
+      }
+    }
+    if (rows.length === 0) rows.push(h("div", { class: "muted", style: "padding:6px 0" }, `No ${ENGINE_LABELS[k] ?? k} installed — install it in Settings → Engine.`));
+    body.replaceChildren(
+      h("button", { class: "btn", style: "margin-bottom:8px", onclick: back }, "‹ Back"),
+      h("div", { class: "settings-card" }, ...rows));
+  };
+  const built = Modal(title, body, { wide: true });
   modal.close = built.close;
+  showKinds();
   return built;
 }
 
@@ -220,7 +234,7 @@ function rowActions(m: Model, refresh: () => void): HTMLElement {
   }
   const failed = serving && state.procStatus === "failed";
   actions.append(h("button", { class: "btn btn-primary", "aria-label": `Load ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void doLoad(m); } }, failed ? "Retry" : "Load"));
-  actions.append(h("button", { class: "btn", "aria-label": `Load ${m.id} with another engine`, onclick: (e: MouseEvent) => { e.stopPropagation(); void engineChoiceModal(m).then(openModal); } }, "Load with…"));
+  actions.append(h("button", { class: "btn", "aria-label": `Load ${m.id} with another engine`, onclick: (e: MouseEvent) => { e.stopPropagation(); void engineWizard(m, false, `Load ${m.id} with…`, (c) => { if (c) void doLoad(m, c); }).then(openModal); } }, "Load with…"));
   actions.append(h("button", { class: "btn", title: `Delete ${m.id}`, "aria-label": `Delete ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void confirmDelete(m, refresh); } }, trashIcon()));
   return actions;
 }
@@ -585,20 +599,28 @@ async function detailModal(m: Model) {
   // the format's default.
   const engineVal = await API.getEngineOverride(m.id).catch(() => "");
   const ENGINE_LABELS: Record<string, string> = { "splash": "Splash", "mlx-serve": "MLX-serve", "llama-cpp": "llama.cpp" };
-  const engineChoices = m.format === "gguf"
-    ? [
-        { value: "mlx-serve", label: "MLX-serve" },
-        { value: "llama-cpp", label: "llama.cpp" },
-      ]
-    : [
-        { value: "splash", label: "Splash" },
-        { value: "mlx-serve", label: "MLX-serve" },
-      ];
-  if (engineVal && !engineChoices.some((c) => c.value === engineVal)) {
-    engineChoices.unshift({ value: engineVal, label: ENGINE_LABELS[engineVal] ?? engineVal });
-  }
-  const engine = choiceField(engineVal, engineChoices, "engine kind", true, "Auto · Default");
   const llamaRunnerVal = await API.getLlamaRunnerOverride(m.id).catch(() => "");
+  const engineState = { kind: engineVal, runner: llamaRunnerVal };
+  const engineLabel = h("span", { class: "muted", style: "font-size:0.8125rem" });
+  const paintEngine = () => {
+    const runner = engineState.kind === "llama-cpp" && engineState.runner ? ` · ${engineState.runner}` : "";
+    engineLabel.textContent = engineState.kind ? `${ENGINE_LABELS[engineState.kind] ?? engineState.kind}${runner}` : "Auto · default";
+  };
+  const engine = {
+    input: h("div", { class: "row", style: "gap:8px;align-items:center" }, engineLabel,
+      h("button", { class: "btn", "aria-label": "Change engine", onclick: () => {
+        void engineWizard(m, true, `Engine for ${m.id}`, (c) => {
+          engineState.kind = c?.kind ?? "";
+          engineState.runner = c?.runner ?? "";
+          const runnerSel = llamaRunner.input.querySelector("select") as HTMLSelectElement | null;
+          if (runnerSel) runnerSel.value = engineState.kind === "llama-cpp" ? engineState.runner : "";
+          paintEngine();
+          onFieldChange("engine");
+        }).then(openModal);
+      } }, "Change…")),
+    read: () => engineState.kind,
+  };
+  paintEngine();
   const customRunners = m.format === "gguf"
     ? await API.customLlamaRunners().catch(() => [])
     : [];
