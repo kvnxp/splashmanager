@@ -6,7 +6,7 @@ import { Toast } from "../components/toast";
 import { editorModal } from "./profiles";
 import type { Profile } from "../mygo";
 import { bytes, stageLabel } from "../format";
-import type { Model, ModelCapsEntry, ModelInfo, MemoryMeta } from "../mygo";
+import type { EngineKind, Model, ModelCapsEntry, ModelInfo, MemoryMeta } from "../mygo";
 import { API } from "../mygo";
 
 // isDraft marks a DFlash2 draft (the same pattern the detail modal uses
@@ -98,9 +98,13 @@ function errorModal(title: string, detail: string, hint?: string) {
   void Promise.resolve(Modal(title, body)).then(openModal);
 }
 
-async function doLoad(m: Model) {
+// EngineChoice picks one engine (and llama.cpp runner) for a single load.
+type EngineChoice = { kind: EngineKind; runner?: string };
+
+async function doLoad(m: Model, choice?: EngineChoice) {
   try {
-    await API.loadModel(m.id);
+    if (choice) await API.loadModelWith(m.id, choice.kind, choice.runner ?? "");
+    else await API.loadModel(m.id);
     void refreshStateNow(); // don't wait up to 2 s for the next poll tick
     Toast(`Loading ${m.id}…`);
     // watch the process directly: the poll events can miss a short-lived
@@ -153,6 +157,43 @@ function trashIcon() {
   return svg;
 }
 
+// engineChoiceModal lists the installed engines grouped by category (the
+// engines this model's format can run) and loads the model with the one the
+// user picks, for this load only.
+async function engineChoiceModal(m: Model) {
+  const kinds: EngineKind[] = m.format === "gguf" ? ["mlx-serve", "llama-cpp"] : ["splash", "mlx-serve"];
+  const [groups, custom] = await Promise.all([
+    Promise.all(kinds.map((k) => API.installedEnginesFor(k).catch(() => []))),
+    m.format === "gguf" ? API.customLlamaRunners().catch(() => []) : Promise.resolve([]),
+  ]);
+  const modal = { close: () => {} };
+  const pick = (choice: EngineChoice) => {
+    modal.close();
+    void doLoad(m, choice);
+  };
+  const section = (title: string, rows: HTMLElement[]) =>
+    h("div", { class: "settings-group" },
+      h("div", { class: "sidebar-section", style: "padding-left:0" }, title.toUpperCase()),
+      rows.length ? h("div", { class: "settings-card" }, ...rows) : h("div", { class: "muted", style: "padding:6px 0" }, "None installed"));
+  const row = (label: string, choice: EngineChoice) =>
+    h("div", { class: "model-row" },
+      h("div", { class: "model-main" }, h("div", { class: "model-name" }, label)),
+      h("button", { class: "btn btn-primary", onclick: () => pick(choice) }, "Load with this"));
+  const sections = kinds.map((k, i) => {
+    const installed = groups[i] ?? [];
+    const rows: HTMLElement[] = installed.map((e) =>
+      row(`${e.version}${e.current ? " · default" : ""}`, { kind: k, runner: k === "llama-cpp" ? `official:${e.version}` : undefined }));
+    if (k === "llama-cpp") {
+      for (const r of custom) rows.push(row(`${r.tag} · custom`, { kind: k, runner: r.id }));
+    }
+    return section(ENGINE_LABELS[k] ?? k, rows);
+  });
+  const body = h("div", {}, ...sections);
+  const built = Modal(`Load ${m.id} with…`, body, { wide: true });
+  modal.close = built.close;
+  return built;
+}
+
 function rowActions(m: Model, refresh: () => void): HTMLElement {
   const served = state.online && (state.models?.find((x: ModelInfo) => x.id === m.id)?.served ?? m.served);
   const serving = servingOrLoading(m);
@@ -179,6 +220,7 @@ function rowActions(m: Model, refresh: () => void): HTMLElement {
   }
   const failed = serving && state.procStatus === "failed";
   actions.append(h("button", { class: "btn btn-primary", "aria-label": `Load ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void doLoad(m); } }, failed ? "Retry" : "Load"));
+  actions.append(h("button", { class: "btn", "aria-label": `Load ${m.id} with another engine`, onclick: (e: MouseEvent) => { e.stopPropagation(); void engineChoiceModal(m).then(openModal); } }, "Load with…"));
   actions.append(h("button", { class: "btn", title: `Delete ${m.id}`, "aria-label": `Delete ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void confirmDelete(m, refresh); } }, trashIcon()));
   return actions;
 }

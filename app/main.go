@@ -153,7 +153,6 @@ func main() {
 		// Menu-bar icon with a live model status line.
 		var statusItem *mygo.MenuItem
 		var modelSync func(splash.SplashState)
-		var modelItem *mygo.MenuItem
 		if tray, err := mygo.NewTray(mygo.TrayOptions{ID: "splashmanager", Icon: trayIcon(), IconIsTemplate: true}); err == nil {
 			statusItem = &mygo.MenuItem{ID: "status", Label: "SplashManager", Subtitle: "no model", Disabled: true}
 			statusItem.SetBadgeShape(mygo.BadgeShapePill)
@@ -176,64 +175,68 @@ func main() {
 				defer modelMu.Unlock()
 				return modelNow
 			}
-			unloadItem := &mygo.MenuItem{ID: "model-unload", Label: "Unload model", Disabled: true,
-				Click: func(*mygo.MenuItem, *mygo.Window) {
-					go func() {
-						if _, err := svc.API().UnloadModel(); err != nil {
-							log.Println("unload from menu:", err)
-						}
-					}()
-				}}
-			settingsItem := &mygo.MenuItem{ID: "model-settings", Label: "Model settings…", Disabled: true,
-				Click: func(*mygo.MenuItem, *mygo.Window) {
-					if !win.IsVisible() {
-						win.Show()
+			unloadModel := func(*mygo.MenuItem, *mygo.Window) {
+				go func() {
+					if _, err := svc.API().UnloadModel(); err != nil {
+						log.Println("unload from menu:", err)
 					}
-					win.Focus()
-					if id := currentModel(); id != "" {
-						_ = NavigateEvent.Emit(win, "model:"+id)
-					}
-				}}
-			modelItem = &mygo.MenuItem{ID: "model", Label: "Model", Subtitle: "no model",
-				Submenu: []*mygo.MenuItem{unloadItem, settingsItem}}
+				}()
+			}
+			modelSettings := func(*mygo.MenuItem, *mygo.Window) {
+				if !win.IsVisible() {
+					win.Show()
+				}
+				win.Focus()
+				if id := currentModel(); id != "" {
+					_ = NavigateEvent.Emit(win, "model:"+id)
+				}
+			}
+			// The whole menu is rebuilt when the model state changes: updating
+			// a submenu's items in place does not refresh them in the tray.
+			buildTrayMenu := func(name, status string) *mygo.Menu {
+				nameLabel, subtitle := "No model loaded", "no model"
+				if name != "" {
+					nameLabel, subtitle = name, status
+				}
+				return mygo.NewMenu([]*mygo.MenuItem{
+					statusItem,
+					mygo.Separator(),
+					{ID: "model", Label: "Model", Subtitle: subtitle, Submenu: []*mygo.MenuItem{
+						{ID: "model-name", Label: nameLabel, Disabled: true},
+						mygo.Separator(),
+						{ID: "model-unload", Label: "Unload model", Disabled: name == "", Click: unloadModel},
+						{ID: "model-settings", Label: "Model settings…", Disabled: name == "", Click: modelSettings},
+					}},
+					mygo.Separator(),
+					{ID: "models", Label: "Models", Click: openView("models")},
+					{ID: "settings", Label: "Settings", Click: openView("settings")},
+					mygo.Separator(),
+					{ID: "quit", Label: "Quit", Click: func(*mygo.MenuItem, *mygo.Window) {
+						// Quit() runs the quit sequence — OnBeforeQuit unloads
+						// the model; Exit() would terminate the process without
+						// any quit events and orphan the engine
+						quitting = true
+						mygo.App.Quit()
+					}},
+				})
+			}
+			tray.SetMenu(buildTrayMenu("", "stopped"))
 			modelSync = func(st splash.SplashState) {
 				name := svc.API().ProcessServing()
 				if name == "" {
 					name = st.Model
 				}
 				status := svc.API().ProcessStatus()
-				modelMu.Lock()
-				modelNow = name
-				modelMu.Unlock()
 				key := name + "|" + status
 				if key == lastSync {
 					return
 				}
 				lastSync = key
-				subtitle := "no model"
-				if name != "" {
-					subtitle = name + " · " + status
-				}
-				modelItem.SetSubtitle(subtitle)
-				unloadItem.SetEnabled(name != "")
-				settingsItem.SetEnabled(name != "")
+				modelMu.Lock()
+				modelNow = name
+				modelMu.Unlock()
+				tray.SetMenu(buildTrayMenu(name, status))
 			}
-			tray.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-				statusItem,
-				mygo.Separator(),
-				modelItem,
-				mygo.Separator(),
-				{ID: "models", Label: "Models", Click: openView("models")},
-				{ID: "settings", Label: "Settings", Click: openView("settings")},
-				mygo.Separator(),
-				{ID: "quit", Label: "Quit", Click: func(*mygo.MenuItem, *mygo.Window) {
-					// Quit() runs the quit sequence — OnBeforeQuit unloads
-					// the model; Exit() would terminate the process without
-					// any quit events and orphan the engine
-					quitting = true
-					mygo.App.Quit()
-				}},
-			}))
 		} else {
 			log.Println("tray:", err)
 		}

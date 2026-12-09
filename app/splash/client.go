@@ -794,6 +794,22 @@ func (a API) LoadModel(modelID string) (string, error) {
 	return pm.Status(), nil
 }
 
+// LoadModelWith loads a model with the chosen engine kind (and llama.cpp
+// runner) for this load only; the model's saved override is not changed.
+func (a API) LoadModelWith(modelID, kind, runner string) (string, error) {
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return "", fmt.Errorf("process manager not ready")
+	}
+	if err := pm.LoadModelWith(modelID, LoadChoice{Kind: EngineKindFrom(kind), Runner: runner}); err != nil {
+		a.svc.pushLog("app", "load "+modelID+" with "+kind+" failed: "+err.Error())
+		return "", err
+	}
+	return pm.Status(), nil
+}
+
 // UnloadModel stops the Splash server process (soft release first).
 func (a API) UnloadModel() (string, error) {
 	a.svc.mu.RLock()

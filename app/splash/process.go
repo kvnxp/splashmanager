@@ -198,6 +198,22 @@ func parseWarmSteps(line string) (int, int, bool) {
 // Restart-on-failure with backoff, up to 2 consecutive failures before
 // giving up (the docs' quarantine pattern, simplified).
 func (p *ProcessManager) LoadModel(modelID string) error {
+	return p.load(modelID, nil)
+}
+
+// LoadChoice is the engine picked for one load from the UI's "Load with…"
+// modal. It overrides the model's engine override in memory only.
+type LoadChoice struct {
+	Kind   EngineKind
+	Runner string // llama.cpp runner id ("official:<version>" or a custom id); "" = default
+}
+
+// LoadModelWith loads the model with the chosen engine for this load only.
+func (p *ProcessManager) LoadModelWith(modelID string, choice LoadChoice) error {
+	return p.load(modelID, &choice)
+}
+
+func (p *ProcessManager) load(modelID string, choice *LoadChoice) error {
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
 
@@ -208,6 +224,19 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	ovr, err := p.st.Overrides(modelID)
 	if err != nil {
 		log.Println("overrides:", err)
+	}
+	if choice != nil {
+		flags := map[string]any{}
+		for k, v := range ovr.Flags {
+			flags[k] = v
+		}
+		flags[store.OverrideEngine] = string(choice.Kind)
+		if choice.Runner != "" {
+			flags[store.OverrideLlamaRunner] = choice.Runner
+		} else {
+			delete(flags, store.OverrideLlamaRunner)
+		}
+		ovr.Flags = flags
 	}
 	gl, err := p.st.GetLaunchOptions()
 	if err != nil {
@@ -239,6 +268,13 @@ func (p *ProcessManager) LoadModel(modelID string) error {
 	if e := stringDefault(ovr.Flags[store.OverrideEngine], ""); e != "" {
 		kind = EngineKindFrom(e)
 		pinned = string(kind)
+	}
+	// a pinned engine that is not installed hands the load to the default
+	// engine (Settings → Engine) for this load; the pin itself stays saved
+	if pinned != "" && p.engineBinPathFor(kind, ovr.Flags) == "" {
+		p.logf("%s is not installed — loading %s with the default engine", pinned, modelID)
+		pinned = ""
+		kind = EngineKindFrom(p.st.EngineKind())
 	}
 	// GGUF models default to mlx-serve: its --engine auto routes .gguf to
 	// the embedded llama.cpp/ds4 engines; the model modal can pin splash.
@@ -305,7 +341,8 @@ func (p *ProcessManager) startChain() bool {
 		p.chain = p.chain[1:]
 		modelID, modelPath, modelFormat, ovr, gl, port, seq := p.loadID, p.pendPath, p.pendFormat, p.pendOvr, p.pendGL, p.pendPort, p.stopSeq
 		p.mu.Unlock()
-		plan, err := launchEngine(kind, p.engineBinPathFor(kind, ovr), modelID, modelPath, modelFormat, ovr, gl, port, true)
+		bin := p.engineBinPathFor(kind, ovr)
+		plan, err := launchEngine(kind, bin, modelID, modelPath, modelFormat, ovr, gl, port, true)
 		if err != nil {
 			p.logf("skipping %s: %v", kind, err)
 			p.mu.Lock()
@@ -490,10 +527,8 @@ func (p *ProcessManager) engineBinPathFor(kind EngineKind, ovr map[string]any) s
 		return p.engineBinPath(kind)
 	}
 	runnerID := ""
-	explicitRunner := false
 	if ovr != nil {
 		runnerID = stringDefault(ovr[store.OverrideLlamaRunner], "")
-		explicitRunner = runnerID != ""
 	}
 	p.mu.Lock()
 	st := p.st
@@ -501,23 +536,18 @@ func (p *ProcessManager) engineBinPathFor(kind EngineKind, ovr map[string]any) s
 	if runnerID == "" && st != nil {
 		runnerID = st.LlamaRunner()
 	}
-	if st != nil {
+	if st != nil && runnerID != "" {
 		if strings.HasPrefix(runnerID, "official:") {
 			version := strings.TrimPrefix(runnerID, "official:")
 			bin := filepath.Join(llamaCppEnginesRoot(), version, "llama-server")
 			if fi, err := os.Stat(bin); err == nil && !fi.IsDir() {
 				return bin
 			}
-			if explicitRunner {
-				return ""
-			}
-		}
-		if bin := customLlamaRunnerBin(st, runnerID); bin != "" {
+		} else if bin := customLlamaRunnerBin(st, runnerID); bin != "" {
 			return bin
 		}
-		if explicitRunner {
-			return ""
-		}
+		// the pinned runner is gone: the load uses the default installed build
+		p.logf("llama.cpp runner %q is not installed — using the default llama.cpp", runnerID)
 	}
 	return p.engineBinPath(kind)
 }

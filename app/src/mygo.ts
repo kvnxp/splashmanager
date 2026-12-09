@@ -694,6 +694,8 @@ export const API = {
   llamaRequestMetrics: bind<[], LlamaRequest>("API.LlamaRequestMetrics", () => []),
   /** LoadModel starts (or restarts) the Splash server process with a model. */
   loadModel: bind<[string], string>("API.LoadModel", (modelID: string) => [modelID]),
+  /** LoadModelWith loads a model with the chosen engine kind (and llama.cpp runner) for this load only. */
+  loadModelWith: bind<[string, string, string], string>("API.LoadModelWith", (modelID: string, kind: string, runner: string) => [modelID, kind, runner]),
   /**
    * LoadProgress returns the stage of the current load, parsed from the
    * engine's log lines (starting | loading | warming + step/steps | ready).

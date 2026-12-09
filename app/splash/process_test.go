@@ -351,7 +351,7 @@ func TestFallbackChainExhaustedFails(t *testing.T) {
 	pm.stop()
 }
 
-func TestPinnedEngineDoesNotFallBack(t *testing.T) {
+func TestPinnedEngineMissingUsesDefault(t *testing.T) {
 	withEnginesRoot(t)
 	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
@@ -361,31 +361,73 @@ func TestPinnedEngineDoesNotFallBack(t *testing.T) {
 	if err := st.UpsertModel(store.Model{ID: "m1", Path: filepath.Join(t.TempDir(), "m1")}); err != nil {
 		t.Fatal(err)
 	}
-	// the model pins mlx-serve — even though a working mlx-serve is NOT
-	// installed and splash IS usable, the pinned failure must not hand the
-	// load to splash
+	// the model pins mlx-serve, which is not installed: the load must use the
+	// default engine (splash) instead of failing
 	if err := st.SetOverride(store.Override{ModelID: "m1", Flags: map[string]any{store.OverrideEngine: "mlx-serve"}}); err != nil {
 		t.Fatal(err)
 	}
 	s := NewService("http://127.0.0.1:8000")
 	s.SetStore(st)
 	pm := s.pm
+	if err := pm.SetBinaryPath(writeFakeRuntime(t, "exit 1\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pm.LoadModel("m1"); err != nil {
+		t.Fatalf("a pinned engine that is not installed must fall back to the default, got %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		pm.mu.Lock()
+		kind := pm.curKind
+		pm.mu.Unlock()
+		if kind == EngineSplash {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	pm.mu.Lock()
+	kind := pm.curKind
+	pm.mu.Unlock()
+	if kind != EngineSplash {
+		t.Fatalf("default engine not used: kind=%q", kind)
+	}
+	pm.stop()
+}
+
+func TestLoadModelWithOverridesEngineForOneLoad(t *testing.T) {
+	withEnginesRoot(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.UpsertModel(store.Model{ID: "m1", Path: filepath.Join(t.TempDir(), "m1")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetOverride(store.Override{ModelID: "m1", Flags: map[string]any{store.OverrideEngine: "splash"}}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService("http://127.0.0.1:8000")
+	s.SetStore(st)
+	pm := s.pm
+	// mlx-serve installed: the per-load choice runs it although the model pins splash
+	if _, err := s.API().InstallEngineFromArchiveFor(EngineMLXServe, makeMLXServeArchiveWithBin(t, "9.9.9", "#!/bin/sh\nsleep 300\n")); err != nil {
+		t.Fatal(err)
+	}
 	if err := pm.SetBinaryPath(writeFakeRuntime(t, "sleep 300\n")); err != nil {
 		t.Fatal(err)
 	}
-	err = pm.LoadModel("m1")
-	if err == nil || !strings.Contains(err.Error(), "no usable engine") {
-		t.Fatalf("a pinned engine that is not installed must fail the load, got %v", err)
+	if err := pm.LoadModelWith("m1", LoadChoice{Kind: EngineMLXServe}); err != nil {
+		t.Fatal(err)
 	}
 	pm.mu.Lock()
-	remaining, status, tried := len(pm.chain), pm.status, strings.Join(pm.tried, "; ")
+	kind := pm.curKind
 	pm.mu.Unlock()
-	// splash was usable but pinned out: nothing may be running
-	if remaining != 0 || status != "failed" {
-		t.Fatalf("want an exhausted chain in failed state, got remaining=%d status=%q", remaining, status)
+	if kind != EngineMLXServe {
+		t.Fatalf("per-load choice ignored: kind=%q", kind)
 	}
-	if !strings.Contains(tried, "mlx-serve not installed") {
-		t.Fatalf("the summary must name the pinned engine: %q", tried)
+	if ov, _ := st.Overrides("m1"); ov.Flags[store.OverrideEngine] != "splash" {
+		t.Fatalf("per-load choice must not change the saved override: %v", ov.Flags)
 	}
 	pm.stop()
 }
@@ -863,5 +905,32 @@ func TestNoteProgressMLXServe(t *testing.T) {
 	p.noteProgress("10:49:46 ngram table warm: done, 11.9 GB in 3.9 s (page cache)")
 	if lp := p.LoadProgress(); lp.Stage != "warming" || lp.Step != 5 || lp.Steps != 6 {
 		t.Fatalf("warming progress = %+v", lp)
+	}
+}
+
+func TestPinnedLlamaRunnerMissingUsesDefault(t *testing.T) {
+	withEnginesRoot(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	// the default llama.cpp: installed and current
+	if err := os.MkdirAll(filepath.Join(llamaCppEnginesRoot(), "b1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(llamaCppEnginesRoot(), "b1", "llama-server"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("b1", filepath.Join(llamaCppEnginesRoot(), "current")); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService("http://127.0.0.1:8000")
+	s.SetStore(st)
+	pm := s.pm
+	ovr := map[string]any{store.OverrideLlamaRunner: "official:b9999"}
+	want := filepath.Join(llamaCppEnginesRoot(), "b1", "llama-server")
+	if got := pm.engineBinPathFor(EngineLlamaCpp, ovr); got != want {
+		t.Fatalf("pinned runner missing: got %q, want the default %q", got, want)
 	}
 }
