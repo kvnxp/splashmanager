@@ -27,10 +27,14 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	draft := filepath.Join(t.TempDir(), "dflash2")
+	if err := os.MkdirAll(draft, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	plan, err := launchEngine(EngineMLXServe, bin, "qwen3.6", "/models/qwen3.6", "mlx", map[string]any{
 		"max_context":          "32768",
 		"idle_release":         "3600",
-		"draft_path":           "/drafts/dflash2",
+		"draft_path":           draft,
 		"kv_quant":             "8",
 		"kv_attn_mode":         "fused",
 		"gguf_engine":          "llama",
@@ -57,7 +61,7 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 	for _, want := range []string{
 		"serve --host 127.0.0.1 --port 8123 --metrics --max-tokens 512 --ctx-size 32768",
 		"--idle-evict-secs 3600",
-		"--drafter /drafts/dflash2",
+		"--drafter " + draft,
 		"--kv-quant 8 --kv-attn-mode fused",
 		"--no-vision",
 		"--os-reserve-gib 2",
@@ -203,6 +207,10 @@ func TestLaunchLlamaCppFlags(t *testing.T) {
 	if err := os.MkdirAll(draftDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	mmproj := filepath.Join(t.TempDir(), "vision.mmproj")
+	if err := os.WriteFile(mmproj, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(draftDir, "draft.gguf"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +247,7 @@ func TestLaunchLlamaCppFlags(t *testing.T) {
 		"llama_split_mode":          "tensor",
 		"llama_reasoning_budget":    "32768",
 		"llama_ple":                 "/models/engram/Qwen4-engram-Q8_0.gguf",
-		"llama_mmproj":              "/models/vision.mmproj",
+		"llama_mmproj":              mmproj,
 		"llama_kv_offload":          "off",
 		"llama_threads_batch":       "8",
 		"llama_swa_checkpoints":     "16",
@@ -274,7 +282,7 @@ func TestLaunchLlamaCppFlags(t *testing.T) {
 		"--split-mode tensor",
 		"--reasoning-budget 32768",
 		"--ple /models/engram/Qwen4-engram-Q8_0.gguf",
-		"--mmproj /models/vision.mmproj",
+		"--mmproj " + mmproj,
 		"-nkvo",
 		"-tb 8",
 		"--swa-checkpoints 16",
@@ -420,6 +428,16 @@ func TestLaunchLlamaCppEngineOptions(t *testing.T) {
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+}
+
+func TestMLXServeSkipsMissingDraft(t *testing.T) {
+	plan := launchMLXServe("/bin/mlx-serve", "/models/m", "safetensors",
+		map[string]any{"draft_path": filepath.Join(t.TempDir(), "gone")}, nil, 8000)
+	for _, a := range plan.Args {
+		if a == "--drafter" {
+			t.Fatalf("a missing draft must not be passed to mlx-serve: %v", plan.Args)
 		}
 	}
 }

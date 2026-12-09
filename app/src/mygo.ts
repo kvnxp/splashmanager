@@ -694,6 +694,8 @@ export const API = {
   llamaRequestMetrics: bind<[], LlamaRequest>("API.LlamaRequestMetrics", () => []),
   /** LoadModel starts (or restarts) the Splash server process with a model. */
   loadModel: bind<[string], string>("API.LoadModel", (modelID: string) => [modelID]),
+  /** MissingLoadPaths lists the model's configured files that are not on disk (skipped on load). */
+  missingLoadPaths: bind<[string], string[]>("API.MissingLoadPaths", (modelID: string) => [modelID]),
   /**
    * LoadModelWith loads a model with the chosen engine kind (and llama.cpp
    * runner) for this load only; the model's saved override is not changed.

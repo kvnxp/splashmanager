@@ -19,10 +19,14 @@ import (
 )
 
 func TestBuildServeArgs(t *testing.T) {
+	draft := filepath.Join(t.TempDir(), "gemma-dflash2")
+	if err := os.MkdirAll(draft, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	args := buildServeArgs("gemma-test", "/models/x", map[string]any{
 		store.OverrideMaxContext: "32768",
 		store.OverrideExpertMem:  "4294967296",
-		store.OverrideDraftPath:  "/drafts/gemma-dflash2",
+		store.OverrideDraftPath:  draft,
 	}, map[string]string{
 		"max_memory":       "auto",
 		"max_cache_disk":   "17179869184",
@@ -37,7 +41,7 @@ func TestBuildServeArgs(t *testing.T) {
 	for _, want := range []string{
 		"serve --model local/gemma-test --model-dir /models/x --port 8000 --offline",
 		"--allow-idle-sleep",
-		"--draft-model /drafts/gemma-dflash2",
+		"--draft-model " + draft,
 		"--max-context 32768",
 		"--max-memory auto",
 		"--max-cache-disk 17179869184",
@@ -932,5 +936,33 @@ func TestPinnedLlamaRunnerMissingUsesDefault(t *testing.T) {
 	want := filepath.Join(llamaCppEnginesRoot(), "b1", "llama-server")
 	if got := pm.engineBinPathFor(EngineLlamaCpp, ovr); got != want {
 		t.Fatalf("pinned runner missing: got %q, want the default %q", got, want)
+	}
+}
+
+func TestWatchReadyFailsSilentEngine(t *testing.T) {
+	engine := exec.Command("sleep", "30")
+	engine.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := engine.Start(); err != nil {
+		t.Fatal(err)
+	}
+	reaped := make(chan struct{})
+	go func() { _ = engine.Wait(); close(reaped) }()
+	defer func() { _ = syscall.Kill(-engine.Process.Pid, syscall.SIGKILL) }()
+
+	pm := &ProcessManager{status: "ready", curKind: EngineSplash, loadID: "m", cmd: engine}
+	for i := 0; i < readyGrace-1; i++ {
+		pm.watchReady(false)
+	}
+	if pm.Status() != "ready" {
+		t.Fatalf("one missed poll window must not fail the engine: %s", pm.Status())
+	}
+	pm.watchReady(false)
+	if pm.Status() != "failed" {
+		t.Fatalf("a ready engine silent for %d ticks must fail, got %s", readyGrace, pm.Status())
+	}
+	select {
+	case <-reaped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the silent engine was not killed")
 	}
 }

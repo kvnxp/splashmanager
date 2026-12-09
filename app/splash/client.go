@@ -794,6 +794,27 @@ func (a API) LoadModel(modelID string) (string, error) {
 	return pm.Status(), nil
 }
 
+// MissingLoadPaths lists the model's configured files that are not on disk.
+// A load leaves them out (draft, mmproj), so the UI asks before loading.
+func (a API) MissingLoadPaths(modelID string) []string {
+	st, err := a.store()
+	if err != nil {
+		return nil
+	}
+	ovr, err := st.Overrides(modelID)
+	if err != nil {
+		return nil
+	}
+	var missing []string
+	for _, key := range []string{"draft_path", "llama_mmproj"} {
+		p, _ := ovr.Flags[key].(string)
+		if p != "" && !pathExists(p) {
+			missing = append(missing, p)
+		}
+	}
+	return missing
+}
+
 // LoadModelWith loads a model with the chosen engine kind (and llama.cpp
 // runner) for this load only; the model's saved override is not changed.
 func (a API) LoadModelWith(modelID, kind, runner string) (string, error) {
@@ -1781,6 +1802,7 @@ func (s *Service) markReady() {
 	if pm == nil || pm.Serving() == "" {
 		return
 	}
+	pm.watchReady(online)
 	// mlx-serve can advertise the model as served before its blocking
 	// /v1/load-model request has completed. loadMLXModel is the authority for
 	// this engine and calls SetReady only after the weights are resident.

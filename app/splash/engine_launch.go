@@ -79,7 +79,7 @@ func launchMLXServe(binPath, modelPath, format string, overrideFlags map[string]
 		args = append(args, "--idle-evict-secs", v)
 	}
 	// the draft checkpoint: splash's --draft-model analog
-	if v := stringDefault(overrideFlags["draft_path"], launchOpts["draft_path"]); v != "" {
+	if v := stringDefault(overrideFlags["draft_path"], launchOpts["draft_path"]); v != "" && pathExists(v) {
 		args = append(args, "--drafter", v)
 	}
 	// KV quantization speaks {off, 4, 8} (splash speaks {int8, bf16}). For
@@ -155,6 +155,13 @@ func launchMLXServe(binPath, modelPath, format string, overrideFlags map[string]
 		args = append(args, "--prefix-cache-entries", v)
 	}
 	return EngineLaunch{Kind: EngineMLXServe, Bin: binPath, Args: args, Env: env}
+}
+
+// pathExists reports whether a draft directory or file is on disk; a stale
+// draft path is left out of the launch instead of failing the engine.
+func pathExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }
 
 // launchLlamaCpp builds the llama-server argv for a GGUF model: the model
@@ -429,7 +436,7 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 			}
 		}
 	}
-	if mmproj != "" {
+	if mmproj != "" && pathExists(mmproj) {
 		args = append(args, "--mmproj", mmproj)
 	}
 	if ovr("llama_no_mmproj") == "on" {

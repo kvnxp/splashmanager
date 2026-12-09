@@ -101,8 +101,24 @@ function errorModal(title: string, detail: string, hint?: string) {
 // EngineChoice picks one engine (and llama.cpp runner) for a single load.
 type EngineChoice = { kind: EngineKind; runner?: string };
 
+// confirmMissingFiles warns before a load skips configured files that are
+// not on disk. Resolves true only when the user chooses to load without them.
+function confirmMissingFiles(m: Model, missing: string[]): Promise<boolean> {
+  return new Promise((resolve) => {
+    const dlg = Modal(`Missing files — ${m.id}`, h("div", {},
+      h("p", { style: "margin:0 0 8px" }, "These configured files are not on disk. The load will skip them:"),
+      h("pre", { class: "error-detail", style: "white-space:pre-wrap;font-size:0.78rem;margin:0 0 10px" }, missing.join("\n")),
+      h("div", { class: "row", style: "justify-content:flex-end" },
+        h("button", { class: "btn", onclick: () => { dlg.close(); resolve(false); } }, "Cancel"),
+        h("button", { class: "btn btn-primary", onclick: () => { dlg.close(); resolve(true); } }, "Load without them"))));
+    openModal(dlg);
+  });
+}
+
 async function doLoad(m: Model, choice?: EngineChoice) {
   try {
+    const missing = await API.missingLoadPaths(m.id).catch(() => [] as string[]);
+    if (missing.length > 0 && !(await confirmMissingFiles(m, missing))) return;
     if (choice) await API.loadModelWith(m.id, choice.kind, choice.runner ?? "");
     else await API.loadModel(m.id);
     void refreshStateNow(); // don't wait up to 2 s for the next poll tick

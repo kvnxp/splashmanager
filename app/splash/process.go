@@ -61,16 +61,17 @@ type ProcessManager struct {
 	llamaReq llamaRequestStore
 
 	// engine fallback: the load walks the chain when an engine gives up
-	chain      []EngineKind   // remaining candidates, preferred first
-	curKind    EngineKind     // kind of the running attempt
-	engineID   string         // the engine's own id for the loaded model (mlx-serve: the dir basename)
-	tried      []string       // per-engine skip/failure notes for the final error
-	pendPath   string         // model dir of the pending load
-	pendFormat string         // format of the pending load (mlx | gguf) — steers engine-specific flag mappings
-	pendOvr    map[string]any // per-model flags of the pending load
-	pendGL     map[string]string
-	pendPort   int
-	stopSeq    int // bumped by stop(); guards the fallback handoff
+	chain        []EngineKind   // remaining candidates, preferred first
+	curKind      EngineKind     // kind of the running attempt
+	engineID     string         // the engine's own id for the loaded model (mlx-serve: the dir basename)
+	tried        []string       // per-engine skip/failure notes for the final error
+	pendPath     string         // model dir of the pending load
+	pendFormat   string         // format of the pending load (mlx | gguf) — steers engine-specific flag mappings
+	pendOvr      map[string]any // per-model flags of the pending load
+	pendGL       map[string]string
+	pendPort     int
+	stopSeq      int // bumped by stop(); guards the fallback handoff
+	offlineTicks int // consecutive poll ticks the ready engine did not answer
 }
 
 // LoadProgress is the engine load's progress, parsed from its log lines.
@@ -132,6 +133,46 @@ func (p *ProcessManager) LoadProgress() LoadProgress {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return LoadProgress{Stage: p.stage, Step: p.warmN, Steps: p.warmM}
+}
+
+// readyGrace is how many consecutive poll ticks (2 s each) a ready engine may
+// stop answering before it is treated as dead.
+const readyGrace = 3
+
+// watchReady fails a ready engine that stops answering: the status must not
+// keep saying "loaded" while nothing is listening. The engine process is
+// killed so the supervisor in run() restarts it or falls back.
+func (p *ProcessManager) watchReady(online bool) {
+	p.mu.Lock()
+	if online || p.status != "ready" {
+		p.offlineTicks = 0
+		p.mu.Unlock()
+		return
+	}
+	p.offlineTicks++
+	if p.offlineTicks < readyGrace {
+		p.mu.Unlock()
+		return
+	}
+	p.offlineTicks = 0
+	p.status = "failed"
+	p.lastErr = "engine stopped answering"
+	var pid int
+	if p.cmd != nil && p.cmd.Process != nil {
+		pid = p.cmd.Process.Pid
+	}
+	kind, modelID := p.curKind, p.loadID
+	p.mu.Unlock()
+	p.logf("engine stopped answering while ready — failing the load")
+	if kind == EngineMLXServe {
+		// loadFailed stops the server and hands the load to the next engine;
+		// a bare restart would not reload the model by path
+		go p.loadFailed(modelID, "the engine stopped answering")
+		return
+	}
+	if pid != 0 {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
 }
 
 // SetReady flips the process to "ready" (the poll loop calls it once the
@@ -1163,7 +1204,7 @@ func buildServeArgs(modelID, modelPath string, overrideFlags map[string]any, lau
 	}
 	// per-model draft: a local DFlash2 draft directory (empty = the family's
 	// released draft from the HF cache).
-	if d := get(store.OverrideDraftPath); d != "" {
+	if d := get(store.OverrideDraftPath); d != "" && pathExists(d) {
 		args = append(args, "--draft-model", d)
 	}
 	// max context: per-model only (a per-request-agnostic engine setting).

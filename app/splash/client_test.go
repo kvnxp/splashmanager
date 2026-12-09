@@ -123,3 +123,28 @@ func TestModelEnginesUsesEffectiveDefaultsAndOverrides(t *testing.T) {
 		}
 	}
 }
+
+func TestMissingLoadPaths(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	present := filepath.Join(t.TempDir(), "draft")
+	if err := os.MkdirAll(present, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gone := filepath.Join(t.TempDir(), "gone")
+	if err := st.SetOverride(store.Override{ModelID: "m1", Flags: map[string]any{
+		store.OverrideDraftPath: gone,
+		"llama_mmproj":          present,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService("http://127.0.0.1:8000")
+	s.SetStore(st)
+	got := s.API().MissingLoadPaths("m1")
+	if len(got) != 1 || got[0] != gone {
+		t.Fatalf("missing paths = %v, want only %s", got, gone)
+	}
+}
