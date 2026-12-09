@@ -587,13 +587,22 @@ export async function openModelSettings(id: string) {
   if (m) openModal(await detailModal(m));
 }
 
+// repoOf is the provider repo id of a model: its registry id when that is a
+// repo id, else the publisher/model folder pair of a local model's path.
+function repoOf(m: Model): string | null {
+  if (m.id.includes("/")) return m.id;
+  const parts = m.path.split("/").filter(Boolean);
+  return parts.length >= 2 ? `${parts[parts.length - 2]}/${parts[parts.length - 1]}` : null;
+}
+
 // modelPageURL is the model's page on the provider it came from: ModelScope
 // when a ModelScope download of that repo exists, HuggingFace otherwise.
-async function modelPageURL(id: string): Promise<string | null> {
-  if (!id.includes("/")) return null;
+async function modelPageURL(m: Model): Promise<string | null> {
+  const repo = repoOf(m);
+  if (!repo) return null;
   const jobs = (await API.downloads().catch(() => [])) ?? [];
-  const fromModelScope = jobs.some((j) => j.repo === id && j.provider === "modelscope");
-  return fromModelScope ? `https://modelscope.cn/models/${id}` : `https://huggingface.co/${id}`;
+  const fromModelScope = jobs.some((j) => j.repo === repo && j.provider === "modelscope");
+  return fromModelScope ? `https://modelscope.cn/models/${repo}` : `https://huggingface.co/${repo}`;
 }
 
 async function detailModal(m: Model) {
@@ -1158,13 +1167,13 @@ async function detailModal(m: Model) {
         return h("button", { class: "btn btn-ghost", style: "padding:4px 6px", title: `Reveal in Finder — ${m.path}`, "aria-label": "Reveal in Finder", onclick: () => { API.revealPath(m.path).catch((e) => alert(String(e))); } }, svg);
       })(),
       (() => {
-        if (!m.id.includes("/")) return null; // a local folder has no provider page
+        if (!repoOf(m)) return null;
         const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         svg.setAttribute("viewBox", "0 0 16 16");
         svg.setAttribute("class", "btn-svg");
         svg.innerHTML = '<circle cx="8" cy="8" r="5.8" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M2.2 8h11.6M8 2.2c-1.9 2-1.9 9.6 0 11.6M8 2.2c1.9 2 1.9 9.6 0 11.6" fill="none" stroke="currentColor" stroke-width="1.2"/>';
         return h("button", { class: "btn btn-ghost", style: "padding:4px 6px", title: "Open the model page", "aria-label": "Open the model page", onclick: () => {
-          void modelPageURL(m.id).then((url) => { if (url) return API.openURL(url); }).catch((e) => alert(String(e)));
+          void modelPageURL(m).then((url) => { if (url) return API.openURL(url); }).catch((e) => alert(String(e)));
         } }, svg);
       })(),
     ),

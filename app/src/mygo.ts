@@ -694,8 +694,6 @@ export const API = {
   llamaRequestMetrics: bind<[], LlamaRequest>("API.LlamaRequestMetrics", () => []),
   /** LoadModel starts (or restarts) the Splash server process with a model. */
   loadModel: bind<[string], string>("API.LoadModel", (modelID: string) => [modelID]),
-  /** MissingLoadPaths lists the model's configured files that are not on disk (skipped on load). */
-  missingLoadPaths: bind<[string], string[]>("API.MissingLoadPaths", (modelID: string) => [modelID]),
   /**
    * LoadModelWith loads a model with the chosen engine kind (and llama.cpp
    * runner) for this load only; the model's saved override is not changed.
@@ -711,6 +709,11 @@ export const API = {
    * hw.memsize), 0 when it cannot be read — used for the Memory-limit presets.
    */
   machineMemory: bind<[], number>("API.MachineMemory", () => []),
+  /**
+   * MissingLoadPaths lists the model's configured files that are not on disk.
+   * A load leaves them out (draft, mmproj), so the UI asks before loading.
+   */
+  missingLoadPaths: bind<[string], string[]>("API.MissingLoadPaths", (modelID: string) => [modelID]),
   /**
    * ProcessEngineKind is the engine kind of the running attempt ("" when
    * nothing runs) — the dashboard keys its metrics view off it.
