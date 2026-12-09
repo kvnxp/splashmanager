@@ -110,6 +110,8 @@ async function doLoad(m: Model) {
     for (;;) {
       await new Promise((r) => setTimeout(r, 500));
       const st = await API.processStatus();
+      const serving = await API.processServing();
+      if (serving && serving !== m.id) return;
       if (st === "ready") return; // up and serving
       if (st === "failed") {
         const tail = (await API.processError()).trim() || "(no engine output)";
@@ -120,7 +122,7 @@ async function doLoad(m: Model) {
         // a failed attempt hands off through a brief stopped window; if an
         // error was recorded, this stop is that failure — not an unload
         const tail = (await API.processError()).trim();
-        if (tail) {
+        if (tail && serving === m.id) {
           errorModal(`Loading failed — ${m.id}`, tail, "Full engine output is in Logs.");
         }
         return;
@@ -513,7 +515,7 @@ async function detailModal(m: Model) {
     { value: "65536", label: "64K" },
     { value: "131072", label: "128K" },
     { value: "262144", label: "256K" },
-    { value: "1048576", label: "1M" },
+    { value: "1000000", label: "1M" },
   ], "e.g. 131072 (ceiling 1010000)", false);
   const idleRelease = choiceField(flags.idle_release, [
     { value: "600", label: "After 10 minutes" },
@@ -523,10 +525,10 @@ async function detailModal(m: Model) {
   ], "seconds (e.g. 300)", true, "After 10 minutes · Default");
   const kvFormat = choiceField(flags.kv_format, [{ value: "int8", label: "8-bit" }, { value: "bf16", label: "bf16" }], "", true, "8-bit · Default");
   const stateFormat = choiceField(flags.state_format, [{ value: "fp32", label: "32-bit" }, { value: "bf16", label: "bf16" }], "", true, "32-bit · Default");
-  // --expert-memory/--ple-memory take BYTES only in the real binary (no
-  // auto/off) — Default omits the flag (engine default), Custom is bytes.
-  const expert = choiceField(flags.expert_memory, [], "e.g. 4294967296", true, "Engine default");
-  const ple = choiceField(flags.ple_memory, [], "e.g. 4294967296", true, "Engine default");
+  // --expert-memory/--ple-memory: size (e.g. 16G), auto (the default, omitted
+  // here) or off (load the whole table/every expert).
+  const expert = choiceField(flags.expert_memory, [{ value: "off", label: "Off · load all experts" }], "e.g. 16G", true, "Auto · Default");
+  const ple = choiceField(flags.ple_memory, [{ value: "off", label: "Off · load whole table" }], "e.g. 2G", true, "Auto · Default");
   // Engine options follow the model's format: Splash serves MLX models,
   // MLX-serve serves MLX and GGUF, llama.cpp serves GGUF only. A stored
   // engine outside the format's list stays visible (correctable). The
@@ -674,8 +676,8 @@ async function detailModal(m: Model) {
   const llamaPle = choiceField(flags.llama_ple, [], "path to an engram .gguf file", true, "Embedded · Default");
   const llamaMmproj = choiceField(flags.llama_mmproj, [], "path to the .mmproj file", true, "Auto · Default");
   const llamaNoMmproj = choiceField(flags.llama_no_mmproj, [
-    { value: "on", label: "Off" },
-    { value: "off", label: "On" },
+    { value: "on", label: "Disabled (--no-mmproj)" },
+    { value: "off", label: "Enabled" },
   ], "", true, "Auto · Default");
   const llamaKvOffload = choiceField(flags.llama_kv_offload, [
     { value: "on", label: "On" },

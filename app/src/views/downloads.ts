@@ -137,7 +137,7 @@ function jobsSection(jobs: DownloadJob[], speeds: Map<string, number | null>): H
       }
     }
     if (j.status === "done") {
-      actions.append(btn("Delete", "btn-danger", async () => { await API.deleteDownload(j.id, true); Toast("Model deleted"); }));
+      actions.append(btn("Clear", "", async () => { await API.clearDownload(j.id); Toast("Download cleared"); }));
     }
     const errLine = j.status === "failed" && j.error
       ? h("div", { class: "muted", style: "font-size:0.75rem;word-break:break-all;color:var(--error,#c0392b)" }, j.error)

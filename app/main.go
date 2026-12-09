@@ -97,6 +97,18 @@ func main() {
 	// loop and the window log stream must live in the main scope instead.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_, _ = svc.API().ScanAll()
+			}
+		}
+	}()
 	logCh := logs.Subscribe()
 	defer logs.Unsubscribe(logCh)
 	webLogCh := logs.Subscribe()
@@ -215,11 +227,9 @@ func main() {
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		// OnBeforeQuit also runs when macOS is shutting down. Mark the app as
 		// quitting before the window's OnClose handler runs, otherwise the
-		// menu-bar window can cancel the system's quit request.
+		// menu-bar window can cancel the system's quit request. Do not unload:
+		// the engine is independent and must remain in the background.
 		quitting = true
-		if _, err := svc.API().UnloadModel(); err != nil {
-			log.Println("unload on quit:", err)
-		}
 	})
 	mygo.App.OnQuitCanceled(func() {
 		quitting = false

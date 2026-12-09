@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -421,6 +422,55 @@ func (s *Store) UpsertModel(m Model) error {
 on conflict(path) do update set id = excluded.id, family = excluded.family, quant = excluded.quant, size = excluded.size, format = excluded.format, scanned = excluded.scanned, meta = excluded.meta`,
 		m.ID, m.Family, m.Quant, m.Path, m.Size, m.Format, time.Now().UnixMilli(), m.Meta)
 	return err
+}
+
+// DeleteModelsUnder removes registry entries whose model path is the folder
+// itself or is below it. Files on disk are not touched.
+func (s *Store) DeleteModelsUnder(folder string) error {
+	rows, err := s.db.Query("select path from models")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var paths []string
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(folder, path)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			paths = append(paths, path)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
+		if _, err := tx.Exec("delete from models where path = ?", path); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ReplaceFolderModels reconciles one configured folder: stale registry rows
+// below it are removed, then the models found by the latest scan are upserted.
+func (s *Store) ReplaceFolderModels(folder string, found []Model) error {
+	if err := s.DeleteModelsUnder(folder); err != nil {
+		return err
+	}
+	for _, m := range found {
+		if err := s.UpsertModel(m); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) Models() ([]Model, error) {

@@ -336,6 +336,57 @@ func TestRemoveFolderPurgesItsModels(t *testing.T) {
 	}
 }
 
+func TestReplaceFolderModelsRemovesDeletedDirectory(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	folder := t.TempDir()
+	deleted := filepath.Join(folder, "deleted")
+	remaining := filepath.Join(folder, "remaining")
+	if err := st.ReplaceFolderModels(folder, []Model{
+		{ID: "deleted", Path: deleted},
+		{ID: "remaining", Path: remaining},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceFolderModels(folder, []Model{
+		{ID: "remaining", Path: remaining},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ms, _ := st.Models()
+	if len(ms) != 1 || ms[0].ID != "remaining" {
+		t.Fatalf("deleted model remained in registry: %+v", ms)
+	}
+}
+
+func TestDeleteModelsUnderPurgesMissingFolderOnly(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	root := t.TempDir()
+	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
+	if err := st.UpsertModel(Model{ID: "a-model", Path: filepath.Join(a, "m")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertModel(Model{ID: "b-model", Path: filepath.Join(b, "m")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteModelsUnder(a); err != nil {
+		t.Fatal(err)
+	}
+	ms, _ := st.Models()
+	if len(ms) != 1 || ms[0].ID != "b-model" {
+		t.Fatalf("purge affected another folder: %+v", ms)
+	}
+}
+
 func TestPruneOutside(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "db"))
 	if err != nil {

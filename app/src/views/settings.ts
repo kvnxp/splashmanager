@@ -488,12 +488,12 @@ async function engineSection() {
     return sw;
   };
   mlxOptionsCard.replaceChildren(
-    h("div", { class: "sidebar-section", style: "padding-left:0" }, "MEMORY & GPU"),
+    h("div", { class: "sidebar-section", style: "padding-left:0" }, "MEMORY & GPU · MLX-serve"),
     settingRow("OS reserve (GiB)", "RAM the engine keeps out of its memory plan for macOS — empty = engine default (1/8 of RAM, 2–8 GB), 0 = no reserve.", numInput("os_reserve_gib", { min: 0, max: 64, placeholder: "auto" })),
     settingRow("Skip memory preflight", "Load without checking free RAM first. A real over-commit can crash the server.", switchInput("skip_mem_preflight")),
-    settingRow("Max resident memory", "Cap of resident bytes across loaded models — empty = engine default (auto), 0 = disabled, or a size like 24GB.", textInput("max_resident_mem", "auto · 0 · e.g. 24GB")),
+    settingRow("Max resident memory (MLX-serve)", "Cap of resident bytes across loaded models — empty = engine default (auto), 0 = disabled, or a size like 24GB.", textInput("max_resident_mem", "auto · 0 · e.g. 24GB")),
     settingRow("Wired margin (GiB)", "How far a memory plan may go under the GPU wired limit — empty = engine default (8).", numInput("wired_margin_gib", { min: 2, max: 32, placeholder: "8" })),
-    h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "RUNTIME"),
+    h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "RUNTIME · MLX-serve"),
     settingRow("Warmup", "Compile Metal kernels before a model reports ready (full) or skip the eager warmup (skip). Empty = engine default (eager).", selectInput("warmup", "Eager · Default", [["full", "Full — kernels before ready"], ["skip", "Skip the eager warmup"]])),
     settingRow("Request timeout (s)", "Abort a request after N seconds without a token — empty = engine default (300), 0 = never.", numInput("timeout", { min: 0, placeholder: "300" })),
     settingRow("Default max tokens", "Generation cap when the client omits max_tokens — the engine default is 100 (low). Empty = keep 100.", numInput("max_tokens", { min: 1, placeholder: "100" })),
@@ -797,20 +797,20 @@ type RowSpec = { key: string; label: string; desc: string; kind: RowKind; option
 
 const GENERAL_CARDS: { title: string; rows: RowSpec[] }[] = [
   {
-    title: "Server",
+    title: "Server · Splash only",
     rows: [
-      { key: "max_memory", label: "Memory limit", desc: "Memory budget for the server process (--max-memory). Auto uses the engine's default; the presets and Custom are exact bytes.", kind: "choice", placeholder: "bytes (e.g. 17179869184)", choices: [
+      { key: "max_memory", label: "Memory limit (Splash)", desc: "Memory budget for the server process (--max-memory). Auto uses the engine's default; the presets and Custom are exact bytes.", kind: "choice", placeholder: "bytes (e.g. 17179869184)", choices: [
         { value: "8589934592", label: "8 GB" },
         { value: "12884901888", label: "12 GB" },
         { value: "17179869184", label: "16 GB" },
         { value: "25769803776", label: "24 GB" },
         { value: "34359738368", label: "32 GB" },
       ], defaultLabel: "Auto · Default" },
-      { key: "idle_sleep", label: "Idle sleep", desc: "Prevent or allow the system sleep from being triggered by engine idleness.", kind: "select", choices: [{ value: "prevent", label: "Prevent" }, { value: "allow", label: "Allow" }], defaultLabel: "Prevent · Default" },
+      { key: "idle_sleep", label: "Idle sleep (Splash)", desc: "Prevent or allow the system sleep from being triggered by engine idleness.", kind: "select", choices: [{ value: "prevent", label: "Prevent" }, { value: "allow", label: "Allow" }], defaultLabel: "Prevent · Default" },
     ],
   },
   {
-    title: "Engine performance",
+    title: "Engine performance · Splash only",
     rows: [
       { key: "ane", label: "ANE", desc: "Use the Apple Neural Engine for supported ops. Off runs prefill on the GPU alone (--disable-ane).", kind: "select", choices: [{ value: "on", label: "On" }, { value: "off", label: "Off" }], defaultLabel: "On · Default" },
       { key: "verify_rows", label: "Verify rows", desc: "Verify which rows the engine computes: auto picks the fastest per cycle, all repeats outputs exactly.", kind: "select", choices: [{ value: "auto", label: "Auto" }, { value: "all", label: "All" }], defaultLabel: "Auto · Default" },
@@ -832,7 +832,7 @@ const GENERAL_CARDS: { title: string; rows: RowSpec[] }[] = [
     ],
   },
   {
-    title: "Memory & cache",
+    title: "Memory & cache · Splash only",
     rows: [
       { key: "max_cache_disk", label: "Max cache disk", desc: "SSD quota for cached KV pages and states. Auto follows the volume (about a quarter of its free space, at most 32 GB); 0 turns the cache off.", kind: "choice", placeholder: "bytes (e.g. 17179869184)", choices: [
         { value: "8589934592", label: "8 GB" },

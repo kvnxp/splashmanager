@@ -333,9 +333,10 @@ func (s *Service) SetStore(st *store.Store) {
 	s.pm = NewProcessManager(s, st)
 	s.pm.SetLogSink(func(text string) { s.pushLog("engine", text) })
 	s.mu.Unlock()
-	// an engine that outlived the previous app session (crash, forced
-	// kill) must not keep its port or weights: reclaim it by persisted PID
-	s.pm.killOrphanEngine()
+	// Reconnect to a healthy engine that outlived the previous app session.
+	// Do not kill it: the app's explicit quit and window close leave it in
+	// the background for the next session.
+	s.pm.RecoverRunningEngine()
 	// llama.cpp --api-key: the poller must authenticate like any client
 	if key, _ := st.LlamaOptions()["llama_api_key"]; key != "" {
 		s.authKey = key
@@ -511,6 +512,11 @@ func (a API) ScanAll() (int, error) {
 	for _, f := range fs {
 		if err := a.svc.rescanFolder(st, f.Path); err != nil {
 			log.Println("scan", f.Path, ":", err)
+			if fi, statErr := os.Stat(f.Path); statErr != nil || fi == nil || !fi.IsDir() {
+				if purgeErr := st.DeleteModelsUnder(f.Path); purgeErr != nil {
+					log.Println("purge missing folder", f.Path, ":", purgeErr)
+				}
+			}
 			continue
 		}
 		n++
@@ -1896,12 +1902,7 @@ func (s *Service) rescanFolder(st *store.Store, folder string) error {
 	if err != nil {
 		return err
 	}
-	for _, m := range ms {
-		if err := st.UpsertModel(m); err != nil {
-			return err
-		}
-	}
-	return nil
+	return st.ReplaceFolderModels(folder, ms)
 }
 
 // ---- profiles (generation presets) ----

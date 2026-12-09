@@ -43,6 +43,7 @@ type ProcessManager struct {
 	st      *store.Store
 	binPath string // path to the splash binary (setting splash_path)
 
+	opMu    sync.Mutex
 	mu      sync.Mutex
 	cmd     *exec.Cmd
 	loadID  string // model id being served, "" when none
@@ -197,6 +198,9 @@ func parseWarmSteps(line string) (int, int, bool) {
 // Restart-on-failure with backoff, up to 2 consecutive failures before
 // giving up (the docs' quarantine pattern, simplified).
 func (p *ProcessManager) LoadModel(modelID string) error {
+	p.opMu.Lock()
+	defer p.opMu.Unlock()
+
 	m, err := p.modelByID(modelID)
 	if err != nil {
 		return err
@@ -337,6 +341,11 @@ func (p *ProcessManager) launchPlan(kind EngineKind, plan EngineLaunch, modelID,
 	quit := p.quit
 	p.mu.Unlock()
 
+	if p.st != nil {
+		_ = p.st.SetSetting("engine_model", modelID)
+		_ = p.st.SetSetting("engine_kind", string(kind))
+	}
+
 	go p.run(plan.Bin, plan.Args, plan.Env, deadCh, ctx, quit)
 	if kind == EngineMLXServe {
 		go p.loadMLXModel(ctx, quit, modelID, modelPath, port, seq)
@@ -424,7 +433,6 @@ func (p *ProcessManager) loadMLXModel(ctx context.Context, quit chan struct{}, m
 func (p *ProcessManager) loadFailed(modelID string, detail string) {
 	p.mu.Lock()
 	p.status = "failed"
-	p.lastErr = "mlx-serve load failed: " + detail
 	p.tried = append(p.tried, "mlx-serve: load failed — "+detail)
 	p.mu.Unlock()
 	p.logf("mlx-serve load failed: %s", detail)
@@ -432,6 +440,7 @@ func (p *ProcessManager) loadFailed(modelID string, detail string) {
 	p.mu.Lock()
 	if p.loadID == modelID {
 		p.status = "failed" // stay visibly failed through the handoff window
+		p.lastErr = "mlx-serve load failed: " + detail
 	}
 	p.mu.Unlock()
 	time.Sleep(500 * time.Millisecond)
@@ -439,7 +448,7 @@ func (p *ProcessManager) loadFailed(modelID string, detail string) {
 		p.mu.Lock()
 		if p.loadID == modelID {
 			p.status = "failed"
-			p.lastErr = "all engines failed for " + modelID + " — " + p.triedSnapshot()
+			p.lastErr = "all engines failed for " + modelID + " — " + strings.Join(p.tried, "; ")
 		}
 		p.mu.Unlock()
 		p.logf("all engines failed for %s — %s", modelID, p.triedSnapshot())
@@ -527,6 +536,9 @@ func (p *ProcessManager) fallbackAfterFailure() {
 	if remaining == 0 {
 		p.mu.Lock()
 		p.tried = append(p.tried, string(cur)+": failed to stay up")
+		summary := strings.Join(p.tried, "; ")
+		p.status = "failed"
+		p.lastErr = "all engines failed for " + modelID + " — " + summary
 		p.mu.Unlock()
 		p.logf("no other engine to fall back to — %s exhausted", cur)
 		return
@@ -563,6 +575,9 @@ func (p *ProcessManager) triedSnapshot() string {
 // (POST /v1/memory/release frees weights while idle; 409 if busy — but a
 // full model switch needs the process gone either way).
 func (p *ProcessManager) UnloadModel() error {
+	p.opMu.Lock()
+	defer p.opMu.Unlock()
+
 	p.mu.Lock()
 	p.loadID = ""
 	p.mu.Unlock()
@@ -586,6 +601,9 @@ func (p *ProcessManager) stop() {
 	// closing the same channel twice panics
 	p.cmd, p.cancel, p.quit = nil, nil, nil
 	p.status = "stopped"
+	p.lastErr = ""
+	p.stage = "starting"
+	p.warmN, p.warmM = 0, 0
 	p.stopSeq++ // invalidates any in-flight fallback handoff
 	p.mu.Unlock()
 	if cancel != nil {
@@ -605,9 +623,18 @@ func (p *ProcessManager) stop() {
 			if pid, err := strconv.Atoi(pidStr); err == nil {
 				_ = syscall.Kill(-pid, syscall.SIGKILL)
 			}
-			_ = p.st.SetSetting("engine_pid", "")
 		}
+		p.clearRunningMetadata()
 	}
+}
+
+func (p *ProcessManager) clearRunningMetadata() {
+	if p.st == nil {
+		return
+	}
+	_ = p.st.SetSetting("engine_pid", "")
+	_ = p.st.SetSetting("engine_model", "")
+	_ = p.st.SetSetting("engine_kind", "")
 }
 
 // killOrphanEngine reclaims an engine that outlived a previous session of
@@ -642,7 +669,115 @@ func isSplashProcess(pid int) bool {
 		return false // no such process
 	}
 	cmd := strings.ToLower(string(out))
-	return strings.Contains(cmd, "splash") || strings.Contains(cmd, "launcher.py")
+	return strings.Contains(cmd, "splash") ||
+		strings.Contains(cmd, "launcher.py") ||
+		strings.Contains(cmd, "mlx-serve") ||
+		strings.Contains(cmd, "llama-server") ||
+		strings.Contains(cmd, "llama-cpp")
+}
+
+// RecoverRunningEngine reconnects the process manager to an engine that
+// outlived the app window/session. It never kills a live engine. A dead,
+// recycled, or unusable PID/reference is cleared.
+func (p *ProcessManager) RecoverRunningEngine() {
+	if p.st == nil {
+		return
+	}
+	pidStr, _ := p.st.GetSetting("engine_pid")
+	modelID, _ := p.st.GetSetting("engine_model")
+	kindStr, _ := p.st.GetSetting("engine_kind")
+	if pidStr == "" || modelID == "" || kindStr == "" {
+		return
+	}
+	pid, err := strconv.Atoi(pidStr)
+	if err != nil || pid <= 0 || !isSplashProcess(pid) {
+		p.clearRunningMetadata()
+		return
+	}
+
+	kind := EngineKindFrom(kindStr)
+	p.mu.Lock()
+	p.loadID = modelID
+	p.curKind = kind
+	p.status = "starting"
+	p.stage = "starting"
+	p.lastErr = ""
+	p.mu.Unlock()
+	p.logf("recovering running engine pid %d for %s", pid, modelID)
+
+	go p.recoverRunningEngine(pid, modelID, kind)
+}
+
+func (p *ProcessManager) recoverRunningEngine(pid int, modelID string, kind EngineKind) {
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(pid, 0); err != nil {
+			p.clearRunningMetadata()
+			p.mu.Lock()
+			p.loadID, p.status, p.stage = "", "stopped", "starting"
+			p.mu.Unlock()
+			return
+		}
+		hctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := p.svc.client.Health(hctx)
+		cancel()
+		if err == nil {
+			if kind == EngineMLXServe {
+				mctx, mcancel := context.WithTimeout(context.Background(), 10*time.Second)
+				models, mctxErr := p.svc.client.Models(mctx)
+				mcancel()
+				served := false
+				if mctxErr == nil {
+					for _, m := range models {
+						if m.Served {
+							served = true
+							break
+						}
+					}
+				}
+				if !served {
+					var modelPath string
+					if ms, err := p.st.Models(); err == nil {
+						for _, m := range ms {
+							if m.ID == modelID {
+								modelPath = m.Path
+								break
+							}
+						}
+					}
+					if modelPath != "" {
+						loadCtx, loadCancel := context.WithTimeout(context.Background(), 15*time.Minute)
+						err = p.svc.client.LoadModelByPath(loadCtx, modelPath)
+						loadCancel()
+						if err != nil {
+							p.mu.Lock()
+							p.status = "failed"
+							p.stage = "starting"
+							p.lastErr = "mlx-serve recovery load failed: " + err.Error()
+							p.mu.Unlock()
+							p.logf("mlx-serve recovery load failed: %v", err)
+							return
+						}
+					}
+				}
+			}
+			p.mu.Lock()
+			p.status = "ready"
+			p.stage = "ready"
+			p.lastErr = ""
+			p.mu.Unlock()
+			p.logf("restored running engine pid %d for %s", pid, modelID)
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	p.mu.Lock()
+	p.status = "failed"
+	p.stage = "starting"
+	p.lastErr = "running engine did not become reachable"
+	p.mu.Unlock()
+	p.logf("running engine pid %d did not become reachable", pid)
 }
 
 // run starts the engine (`splash serve --model <dir>` for the Splash kind,
@@ -661,6 +796,8 @@ func (p *ProcessManager) run(bin string, args []string, env []string, deadCh cha
 			// newer PID by the time this deferred run exits
 			if saved, _ := p.st.GetSetting("engine_pid"); saved == strconv.Itoa(pid) {
 				_ = p.st.SetSetting("engine_pid", "")
+				_ = p.st.SetSetting("engine_model", "")
+				_ = p.st.SetSetting("engine_kind", "")
 			}
 		}
 		if deadCh != nil {

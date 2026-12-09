@@ -3,6 +3,8 @@ package splash
 import (
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -388,6 +390,44 @@ func TestPinnedEngineDoesNotFallBack(t *testing.T) {
 	pm.stop()
 }
 
+func TestStopClearsFailureAndLoadProgress(t *testing.T) {
+	p := &ProcessManager{status: "failed", loadID: "old-model"}
+	p.mu.Lock()
+	p.lastErr = "old engine failure"
+	p.stage = "warming"
+	p.warmN, p.warmM = 3, 6
+	p.mu.Unlock()
+
+	p.stop()
+
+	p.mu.Lock()
+	status, loadID, lastErr, stage := p.status, p.loadID, p.lastErr, p.stage
+	p.mu.Unlock()
+	if status != "stopped" || loadID != "old-model" {
+		t.Fatalf("stop state = status %q loadID %q", status, loadID)
+	}
+	if lastErr != "" || stage != "starting" {
+		t.Fatalf("stop kept stale failure state: error=%q stage=%q", lastErr, stage)
+	}
+}
+
+func TestLoadFailedPreservesErrorThroughStop(t *testing.T) {
+	p := &ProcessManager{status: "starting", loadID: "m1"}
+	p.chain = nil
+
+	p.loadFailed("m1", "unsupported model_type")
+
+	p.mu.Lock()
+	status, lastErr := p.status, p.lastErr
+	p.mu.Unlock()
+	if status != "failed" {
+		t.Fatalf("status = %q, want failed", status)
+	}
+	if !strings.Contains(lastErr, "unsupported model_type") {
+		t.Fatalf("last error lost through stop handoff: %q", lastErr)
+	}
+}
+
 // stop runs on every load/unload/quit — repeated stops (Load → stop → Load →
 // stop → Unload → stop) must not panic closing an already-closed quit channel.
 func TestStopIdempotent(t *testing.T) {
@@ -654,6 +694,72 @@ func TestRunPersistsEnginePID(t *testing.T) {
 	}
 	if saved, _ := st.GetSetting("engine_pid"); saved != "" {
 		t.Fatalf("engine_pid not cleared after stop: %q", saved)
+	}
+}
+
+func TestRecoverRunningEngine(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	script := filepath.Join(dir, "mlx-serve")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 30\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	engine := exec.Command(script)
+	engine.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := engine.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Kill(-engine.Process.Pid, syscall.SIGKILL); _ = engine.Wait() }()
+
+	_ = st.SetSetting("engine_pid", strconv.Itoa(engine.Process.Pid))
+	_ = st.SetSetting("engine_model", "org/model")
+	_ = st.SetSetting("engine_kind", "mlx-serve")
+	s := NewService(srv.URL)
+	s.SetStore(st)
+	pm := s.pm
+	pm.RecoverRunningEngine()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if pm.Status() == "ready" && pm.Serving() == "org/model" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if pm.Status() != "ready" || pm.Serving() != "org/model" {
+		t.Fatalf("live engine not restored: status=%q model=%q", pm.Status(), pm.Serving())
+	}
+}
+
+func TestRecoverRunningEngineClearsStaleMetadata(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	_ = st.SetSetting("engine_pid", "999999")
+	_ = st.SetSetting("engine_model", "org/model")
+	_ = st.SetSetting("engine_kind", "splash")
+	pm := &ProcessManager{st: st}
+	pm.RecoverRunningEngine()
+	for _, key := range []string{"engine_pid", "engine_model", "engine_kind"} {
+		if v, _ := st.GetSetting(key); v != "" {
+			t.Fatalf("stale %s not cleared: %q", key, v)
+		}
 	}
 }
 

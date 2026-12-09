@@ -1,7 +1,7 @@
 import { h } from "../ui";
 import { Modal, openModal } from "../components/modal";
 import { Toast } from "../components/toast";
-import { state, onStateChange, type SplashState } from "../state";
+import { state, onStateChange, refreshStateNow, type SplashState } from "../state";
 import type { ActiveRequest, EngineMetrics, GapCause, LoadProgress, LlamaMetrics, LlamaRequest, Session, SlotState } from "../mygo";
 import { API } from "../mygo";
 import { Card } from "../components/card";
@@ -11,8 +11,21 @@ import { bytes, num, ms, pct, uptime, stageLabel } from "../format";
 
 type DashState = SplashState & { procStatus?: string; procModel?: string; loadProgress?: LoadProgress };
 
-function header(s: SplashState) {
+function header(s: DashState) {
   const right = h("div", { class: "view-header-right" },
+    (s.model || (s.procModel && s.procStatus === "ready")) ? h("button", {
+      class: "btn btn-danger",
+      title: "Stop the running engine and release the model",
+      onclick: async () => {
+        try {
+          await API.unloadModel();
+          await refreshStateNow();
+          Toast("Model unloaded");
+        } catch (e) {
+          Toast(`Unload failed: ${e}`);
+        }
+      },
+    }, "Unload model") : null,
     h("button", {
       class: "btn", title: "Send one short test completion to the served model",
       disabled: !s.model,

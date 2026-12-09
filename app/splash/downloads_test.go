@@ -599,6 +599,23 @@ func TestDownloadLifecycleActions(t *testing.T) {
 	if js, _ := api.Downloads(); len(js) != 0 {
 		t.Fatalf("clear must drop the job, got %d", len(js))
 	}
+	// clearing a completed job must only dismiss history: downloaded files
+	// remain in the model library.
+	doneID, err := api.DownloadFiles("huggingface", "o/r", dest, "", []string{"a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, api, doneID, DLDone, 5*time.Second)
+	doneFile := filepath.Join(dest, "o", "r", "a")
+	if _, err := os.Stat(doneFile); err != nil {
+		t.Fatalf("completed download missing: %v", err)
+	}
+	if err := api.ClearDownload(doneID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(doneFile); err != nil {
+		t.Fatalf("clearing history deleted downloaded file: %v", err)
+	}
 	// unknown ids error
 	if err := api.CancelDownload("nope"); err == nil {
 		t.Fatal("unknown id must error")
