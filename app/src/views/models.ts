@@ -99,7 +99,7 @@ function errorModal(title: string, detail: string, hint?: string) {
 }
 
 // EngineChoice picks one engine (and llama.cpp runner) for a single load.
-type EngineChoice = { kind: EngineKind; runner?: string };
+type EngineChoice = { kind: EngineKind; runner?: string; version?: string };
 
 // confirmMissingFiles warns before a load skips configured files that are
 // not on disk. Resolves true only when the user chooses to load without them.
@@ -202,10 +202,23 @@ async function engineWizard(m: Model, allowAuto: boolean, title: string, onPick:
       API.installedEnginesFor(k).catch(() => []),
       k === "llama-cpp" ? API.customLlamaRunners().catch(() => []) : Promise.resolve([]),
     ]);
-    const rows: HTMLElement[] = (installed ?? []).map((e) =>
-      h("div", { class: "model-row" },
-        h("div", { class: "model-main" }, h("div", { class: "model-name" }, `${e.version}${e.current ? " · default" : ""}`)),
-        h("button", { class: "btn btn-primary", onclick: () => pick({ kind: k, runner: k === "llama-cpp" ? `official:${e.version}` : undefined }) }, "Use")));
+    // the default row pins nothing: the model follows the app's default build
+    // (and its updates); only other llama.cpp builds are pinned to a version
+    const current = (installed ?? []).find((e) => e.current);
+    const rows: HTMLElement[] = [];
+    if (current) {
+      rows.push(h("div", { class: "model-row" },
+        h("div", { class: "model-main" }, h("div", { class: "model-name" }, `Default (${current.version})`)),
+        h("button", { class: "btn btn-primary", onclick: () => pick({ kind: k, version: current.version }) }, "Use default")));
+    }
+    if (k === "llama-cpp") {
+      for (const e of installed ?? []) {
+        if (e.current) continue;
+        rows.push(h("div", { class: "model-row" },
+          h("div", { class: "model-main" }, h("div", { class: "model-name" }, e.version)),
+          h("button", { class: "btn btn-primary", onclick: () => pick({ kind: k, runner: `official:${e.version}`, version: e.version }) }, "Use")));
+      }
+    }
     if (k === "llama-cpp") {
       for (const r of custom) {
         rows.push(h("div", { class: "model-row" },
@@ -616,11 +629,21 @@ async function detailModal(m: Model) {
   const engineVal = await API.getEngineOverride(m.id).catch(() => "");
   const ENGINE_LABELS: Record<string, string> = { "splash": "Splash", "mlx-serve": "MLX-serve", "llama-cpp": "llama.cpp" };
   const llamaRunnerVal = await API.getLlamaRunnerOverride(m.id).catch(() => "");
-  const engineState = { kind: engineVal, runner: llamaRunnerVal };
+  const defaultVersionOf = async (k: string) =>
+    ((await API.installedEnginesFor(k as EngineKind).catch(() => [])) ?? []).find((e) => e.current)?.version ?? "";
+  const engineVersion = engineVal ? await defaultVersionOf(engineVal) : "";
+  const engineState = { kind: engineVal, runner: llamaRunnerVal, version: engineVersion };
   const engineLabel = h("span", { class: "muted", style: "font-size:0.8125rem" });
   const paintEngine = () => {
-    const runner = engineState.kind === "llama-cpp" && engineState.runner ? ` · ${engineState.runner}` : "";
-    engineLabel.textContent = engineState.kind ? `${ENGINE_LABELS[engineState.kind] ?? engineState.kind}${runner}` : "Auto · default";
+    if (!engineState.kind) {
+      engineLabel.textContent = "Auto · default";
+      return;
+    }
+    const kindName = ENGINE_LABELS[engineState.kind] ?? engineState.kind;
+    const build = engineState.kind === "llama-cpp" && engineState.runner
+      ? ` · ${engineState.runner}`
+      : ` · Default${engineState.version ? ` (${engineState.version})` : ""}`;
+    engineLabel.textContent = `${kindName}${build}`;
   };
   const engine = {
     input: h("div", { class: "row", style: "gap:8px;align-items:center" }, engineLabel,
@@ -628,6 +651,7 @@ async function detailModal(m: Model) {
         void engineWizard(m, true, `Engine for ${m.id}`, (c) => {
           engineState.kind = c?.kind ?? "";
           engineState.runner = c?.runner ?? "";
+          engineState.version = c?.version ?? "";
           const runnerSel = llamaRunner.input.querySelector("select") as HTMLSelectElement | null;
           if (runnerSel) runnerSel.value = engineState.kind === "llama-cpp" ? engineState.runner : "";
           paintEngine();

@@ -1869,11 +1869,21 @@ func (s *Service) AutoLoad(modelID string) (string, bool) {
 	}
 	bare := strings.TrimPrefix(modelID, "local/")
 	switch pm.Status() {
-	case "ready", "starting":
+	case "ready":
 		if pm.Serving() == bare {
 			return "", false // this model: proxy as usual
 		}
 		return "another model is loaded (" + pm.Serving() + ")", false
+	case "starting":
+		if pm.Serving() == bare {
+			return "model loading", true // this model is still loading: the relay waits
+		}
+		return "another model is loading (" + pm.Serving() + ")", false
+	case "failed":
+		if pm.Serving() == bare {
+			// answer now: a retry inside the same wait would reload until its budget ends
+			return "load failed — see Logs", false
+		}
 	}
 	if st == nil {
 		return "registry unavailable", false

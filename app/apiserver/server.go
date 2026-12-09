@@ -302,7 +302,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
 		modelID = s.applyProfile(r)
 	}
 	if modelID != "" && s.autoLoad != nil {
-		if reason, retry := s.autoLoad(modelID); reason != "" {
+		if reason, retry := s.awaitModel(r.Context(), modelID); reason != "" {
 			if retry {
 				w.Header().Set("Retry-After", "10")
 			}
@@ -327,6 +327,27 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	proxy.ServeHTTP(w, r)
+}
+
+// loadWait bounds how long a generation request holds on a model that is
+// still loading (large models take minutes).
+const loadWait = 15 * time.Minute
+
+// awaitModel holds the request while its model loads, then reports the
+// reason it cannot be served ("" = proxy now). It re-checks once a second.
+func (s *Server) awaitModel(ctx context.Context, modelID string) (string, bool) {
+	deadline := time.Now().Add(loadWait)
+	for {
+		reason, retry := s.autoLoad(modelID)
+		if reason == "" || !retry || time.Now().After(deadline) {
+			return reason, retry
+		}
+		select {
+		case <-ctx.Done():
+			return reason, retry
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 // applyProfile buffers the generation request body, rewrites the bare

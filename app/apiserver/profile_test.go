@@ -2,12 +2,14 @@ package apiserver
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"splashmanager/store"
 )
@@ -137,8 +139,11 @@ func TestModelRewriteToEngineName(t *testing.T) {
 func TestProxyAutoLoad(t *testing.T) {
 	s := newTestServer(t)
 	s.SetAutoLoad(func(string) (string, bool) { return "model loading", true })
+	// the relay holds a loading model's request: the client gives up here
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
 	w := httptest.NewRecorder()
-	s.proxy(w, post("/v1/chat/completions", map[string]any{"model": "m1"}))
+	s.proxy(w, post("/v1/chat/completions", map[string]any{"model": "m1"}).WithContext(ctx))
 	if w.Code != 503 {
 		t.Fatalf("status %d", w.Code)
 	}
