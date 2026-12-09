@@ -20,6 +20,7 @@ type ModelEntry struct {
 	Sub       string   `json:"sub"`
 	Size      int64    `json:"size"`
 	Downloads int64    `json:"downloads"`
+	Params    int64    `json:"params"` // parameter count; 0 when the provider does not report it
 	Tags      []string `json:"tags"`
 	Library   string   `json:"library"`
 	Format    string   `json:"format"` // gguf | mlx | "" (unknown)
@@ -234,7 +235,7 @@ func providerPutRaw(ctx context.Context, rawURL, token string, payload any) ([]b
 // lastModified) — anything else falls back to downloads.
 func hfSort(sort string) string {
 	switch sort {
-	case "likes", "lastModified":
+	case "likes", "lastModified", "trendingScore":
 		return sort
 	default:
 		return "downloads"
@@ -247,12 +248,18 @@ func hfSort(sort string) string {
 // pagination rides the Link header cursor; empty search = the global list.
 func (a API) ListHFModels(search string, sort string, filter string, cursor string) (ProviderList, error) {
 	var raw []struct {
-		ID        string   `json:"id"`
-		Pipeline  string   `json:"pipeline_tag"`
-		Library   string   `json:"library_name"`
-		Downloads int64    `json:"downloads"`
-		Likes     int64    `json:"likes"`
-		Tags      []string `json:"tags"`
+		ID          string   `json:"id"`
+		Pipeline    string   `json:"pipeline_tag"`
+		Library     string   `json:"library_name"`
+		Downloads   int64    `json:"downloads"`
+		Likes       int64    `json:"likes"`
+		Tags        []string `json:"tags"`
+		Safetensors *struct {
+			Total float64 `json:"total"`
+		} `json:"safetensors"`
+		GGUF *struct {
+			Total float64 `json:"total"`
+		} `json:"gguf"`
 	}
 	q := url.Values{}
 	q.Set("limit", strconv.Itoa(providerLimit))
@@ -264,7 +271,7 @@ func (a API) ListHFModels(search string, sort string, filter string, cursor stri
 	if filter == "gguf" || filter == "mlx" {
 		q.Set("filter", filter)
 	}
-	for _, exp := range []string{"downloads", "likes", "library_name", "pipeline_tag", "tags"} {
+	for _, exp := range []string{"downloads", "likes", "library_name", "pipeline_tag", "tags", "safetensors", "gguf"} {
 		q.Add("expand[]", exp)
 	}
 	if search != "" {
@@ -292,10 +299,17 @@ func (a API) ListHFModels(search string, sort string, filter string, cursor stri
 			}
 			sub += lic
 		}
+		var params int64
+		switch {
+		case m.Safetensors != nil && m.Safetensors.Total > 0:
+			params = int64(m.Safetensors.Total)
+		case m.GGUF != nil && m.GGUF.Total > 0:
+			params = int64(m.GGUF.Total)
+		}
 		out = append(out, ModelEntry{
 			ID: m.ID, Sub: sub, Downloads: m.Downloads,
 			Tags: m.Tags, Library: m.Library,
-			Format: formatOf(m.Library, m.Tags),
+			Format: formatOf(m.Library, m.Tags), Params: params,
 		})
 	}
 	return ProviderList{Models: out, Next: nextCursor(header.Get("Link"))}, nil

@@ -296,6 +296,8 @@ export interface ModelEntry {
   sub: string;
   size: number;
   downloads: number;
+  /** parameter count; 0 when the provider does not report it */
+  params: number;
   tags: string[];
   library: string;
   /** gguf | mlx | "" (unknown) */

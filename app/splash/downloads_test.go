@@ -887,3 +887,40 @@ func TestModelInfoCard(t *testing.T) {
 		t.Fatal("missing repo must error")
 	}
 }
+
+// TestListHFModelsParamsAndTrending: the list asks for trending ranking and
+// the parameter metadata, and reports each model's parameter count.
+func TestListHFModelsParamsAndTrending(t *testing.T) {
+	var gotSort string
+	var gotExpand []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSort = r.URL.Query().Get("sort")
+		gotExpand = r.URL.Query()["expand[]"]
+		w.Write([]byte(`[
+  {"id":"a/big","safetensors":{"total":7000000000}},
+  {"id":"a/gguf","gguf":{"total":13000000000}},
+  {"id":"a/none"}
+]`))
+	}))
+	defer srv.Close()
+	old := hfModelURL
+	hfModelURL = srv.URL
+	defer func() { hfModelURL = old }()
+	api := newEngineTestService(t)
+	l, err := api.ListHFModels("", "trendingScore", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSort != "trendingScore" {
+		t.Fatalf("sort = %q, want trendingScore", gotSort)
+	}
+	if !strings.Contains(strings.Join(gotExpand, ","), "safetensors") || !strings.Contains(strings.Join(gotExpand, ","), "gguf") {
+		t.Fatalf("parameter metadata not requested: %v", gotExpand)
+	}
+	want := map[string]int64{"a/big": 7000000000, "a/gguf": 13000000000, "a/none": 0}
+	for _, m := range l.Models {
+		if m.Params != want[m.ID] {
+			t.Fatalf("%s params = %d, want %d", m.ID, m.Params, want[m.ID])
+		}
+	}
+}

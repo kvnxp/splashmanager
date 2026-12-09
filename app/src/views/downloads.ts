@@ -209,6 +209,7 @@ export function DownloadView(): HTMLElement {
   const sortSel = h("select", { class: "select", style: "width:auto" },
     h("option", { value: "" }, "Most downloads"),
     h("option", { value: "likes" }, "Most likes"),
+    h("option", { value: "trendingScore" }, "Trending"),
     h("option", { value: "lastModified" }, "Recently updated"),
   ) as HTMLSelectElement;
   sortSel.onchange = () => {
@@ -239,8 +240,28 @@ export function DownloadView(): HTMLElement {
     listBusy = false;
   };
 
+  // size-class filter by parameter count, client-side over the loaded pages
+  // (like the format chips); models without a reported count drop out
+  const SIZE_CLASSES: [string, number, number][] = [
+    ["Any size", 0, 0],
+    ["under 3B", 0, 3e9],
+    ["3B – 10B", 3e9, 10e9],
+    ["10B – 30B", 10e9, 30e9],
+    ["over 30B", 30e9, Infinity],
+  ];
+  let sizeFilter = 0;
+  const sizeSel = h("select", { class: "select", style: "width:auto" },
+    ...SIZE_CLASSES.map(([label], i) => h("option", { value: String(i) }, label))) as HTMLSelectElement;
+  sizeSel.onchange = () => { sizeFilter = Number(sizeSel.value); renderList(); };
+  const inSizeClass = (params: number) => {
+    const cls = SIZE_CLASSES[sizeFilter];
+    if (!cls || sizeFilter === 0) return true;
+    return params > 0 && params >= cls[1] && params < cls[2];
+  };
+
   const renderList = () => {
-    const visible = formatFilter ? pages.filter((m) => m.format === formatFilter) : pages;
+    const visible = (formatFilter ? pages.filter((m) => m.format === formatFilter) : pages)
+      .filter((m) => inSizeClass(m.params ?? 0));
     moreBox.replaceChildren();
     if (visible.length === 0) {
       list.replaceChildren(h("div", { class: "placeholder" }, search
@@ -255,7 +276,7 @@ export function DownloadView(): HTMLElement {
             h("div", { class: "model-name" }, m.id),
             m.sub ? h("div", { class: "model-sub muted" }, m.sub) : null),
           h("div", { class: "model-side muted" },
-            [m.downloads > 0 ? `${compact(m.downloads)} downloads` : null, m.size > 0 ? bytes(m.size) : null].filter((x) => x !== null).join(" · ")),
+            [m.downloads > 0 ? `${compact(m.downloads)} downloads` : null, m.params > 0 ? `${compact(m.params)} params` : null, m.size > 0 ? bytes(m.size) : null].filter((x) => x !== null).join(" · ")),
           (() => {
             const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
             svg.setAttribute("viewBox", "0 0 16 16");
@@ -292,6 +313,7 @@ export function DownloadView(): HTMLElement {
       b.setAttribute("aria-selected", String(t.id === tab));
     });
     sortSel.style.display = tab === "hf" ? "" : "none";
+    sizeSel.style.display = tab === "hf" ? "" : "none";
   };
 
   // format chips: the provider reports gguf/mlx from its libraries/tags —
@@ -323,7 +345,7 @@ export function DownloadView(): HTMLElement {
       ),
     ),
     jobsBox,
-    h("div", { class: "row", style: "gap:8px;margin-bottom:8px" }, searchInput, sortSel, chips),
+    h("div", { class: "row", style: "gap:8px;margin-bottom:8px" }, searchInput, sortSel, sizeSel, chips),
     h("div", { class: "tabs", role: "tablist" }, ...tabBtns),
     list,
     moreBox,
@@ -371,6 +393,15 @@ const WEIGHT_RE = /\.(gguf|safetensors)$/i;
 const SHARD_RE = /-(\d{5}-of-\d{5}|\d+-of-\d+)\.(gguf|safetensors)$/i;
 // QUANT_RES finds the quant marker in a gguf name, preferred first.
 const QUANT_RES: RegExp[] = [/q4_k_m/i, /q6_k/i, /q5_k_m/i, /q4_0/i, /q8_0/i];
+// QUANT_NAME_RE finds the quantization name in a weight file's name.
+const QUANT_NAME_RE = /(IQ\d_[A-Z0-9]+|Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|FP8|MXFP4|INT\d+)/i;
+
+// quantOf names a weight group by its quantization (Q4_K_M, IQ4_XS, BF16…),
+// falling back to the group's base name.
+function quantOf(label: string): string {
+  const m = label.match(QUANT_NAME_RE);
+  return m?.[1] ? m[1].toUpperCase() : label;
+}
 
 // weightGroups splits repo files into auxiliary files and weight groups
 // (same base name across shards/quant variants download together).
@@ -631,6 +662,9 @@ function openRepoDetail(tab: TabID, repo: string, revisionArg = ""): void {
     return best;
   };
 
+  // the recommended quant is preselected once; later re-renders keep the
+  // user's choice
+  let defaultsApplied = false;
   const fillFiles = () => {
     if (!files) return;
     filesBox.className = "download-files-content";
@@ -646,11 +680,14 @@ function openRepoDetail(tab: TabID, repo: string, revisionArg = ""): void {
     const addFiles = (fs: ProviderFile[], on: boolean) => {
       for (const f of fs) { if (on) chosen.add(f.Path); else chosen.delete(f.Path); }
     };
-    addFiles(files!, false);
-    addFiles(aux, true);
     const recommendedKey = preferredGroup(groups);
     const recommended = groups.find((g) => g.key === recommendedKey);
-    if (recommended) addFiles(recommended.files, true);
+    if (!defaultsApplied) {
+      defaultsApplied = true;
+      addFiles(files!, false);
+      addFiles(aux, true);
+      if (recommended) addFiles(recommended.files, true);
+    }
 
     const recommendedPaths = new Set(recommended?.files.map((f) => f.Path) ?? []);
     const fileRows = files.map((f) => {
@@ -681,7 +718,28 @@ function openRepoDetail(tab: TabID, repo: string, revisionArg = ""): void {
       return row;
     });
 
-    filesBox.replaceChildren(...fileRows);
+    // quantization picker: one badge per weight group (its size shown); a
+    // pick selects that quant and deselects the other weights
+    const quantBar = groups.length > 1
+      ? h("div", { class: "row", style: "gap:6px;flex-wrap:wrap;margin-bottom:8px", "aria-label": "Quantization" },
+          ...groups.map((g) => {
+            const size = g.files.reduce((a, f) => a + f.Size, 0);
+            const on = g.files.every((f) => chosen.has(f.Path));
+            return h("button", {
+              class: `btn ${on ? "btn-primary" : ""}`,
+              style: "padding:2px 10px",
+              title: g.key === recommendedKey ? `${g.label} — recommended` : g.label,
+              onclick: () => {
+                for (const f of files!) {
+                  if (!aux.some((a) => a.Path === f.Path)) chosen.delete(f.Path);
+                }
+                addFiles(g.files, true);
+                fillFiles();
+              },
+            }, `${quantOf(g.label)} · ${bytes(size)}${g.key === recommendedKey ? " ★" : ""}`);
+          }))
+      : null;
+    filesBox.replaceChildren(...(quantBar ? [quantBar] : []), ...fileRows);
     destSel.replaceChildren(...(folders.length
       ? folders.map((f) => h("option", { value: f.path }, f.path))
       : [h("option", { value: "" }, "no folders configured")]));
