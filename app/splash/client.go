@@ -929,6 +929,19 @@ func (a API) ModelMemoryMeta(modelID string) (MemoryMeta, error) {
 					return out, err
 				}
 			}
+			if out.Layers == 0 || out.KVHeads == 0 || out.KeyLen == 0 {
+				metaJSON := ""
+				if m.Format == "mlx" {
+					metaJSON = store.MLXMemoryMeta(m.Path)
+				} else if m.Format == "gguf" {
+					metaJSON = store.GgufMemoryMeta(m.Path)
+				}
+				if metaJSON != "" {
+					if err := json.Unmarshal([]byte(metaJSON), &out); err != nil {
+						return out, err
+					}
+				}
+			}
 			break
 		}
 	}

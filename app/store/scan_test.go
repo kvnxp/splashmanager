@@ -11,7 +11,10 @@ import (
 // fakeGGUF builds a minimal but valid GGUF header: magic, version 2, zero
 // tensor count, one KV per entry (typed: strings, numbers, bools).
 func fakeGGUF(kvs ...GGUFKV) []byte {
-	b := append([]byte("GGUF"), 2, 0, 0, 0, 0, 0, 0, 0)
+	b := append([]byte("GGUF"), 2, 0, 0, 0)
+	var tc [4]byte
+	binary.LittleEndian.PutUint32(tc[:], 0)
+	b = append(b, tc[:]...)
 	var kc [4]byte
 	binary.LittleEndian.PutUint32(kc[:], uint32(len(kvs)))
 	b = append(b, kc[:]...)
@@ -83,6 +86,23 @@ func TestGGUFMetaGeometry(t *testing.T) {
 	}
 	if kv := 2 * m.KVHeads * m.KeyLen * 2; kv != 4096 {
 		t.Fatalf("KV bytes/token at F16: %d, want 4096", kv)
+	}
+}
+
+func TestMLXMemoryMetaFallback(t *testing.T) {
+	mlxDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(mlxDir, "config.json"), []byte(`{
+		"model_type":"llama",
+		"num_hidden_layers":32,
+		"num_key_value_heads":8,
+		"num_attention_heads":32,
+		"head_dim":128,
+		"max_position_embeddings":131072
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if meta := MLXMemoryMeta(mlxDir); meta == "" {
+		t.Fatal("MLX memory metadata fallback returned empty")
 	}
 }
 

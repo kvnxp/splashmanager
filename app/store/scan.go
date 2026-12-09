@@ -430,6 +430,35 @@ func GgufFileIn(d string) string {
 	return firstShard
 }
 
+// GgufMemoryMeta rebuilds the estimator geometry from a GGUF file when an
+// existing registry row predates the meta column or has not been rescanned.
+func GgufMemoryMeta(d string) string {
+	f := GgufFileIn(d)
+	if f == "" {
+		return ""
+	}
+	kvs, err := ReadGGUFHeader(f)
+	if err != nil {
+		return ""
+	}
+	return ggufMeta(kvs)
+}
+
+// MLXMemoryMeta rebuilds the estimator geometry from config.json when an
+// existing registry row predates the meta column or has not been rescanned.
+func MLXMemoryMeta(d string) string {
+	f, err := os.Open(filepath.Join(d, "config.json"))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var c MLXConfig
+	if err := json.NewDecoder(f).Decode(&c); err != nil {
+		return ""
+	}
+	return mlxMeta(c)
+}
+
 func inspectDir(d string) *Model {
 	name := filepath.Base(d)
 	if cfg, err := os.Open(filepath.Join(d, "config.json")); err == nil {

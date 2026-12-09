@@ -587,6 +587,15 @@ export async function openModelSettings(id: string) {
   if (m) openModal(await detailModal(m));
 }
 
+// modelPageURL is the model's page on the provider it came from: ModelScope
+// when a ModelScope download of that repo exists, HuggingFace otherwise.
+async function modelPageURL(id: string): Promise<string | null> {
+  if (!id.includes("/")) return null;
+  const jobs = (await API.downloads().catch(() => [])) ?? [];
+  const fromModelScope = jobs.some((j) => j.repo === id && j.provider === "modelscope");
+  return fromModelScope ? `https://modelscope.cn/models/${id}` : `https://huggingface.co/${id}`;
+}
+
 async function detailModal(m: Model) {
   const ovr = await API.getOverride(m.id);
   let flags = (ovr.flags ?? {}) as Record<string, unknown>;
@@ -1029,7 +1038,7 @@ async function detailModal(m: Model) {
   // selected; sequences: mlx-serve serves GGUF over 4 llama.cpp sequences,
   // everything else starts at 1.
   let memMeta: MemoryMeta | null = null;
-  const estimateLine = h("div", { class: "muted", style: "font-size:0.6875rem;margin-top:2px;line-height:1.35" });
+  const estimateLine = h("div", { class: "muted", style: "font-size:0.6875rem;margin-top:2px;line-height:1.35" }, "Calculando estimación de memoria…");
   const GB = (n: number) => `${(n / 1073741824).toFixed(1)} GB`;
   const kvBytesPerElem = () => {
     if (effEngine() === "splash") {
@@ -1045,7 +1054,9 @@ async function detailModal(m: Model) {
   const renderEstimate = () => {
     const meta = memMeta;
     if (!meta || !meta.layers || !meta.kv_heads || !meta.key_len) {
-      estimateLine.textContent = "";
+      estimateLine.textContent = memMeta === null
+        ? "Calculando estimación de memoria…"
+        : "Estimación no disponible: faltan datos de arquitectura";
       estimateLine.style.color = "";
       return;
     }
@@ -1092,7 +1103,10 @@ async function detailModal(m: Model) {
   void API.modelMemoryMeta(m.id).then((mm) => {
     memMeta = mm;
     renderEstimate();
-  }).catch(() => { /* no geometry — no estimate */ });
+  }).catch(() => {
+    memMeta = { weights_bytes: 0, layers: 0, heads: 0, kv_heads: 0, key_len: 0, value_len: 0, native_ctx: 0, ram_bytes: 0, usable_bytes: 0 };
+    renderEstimate();
+  });
 
   // capability badges: vision support, draft state, MTP draft — refreshed
   // when the draft changes too (renderCaps runs after the body exists)
@@ -1142,6 +1156,16 @@ async function detailModal(m: Model) {
         svg.setAttribute("class", "btn-svg");
         svg.innerHTML = '<path d="M2.2 5.4c0-.9.7-1.6 1.6-1.6h2.8l1.6 1.6h4.6c.9 0 1.6.7 1.6 1.6v5.4c0 .9-.7 1.6-1.6 1.6H3.8c-.9 0-1.6-.7-1.6-1.6Z"/>';
         return h("button", { class: "btn btn-ghost", style: "padding:4px 6px", title: `Reveal in Finder — ${m.path}`, "aria-label": "Reveal in Finder", onclick: () => { API.revealPath(m.path).catch((e) => alert(String(e))); } }, svg);
+      })(),
+      (() => {
+        if (!m.id.includes("/")) return null; // a local folder has no provider page
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("viewBox", "0 0 16 16");
+        svg.setAttribute("class", "btn-svg");
+        svg.innerHTML = '<circle cx="8" cy="8" r="5.8" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M2.2 8h11.6M8 2.2c-1.9 2-1.9 9.6 0 11.6M8 2.2c1.9 2 1.9 9.6 0 11.6" fill="none" stroke="currentColor" stroke-width="1.2"/>';
+        return h("button", { class: "btn btn-ghost", style: "padding:4px 6px", title: "Open the model page", "aria-label": "Open the model page", onclick: () => {
+          void modelPageURL(m.id).then((url) => { if (url) return API.openURL(url); }).catch((e) => alert(String(e)));
+        } }, svg);
       })(),
     ),
     h("div", { class: "settings-card", style: "margin-bottom:0.75rem" },
