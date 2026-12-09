@@ -13,7 +13,7 @@ import { events, type EngineKind } from "./mygo";
 import { state, onStateChange } from "./state";
 import { StatusDot } from "./components/status-dot";
 import { DashboardView } from "./views/dashboard";
-import { ModelsView } from "./views/models";
+import { ModelsView, openModelSettings } from "./views/models";
 import { DownloadView } from "./views/downloads";
 import { ProfilesView } from "./views/profiles";
 import { SessionsView } from "./views/sessions";
@@ -193,8 +193,16 @@ export function App(root: HTMLElement) {
   // added on every tick without ever being removed, so the set grows until
   // setState runs a synchronous chain that starves the main thread.
 
-  // tray menu items ask the page to switch views
+  // tray menu items ask the page to switch views; "model:<id>" opens that
+  // model's settings on the Models view
   events.navigate.on((view: string) => {
+    if (view.startsWith("model:")) {
+      active = "models";
+      renderNav();
+      show();
+      void openModelSettings(view.slice("model:".length));
+      return;
+    }
     if (view !== "settings" && !GROUPS.some((g) => g.items.some((n) => n.id === view))) return;
     active = view;
     renderNav();

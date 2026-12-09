@@ -495,6 +495,13 @@ async function profileCard(m: Model, profiles: Awaited<ReturnType<typeof API.pro
   );
 }
 
+// openModelSettings opens the model's settings modal (tray → Model settings).
+export async function openModelSettings(id: string) {
+  const all = (await API.knownModels().catch(() => [])) ?? [];
+  const m = all.find((x) => x.id === id);
+  if (m) openModal(await detailModal(m));
+}
+
 async function detailModal(m: Model) {
   const ovr = await API.getOverride(m.id);
   let flags = (ovr.flags ?? {}) as Record<string, unknown>;

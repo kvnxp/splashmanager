@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -151,6 +152,8 @@ func main() {
 
 		// Menu-bar icon with a live model status line.
 		var statusItem *mygo.MenuItem
+		var modelSync func(splash.SplashState)
+		var modelItem *mygo.MenuItem
 		if tray, err := mygo.NewTray(mygo.TrayOptions{ID: "splashmanager", Icon: trayIcon(), IconIsTemplate: true}); err == nil {
 			statusItem = &mygo.MenuItem{ID: "status", Label: "SplashManager", Subtitle: "no model", Disabled: true}
 			statusItem.SetBadgeShape(mygo.BadgeShapePill)
@@ -163,8 +166,62 @@ func main() {
 					_ = NavigateEvent.Emit(win, view)
 				}
 			}
+			var (
+				modelMu  sync.Mutex
+				modelNow string
+				lastSync string
+			)
+			currentModel := func() string {
+				modelMu.Lock()
+				defer modelMu.Unlock()
+				return modelNow
+			}
+			unloadItem := &mygo.MenuItem{ID: "model-unload", Label: "Unload model", Disabled: true,
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					go func() {
+						if _, err := svc.API().UnloadModel(); err != nil {
+							log.Println("unload from menu:", err)
+						}
+					}()
+				}}
+			settingsItem := &mygo.MenuItem{ID: "model-settings", Label: "Model settings…", Disabled: true,
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					if !win.IsVisible() {
+						win.Show()
+					}
+					win.Focus()
+					if id := currentModel(); id != "" {
+						_ = NavigateEvent.Emit(win, "model:"+id)
+					}
+				}}
+			modelItem = &mygo.MenuItem{ID: "model", Label: "Model", Subtitle: "no model",
+				Submenu: []*mygo.MenuItem{unloadItem, settingsItem}}
+			modelSync = func(st splash.SplashState) {
+				name := svc.API().ProcessServing()
+				if name == "" {
+					name = st.Model
+				}
+				status := svc.API().ProcessStatus()
+				modelMu.Lock()
+				modelNow = name
+				modelMu.Unlock()
+				key := name + "|" + status
+				if key == lastSync {
+					return
+				}
+				lastSync = key
+				subtitle := "no model"
+				if name != "" {
+					subtitle = name + " · " + status
+				}
+				modelItem.SetSubtitle(subtitle)
+				unloadItem.SetEnabled(name != "")
+				settingsItem.SetEnabled(name != "")
+			}
 			tray.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 				statusItem,
+				mygo.Separator(),
+				modelItem,
 				mygo.Separator(),
 				{ID: "models", Label: "Models", Click: openView("models")},
 				{ID: "settings", Label: "Settings", Click: openView("settings")},
@@ -187,6 +244,9 @@ func main() {
 			for st := range tick {
 				relay.Publish("splashState", st) // web-UI clients
 				// menu-bar status line (in-memory calls, no network)
+				if modelSync != nil {
+					modelSync(st)
+				}
 				if statusItem != nil {
 					switch procStatus := svc.API().ProcessStatus(); {
 					case procStatus == "starting" && svc.API().ProcessServing() != "":
