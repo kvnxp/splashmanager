@@ -196,7 +196,8 @@ func TestEngineMetricsParse(t *testing.T) {
 		`"prefix_cache_hits_total":0},` +
 		`"gauges":{"requests_running":0,"requests_waiting":0,"gpu_utilization_pct":13,"memory_mb":1721,` +
 		`"generation_tokens_live":1947,"weights_live_bytes":12041000128,"live_kv_bytes":0,` +
-		`"hot_cache_bytes":0,"mlx_cache_bytes":0,"requests_prefilling":0,"batched_group_size":0},` +
+		`"hot_cache_bytes":0,"mlx_cache_bytes":0,"ane_int8_bytes":4194304,"ane_layers":12,` +
+		`"requests_prefilling":0,"batched_group_size":0},` +
 		`"histograms":{"time_to_first_token_seconds":{"count":1,"sum":0.007176166},` +
 		`"e2e_request_latency_seconds":{"count":1,"sum":28.026},` +
 		`"decode_time_seconds":{"count":1,"sum":42.5},` +
@@ -209,6 +210,9 @@ func TestEngineMetricsParse(t *testing.T) {
 	}
 	if m.Gauges.WeightsLiveBytes != 12041000128 {
 		t.Fatalf("weights bytes: %v", m.Gauges.WeightsLiveBytes)
+	}
+	if m.Gauges.AneInt8Bytes != 4194304 || m.Gauges.AneLayers != 12 {
+		t.Fatalf("ANE gauges: %+v", m.Gauges)
 	}
 	if m.Histograms.TTFT.Sum != 0.007176166 || m.Histograms.Decode.Sum != 42.5 {
 		t.Fatalf("histograms: %+v", m.Histograms)

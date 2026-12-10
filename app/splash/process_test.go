@@ -472,6 +472,66 @@ func TestLoadModelWithOverridesEngineForOneLoad(t *testing.T) {
 	pm.stop()
 }
 
+func TestResidentMLXSwitchKeepsResidentModel(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SetLaunchOptions(map[string]string{"resident_models": "4"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"m1", "m2"} {
+		if err := st.UpsertModel(store.Model{ID: id, Path: filepath.Join(t.TempDir(), id)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := NewService("http://127.0.0.1:8000")
+	s.SetStore(st)
+	pm := s.pm
+	pm.curKind = EngineMLXServe
+	pm.status = "ready"
+	pm.loadID = "m1"
+	pm.residents = map[string]int64{"m1": 100, "m2": 200}
+	if err := pm.LoadModel("m2"); err != nil {
+		t.Fatalf("already resident model must switch in memory: %v", err)
+	}
+	if pm.Serving() != "m2" || pm.Status() != "ready" {
+		t.Fatalf("resident switch state: serving=%q status=%q", pm.Serving(), pm.Status())
+	}
+}
+
+func TestResidentLimitValidationAndDefaults(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := NewService("http://127.0.0.1:8000")
+	s.SetStore(st)
+	pm := s.pm
+	pm.curKind = EngineMLXServe
+	if got := pm.ResidentLimit(); got != 1 {
+		t.Fatalf("default resident limit = %d, want 1", got)
+	}
+	if err := s.API().SaveLaunchOptions(map[string]string{"resident_models": "11"}); err == nil {
+		t.Fatal("resident_models=11 must fail validation")
+	}
+	if err := s.API().SaveLaunchOptions(map[string]string{"resident_models": "4"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pm.ResidentLimit(); got != 4 {
+		t.Fatalf("resident limit = %d, want 4", got)
+	}
+	pm.residents = map[string]int64{"m1": 100, "m2": 200}
+	if victim, err := pm.EvictLRU("m2"); err != nil || victim != "" {
+		t.Fatalf("under resident limit must not evict: victim=%q err=%v", victim, err)
+	}
+	if got := pm.ResidentModels(); len(got) != 2 || got[0] != "m1" || got[1] != "m2" {
+		t.Fatalf("resident models = %v", got)
+	}
+}
+
 func TestStopClearsFailureAndLoadProgress(t *testing.T) {
 	p := &ProcessManager{status: "failed", loadID: "old-model"}
 	p.mu.Lock()
@@ -689,6 +749,9 @@ func TestAutoLoad(t *testing.T) {
 	if err := st.UpsertModel(store.Model{ID: "m1", Path: "/m1"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.UpsertModel(store.Model{ID: "m2", Path: "/m2"}); err != nil {
+		t.Fatal(err)
+	}
 	pm := s.pm
 
 	if reason, retry := s.AutoLoad("nope"); reason != "unknown model" || retry {
@@ -716,10 +779,10 @@ func TestAutoLoad(t *testing.T) {
 	if reason, retry := s.AutoLoad("m1"); reason != "" || retry {
 		t.Fatalf("same model: %q %v", reason, retry)
 	}
-	// serving another model: no on-demand switch, and no retry (it would
-	// not help)
-	if reason, retry := s.AutoLoad("m2"); reason == "" || retry {
-		t.Fatalf("different model: %q %v", reason, retry)
+	// serving another model: limit 1 starts an on-demand switch and holds
+	// the request until the requested model is ready/failed
+	if reason, retry := s.AutoLoad("m2"); reason != "model loading" || !retry {
+		t.Fatalf("different model must switch: %q %v", reason, retry)
 	}
 }
 

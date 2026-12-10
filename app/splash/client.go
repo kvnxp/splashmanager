@@ -194,6 +194,40 @@ func (c *SplashClient) LoadModelByPath(ctx context.Context, path string) error {
 	return nil
 }
 
+// UnloadModelByPath frees one model in a resident-capable mlx-serve server
+// without stopping the server or unloading other resident models.
+func (c *SplashClient) UnloadModelByPath(ctx context.Context, path string) error {
+	id := filepath.Base(path)
+	b, err := json.Marshal(map[string]string{"model": id})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v1/unload-model", bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		detail := strings.TrimSpace(string(body))
+		var e struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(body, &e) == nil && e.Error.Message != "" {
+			detail = e.Error.Message
+		}
+		return fmt.Errorf("unload-model: HTTP %d: %s", resp.StatusCode, detail)
+	}
+	return nil
+}
+
 // Status returns the typed /status snapshot.
 func (c *SplashClient) Status(ctx context.Context) (*Status, error) {
 	var s Status
@@ -846,6 +880,33 @@ func (a API) UnloadModel() (string, error) {
 	return pm.Status(), nil
 }
 
+// UnloadResidentModel frees one mlx-serve resident model. With limit 1 it
+// performs the normal full process unload.
+func (a API) UnloadResidentModel(modelID string) (string, error) {
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return "", fmt.Errorf("process manager not ready")
+	}
+	if err := pm.UnloadResident(modelID); err != nil {
+		return "", err
+	}
+	return pm.Status(), nil
+}
+
+// ResidentModels returns the model IDs currently resident in the process
+// manager. For one-process engines this is at most the serving model.
+func (a API) ResidentModels() []string {
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm == nil {
+		return nil
+	}
+	return pm.ResidentModels()
+}
+
 // ProcessServing returns the model id the process manager is (re)starting,
 // "" when none. The UI drives load progress from it: the engine is offline
 // until the load finishes, so its own served state is empty meanwhile.
@@ -1213,6 +1274,120 @@ func (a API) ModelCapsBatch() (map[string]ModelCapsEntry, error) {
 	return out, nil
 }
 
+// CacheStats describes app-managed disk cache usage.
+type CacheStats struct {
+	Files       int64    `json:"files"`
+	Bytes       int64    `json:"bytes"`
+	FreeBytes   int64    `json:"free_bytes"`
+	Directories []string `json:"directories"`
+}
+
+func cacheRoots(st *store.Store) []string {
+	roots := []string{}
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		p = filepath.Clean(p)
+		for _, cur := range roots {
+			if cur == p {
+				return
+			}
+		}
+		roots = append(roots, p)
+	}
+	if opts, err := st.GetLaunchOptions(); err == nil {
+		if opts["persistent_cache"] != "off" {
+			cacheDir := strings.TrimSpace(opts["cache_dir"])
+			if cacheDir == "" {
+				cacheDir = filepath.Join(store.DataDir(), "cache")
+			}
+			add(cacheDir)
+		}
+	} else {
+		add(filepath.Join(store.DataDir(), "cache"))
+	}
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		add(filepath.Join(home, ".mlx-serve", "kv-cache"))
+	}
+	return roots
+}
+
+func cacheDirStats(root string) (int64, int64) {
+	var files, bytes int64
+	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if info, err := entry.Info(); err == nil {
+			files++
+			bytes += info.Size()
+		}
+		return nil
+	})
+	return files, bytes
+}
+
+// CacheStats returns app-managed cache file count, total size and free disk.
+func (a API) CacheStats() CacheStats {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	out := CacheStats{}
+	if st == nil {
+		return out
+	}
+	roots := cacheRoots(st)
+	out.Directories = roots
+	for _, root := range roots {
+		files, bytes := cacheDirStats(root)
+		out.Files += files
+		out.Bytes += bytes
+	}
+	for _, root := range roots {
+		if free, err := (API{svc: a.svc}).DiskFree(root); err == nil {
+			out.FreeBytes = free
+			break
+		}
+	}
+	if out.FreeBytes == 0 {
+		if free, err := (API{svc: a.svc}).DiskFree(store.DataDir()); err == nil {
+			out.FreeBytes = free
+		}
+	}
+	return out
+}
+
+// ClearCache removes app-managed cache files only. The managed engine must
+// be stopped because cache files may be in active use.
+func (a API) ClearCache() error {
+	a.svc.mu.RLock()
+	st, pm := a.svc.st, a.svc.pm
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return fmt.Errorf("store not ready")
+	}
+	if pm != nil {
+		status := pm.Status()
+		if status == "starting" || status == "ready" {
+			return fmt.Errorf("unload the model before clearing cache")
+		}
+	}
+	for _, root := range cacheRoots(st) {
+		if err := os.RemoveAll(root); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // DiskFree returns the free bytes on the volume holding path.
 func (a API) DiskFree(path string) (int64, error) {
 	var st syscall.Statfs_t
@@ -1349,6 +1524,8 @@ type EngineMetrics struct {
 		LiveKVBytes          float64 `json:"live_kv_bytes"`
 		HotCacheBytes        float64 `json:"hot_cache_bytes"`
 		MlxCacheBytes        float64 `json:"mlx_cache_bytes"`
+		AneInt8Bytes         float64 `json:"ane_int8_bytes"`
+		AneLayers            float64 `json:"ane_layers"`
 		BatchedGroupSize     float64 `json:"batched_group_size"`
 	} `json:"gauges"`
 	Histograms struct {
@@ -1785,6 +1962,12 @@ func (a API) SaveLaunchOptions(opts map[string]string) error {
 	if st == nil {
 		return fmt.Errorf("store not ready")
 	}
+	if v := opts["resident_models"]; v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 10 {
+			return fmt.Errorf("resident models must be between 1 and 10")
+		}
+	}
 	return st.SetLaunchOptions(opts)
 }
 
@@ -2008,9 +2191,23 @@ func (s *Service) AutoLoad(modelID string) (string, bool) {
 	switch pm.Status() {
 	case "ready":
 		if pm.Serving() == bare {
+			pm.TouchResident(bare)
 			return "", false // this model: proxy as usual
 		}
-		return "another model is loaded (" + pm.Serving() + ")", false
+		if pm.curKind == EngineMLXServe && pm.ResidentLimit() > 1 {
+			for _, id := range pm.ResidentModels() {
+				if id == bare {
+					pm.TouchResident(bare)
+					return "", false
+				}
+			}
+		}
+		// limit 1 switches; limit >1 is handled below for mlx-serve
+		if pm.curKind != EngineMLXServe || pm.ResidentLimit() <= 1 {
+			// switch mode: let the load-on-demand hook start the requested model
+		} else {
+			// resident list checked; target is not resident
+		}
 	case "starting":
 		if pm.Serving() == bare {
 			return "model loading", true // this model is still loading: the relay waits

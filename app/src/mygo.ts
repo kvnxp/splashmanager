@@ -26,6 +26,14 @@ export interface ActiveRequest {
   age_ms: number;
 }
 
+/** CacheStats describes app-managed disk cache usage. */
+export interface CacheStats {
+  files: number;
+  bytes: number;
+  free_bytes: number;
+  directories: string[];
+}
+
 /**
  * CustomLlamaRunner is a user-imported llama.cpp build. ID is stable and
  * Tag is the human-readable label shown in model properties.
@@ -127,7 +135,7 @@ export type EngineKind = "splash" | "mlx-serve" | "llama-cpp";
  */
 export interface EngineMetrics {
   counters: { prompt_tokens_total: number; prefill_tokens_total: number; prefix_cache_tokens_total: number; generation_tokens_total: number; requests_success_total: number; requests_failed_total: number; requests_cancelled_total: number; requests_rejected_total: number; prefix_cache_queries_total: number; prefix_cache_hits_total: number };
-  gauges: { requests_running: number; requests_waiting: number; requests_prefilling: number; gpu_utilization_pct: number; memory_mb: number; generation_tokens_live: number; weights_live_bytes: number; live_kv_bytes: number; hot_cache_bytes: number; mlx_cache_bytes: number; batched_group_size: number };
+  gauges: { requests_running: number; requests_waiting: number; requests_prefilling: number; gpu_utilization_pct: number; memory_mb: number; generation_tokens_live: number; weights_live_bytes: number; live_kv_bytes: number; hot_cache_bytes: number; mlx_cache_bytes: number; ane_int8_bytes: number; ane_layers: number; batched_group_size: number };
   histograms: { time_to_first_token_seconds: { count: number; sum: number }; e2e_request_latency_seconds: { count: number; sum: number }; decode_time_seconds: { count: number; sum: number }; prefill_time_seconds: { count: number; sum: number } };
 }
 
@@ -507,6 +515,8 @@ export const API = {
    * release archive and installs the picked one, returning its version.
    */
   browseEngineArchive: bind<[EngineKind], string>("API.BrowseEngineArchive", (kind: EngineKind) => [kind]),
+  /** CacheStats returns app-managed cache file count, total size and free disk. */
+  cacheStats: bind<[], CacheStats>("API.CacheStats", () => []),
   /** CancelDownload stops a queued or running download (partials stay). */
   cancelDownload: bind<[string], void>("API.CancelDownload", (id: string) => [id]),
   /**
@@ -514,6 +524,11 @@ export const API = {
    * one engine kind.
    */
   cancelEngineInstallFor: bind<[EngineKind], void>("API.CancelEngineInstallFor", (kind: EngineKind) => [kind]),
+  /**
+   * ClearCache removes app-managed cache files only. The managed engine must
+   * be stopped because cache files may be in active use.
+   */
+  clearCache: bind<[], void>("API.ClearCache", () => []),
   /**
    * ClearDownload drops a finished/failed/cancelled job from the history and
    * deletes its partial files; complete files stay on disk.
@@ -831,6 +846,11 @@ export const API = {
   removeFolder: bind<[number], void>("API.RemoveFolder", (id: number) => [id]),
   /** RemoveInterface drops an added interface and restarts the listeners. */
   removeInterface: bind<[string], void>("API.RemoveInterface", (ip: string) => [ip]),
+  /**
+   * ResidentModels returns the model IDs currently resident in the process
+   * manager. For one-process engines this is at most the serving model.
+   */
+  residentModels: bind<[], string[]>("API.ResidentModels", () => []),
   /** RestoreSlot loads a saved session into slot id (replacing its state). */
   restoreSlot: bind<[number, string], void>("API.RestoreSlot", (slot: number, name: string) => [slot, name]),
   /**
@@ -913,6 +933,11 @@ export const API = {
   testPrompt: bind<[string], TestResult>("API.TestPrompt", (prompt: string) => [prompt]),
   /** UnloadModel stops the Splash server process (soft release first). */
   unloadModel: bind<[], string>("API.UnloadModel", () => []),
+  /**
+   * UnloadResidentModel frees one mlx-serve resident model. With limit 1 it
+   * performs the normal full process unload.
+   */
+  unloadResidentModel: bind<[string], string>("API.UnloadResidentModel", (modelID: string) => [modelID]),
 } as const;
 
 // ---- Events ----

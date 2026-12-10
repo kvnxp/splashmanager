@@ -165,9 +165,19 @@ async function doLoad(m: Model, choice?: EngineChoice) {
   }
 }
 
-async function doUnload() {
+async function doUnload(m?: Model) {
   try {
-    await API.unloadModel();
+    if (m && state.engineKind === "mlx-serve") {
+      const opts = await API.launchOptions().catch(() => ({}) as Record<string, string>);
+      const limit = parseInt(opts.resident_models ?? "1", 10) || 1;
+      if (limit > 1) {
+        await API.unloadResidentModel(m.id);
+      } else {
+        await doUnload(m);
+      }
+    } else {
+      await API.unloadModel();
+    }
     void refreshStateNow(); // don't wait up to 2 s for the next poll tick
     Toast("Unloaded");
   } catch (e) {
@@ -264,13 +274,13 @@ function rowActions(m: Model, refresh: () => void): HTMLElement {
     const pctLabel = pct !== null ? ` ${pct}%` : "";
     actions.append(h("span", { class: "muted", style: "font-size:0.75rem" }, `${stageLabel(p?.stage ?? "starting")}…${pctLabel}`));
     actions.append(bar);
-    actions.append(h("button", { class: "btn btn-danger", "aria-label": "Cancel load", onclick: (e: MouseEvent) => { e.stopPropagation(); void doUnload(); } }, "Cancel"));
+    actions.append(h("button", { class: "btn btn-danger", "aria-label": "Cancel load", onclick: (e: MouseEvent) => { e.stopPropagation(); void doUnload(m); } }, "Cancel"));
     return actions;
   }
   // Unload while the managed process serves it too: the engine's served
   // flag in /v1/models may not match the registry id.
   if (served || (serving && state.procStatus === "ready")) {
-    actions.append(h("button", { class: "btn btn-danger", "aria-label": `Unload ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void doUnload(); } }, "Unload"));
+    actions.append(h("button", { class: "btn btn-danger", "aria-label": `Unload ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void doUnload(m); } }, "Unload"));
     return actions;
   }
   const failed = serving && state.procStatus === "failed";
@@ -1442,7 +1452,7 @@ async function detailModal(m: Model) {
       await doLoad(m);
     } }, "Load"),
     h("button", { class: "btn btn-danger", onclick: async () => {
-      try { await API.unloadModel(); m2.close(); } catch (e) { alert(String(e)); }
+      try { await doUnload(m); m2.close(); } catch (e) { alert(String(e)); }
     } }, "Unload"),
   );
 

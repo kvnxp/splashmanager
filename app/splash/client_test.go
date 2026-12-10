@@ -8,6 +8,47 @@ import (
 	"splashmanager/store"
 )
 
+func TestCacheStatsAndClear(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cacheDir := filepath.Join(dir, "cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "a.cache"), make([]byte, 1234), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "b.cache"), make([]byte, 2345), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetLaunchOptions(map[string]string{"persistent_cache": "on", "cache_dir": cacheDir}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService("http://127.0.0.1:8000")
+	s.SetStore(st)
+	stats := s.API().CacheStats()
+	if stats.Files != 2 || stats.Bytes != 3579 {
+		t.Fatalf("cache stats: %+v", stats)
+	}
+	pm := s.pm
+	pm.status = "ready"
+	if err := s.API().ClearCache(); err == nil {
+		t.Fatal("cache clear must refuse while a model is loaded")
+	}
+	pm.status = "stopped"
+	if err := s.API().ClearCache(); err != nil {
+		t.Fatal(err)
+	}
+	stats = s.API().CacheStats()
+	if stats.Files != 0 || stats.Bytes != 0 {
+		t.Fatalf("cache not cleared: %+v", stats)
+	}
+}
+
 func TestDraftMemoryBytes(t *testing.T) {
 	dir := t.TempDir()
 	gguf := filepath.Join(dir, "MiniCPM5-DSpark.gguf")

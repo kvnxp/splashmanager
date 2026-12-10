@@ -2,7 +2,7 @@ import { h } from "../ui";
 import { Modal, openModal } from "../components/modal";
 import { Toast } from "../components/toast";
 import { state, onStateChange, refreshStateNow, type SplashState } from "../state";
-import type { ActiveRequest, EngineMetrics, GapCause, LoadProgress, LlamaMetrics, LlamaRequest, Session, SlotState } from "../mygo";
+import type { ActiveRequest, CacheStats, EngineMetrics, GapCause, LoadProgress, LlamaMetrics, LlamaRequest, Session, SlotState } from "../mygo";
 import { API } from "../mygo";
 import { Card } from "../components/card";
 import { Badge, type BadgeTone } from "../components/badge";
@@ -325,6 +325,8 @@ function mlxSections(m: EngineMetrics | null, loading: boolean): HTMLElement[] {
       Card("Weights resident", bytes(g.weights_live_bytes), ""),
       Card("KV live", bytes(g.live_kv_bytes), `hot cache ${bytes(g.hot_cache_bytes)}`),
       Card("MLX cache", bytes(g.mlx_cache_bytes), ""),
+      Card("ANE", g.ane_layers > 0 ? `${num(g.ane_layers)} layers` : "inactive",
+        g.ane_int8_bytes > 0 ? `${bytes(g.ane_int8_bytes)} INT8` : "no ANE bytes"),
     ], "chip"),
     Section("Cache", [
       Card("Hit rate", hitRate, `${num(c.prefix_cache_hits_total)} / ${num(c.prefix_cache_queries_total)} queries`),
@@ -418,10 +420,61 @@ function testPromptModal(model: string) {
   ta.focus();
 }
 
+function confirmClearCache(stats: CacheStats): Promise<boolean> {
+  return new Promise((resolve) => {
+    const dirs = stats.directories.length
+      ? h("pre", { class: "error-detail", style: "white-space:pre-wrap;font-size:0.72rem;margin:8px 0" }, stats.directories.join("\n"))
+      : null;
+    const dlg = Modal("Clear cache?", h("div", {},
+      h("p", { style: "margin:0 0 8px" }, `Remove ${num(stats.files)} cache files (${bytes(stats.bytes)})?`),
+      dirs,
+      h("p", { class: "muted", style: "margin:0 0 12px;font-size:0.75rem" }, "Unload the model first. Downloaded models and model folders are not removed."),
+      h("div", { class: "row", style: "justify-content:flex-end" },
+        h("button", { class: "btn", onclick: () => { dlg.close(); resolve(false); } }, "Cancel"),
+        h("button", { class: "btn btn-danger", onclick: () => { dlg.close(); resolve(true); } }, "Clear cache"))));
+    openModal(dlg);
+  });
+}
+
+function cacheSection(stats: CacheStats | null, refreshCache: () => void): HTMLElement {
+  const clearButton = h("button", {
+    class: "btn btn-danger",
+    style: "padding:2px 8px",
+    disabled: state.procStatus === "starting" || state.procStatus === "ready",
+    title: state.procStatus === "starting" || state.procStatus === "ready" ? "Unload the model before clearing cache" : "Clear app cache",
+    onclick: async () => {
+      if (!stats) return;
+      if (!(await confirmClearCache(stats))) return;
+      try {
+        await API.clearCache();
+        Toast("Cache cleared");
+        refreshCache();
+      } catch (e) {
+        Toast(`Clear cache failed: ${e}`);
+      }
+    },
+  }, "Clear");
+  return Section("Cache & Disk", [
+    Card("Cache files", stats ? num(stats.files) : "—", stats?.directories.join(" · ") || ""),
+    Card("Cache size", stats ? bytes(stats.bytes) : "—", ""),
+    Card("Disk free", stats ? bytes(stats.free_bytes) : "—", ""),
+    h("div", { class: "card metric-card" },
+      h("div", { class: "card-title" }, "Action"),
+      h("div", { style: "margin-top:6px" }, clearButton)),
+  ], "chip");
+}
+
 export function DashboardView(): HTMLElement {
   let banner = liveBanner(state, null, null, null);
   const body = h("div", { class: "dashboard-body" }, ...sections(state));
   const root = h("section", { class: "view" }, header(state), banner, body);
+  let cacheStats: CacheStats | null = null;
+  function refreshCache() {
+    void API.cacheStats().then((s) => {
+      cacheStats = s;
+      if (root.isConnected) render();
+    }).catch(() => { cacheStats = null; });
+  }
   // mlx-serve metrics: /metrics.json polled while the view is mounted —
   // the interval self-clears once the view is detached from the document
   let mlx: EngineMetrics | null = null;
@@ -448,13 +501,14 @@ export function DashboardView(): HTMLElement {
     });
   };
   refreshLlamaRunnerLabel();
+  refreshCache();
   const render = () => {
     const b = liveBanner(state, mlx, lcpp, lcppReq, lcppSessions, lcppSlots);
     root.replaceChild(b, banner);
     banner = b;
-    if (state.engineKind === "mlx-serve") body.replaceChildren(...mlxSections(mlx, mlxLoading));
-    else if (state.engineKind === "llama-cpp") body.replaceChildren(...llamaSections(lcpp, lcppLoading, lcppReq ?? ({} as LlamaRequest), llamaRunnerLabel));
-    else body.replaceChildren(...sections(state));
+    if (state.engineKind === "mlx-serve") body.replaceChildren(...mlxSections(mlx, mlxLoading), cacheSection(cacheStats, refreshCache));
+    else if (state.engineKind === "llama-cpp") body.replaceChildren(...llamaSections(lcpp, lcppLoading, lcppReq ?? ({} as LlamaRequest), llamaRunnerLabel), cacheSection(cacheStats, refreshCache));
+    else body.replaceChildren(...sections(state), cacheSection(cacheStats, refreshCache));
     root.replaceChild(header(state), root.querySelector(".view-header")!);
   };
   const timer = window.setInterval(() => {

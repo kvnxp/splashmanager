@@ -70,8 +70,9 @@ type ProcessManager struct {
 	pendOvr      map[string]any // per-model flags of the pending load
 	pendGL       map[string]string
 	pendPort     int
-	stopSeq      int // bumped by stop(); guards the fallback handoff
-	offlineTicks int // consecutive poll ticks the ready engine did not answer
+	stopSeq      int              // bumped by stop(); guards the fallback handoff
+	offlineTicks int              // consecutive poll ticks the ready engine did not answer
+	residents    map[string]int64 // mlx-serve resident model IDs → last-used Unix milli
 }
 
 // LoadProgress is the engine load's progress, parsed from its log lines.
@@ -82,7 +83,7 @@ type LoadProgress struct {
 }
 
 func NewProcessManager(svc *Service, st *store.Store) *ProcessManager {
-	p := &ProcessManager{svc: svc, st: st, status: "stopped"}
+	p := &ProcessManager{svc: svc, st: st, status: "stopped", residents: map[string]int64{}}
 	if v, _ := st.GetSetting("splash_path"); v != "" {
 		p.binPath = v
 	}
@@ -126,6 +127,135 @@ func (p *ProcessManager) Serving() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.loadID
+}
+
+// ResidentLimit returns the configured multi-model resident cap for mlx-serve.
+// Splash and llama.cpp always have an effective cap of 1.
+func (p *ProcessManager) ResidentLimit() int {
+	if p.curKind != EngineMLXServe {
+		return 1
+	}
+	if p.st == nil {
+		return 1
+	}
+	gl, err := p.st.GetLaunchOptions()
+	if err != nil {
+		return 1
+	}
+	n, err := strconv.Atoi(gl["resident_models"])
+	if err != nil || n < 1 || n > 10 {
+		return 1
+	}
+	return n
+}
+
+// ResidentModels returns resident mlx-serve app model IDs.
+func (p *ProcessManager) ResidentModels() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]string, 0, len(p.residents))
+	for id := range p.residents {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TouchResident marks a resident model as recently used.
+func (p *ProcessManager) TouchResident(modelID string) {
+	p.mu.Lock()
+	if p.residents != nil {
+		p.residents[modelID] = time.Now().UnixMilli()
+	}
+	p.mu.Unlock()
+}
+
+// EvictLRU removes one resident model when a new mlx-serve load is needed.
+// It never evicts the requested model or the active process target.
+func (p *ProcessManager) EvictLRU(exceptModel string) (string, error) {
+	p.mu.Lock()
+	if p.curKind != EngineMLXServe {
+		p.mu.Unlock()
+		return "", fmt.Errorf("LRU eviction is only available for mlx-serve")
+	}
+	limit := p.ResidentLimit()
+	if len(p.residents) < limit {
+		p.mu.Unlock()
+		return "", nil
+	}
+	var victim string
+	var oldest int64
+	for id, used := range p.residents {
+		if id == exceptModel {
+			continue
+		}
+		if victim == "" || used < oldest {
+			victim, oldest = id, used
+		}
+	}
+	p.mu.Unlock()
+	if victim == "" {
+		return "", fmt.Errorf("resident limit reached and no evictable model")
+	}
+	var modelPath string
+	if ms, err := p.st.Models(); err == nil {
+		for _, m := range ms {
+			if m.ID == victim {
+				modelPath = m.Path
+				break
+			}
+		}
+	}
+	if modelPath == "" {
+		p.mu.Lock()
+		delete(p.residents, victim)
+		p.mu.Unlock()
+		return victim, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := p.svc.client.UnloadModelByPath(ctx, modelPath); err != nil {
+		return "", err
+	}
+	p.mu.Lock()
+	delete(p.residents, victim)
+	p.mu.Unlock()
+	return victim, nil
+}
+
+// UnloadResident frees one resident model without stopping mlx-serve.
+func (p *ProcessManager) UnloadResident(modelID string) error {
+	p.mu.Lock()
+	multi := p.curKind == EngineMLXServe && p.ResidentLimit() > 1
+	p.mu.Unlock()
+	if !multi {
+		return p.UnloadModel()
+	}
+	var modelPath string
+	if ms, err := p.st.Models(); err == nil {
+		for _, m := range ms {
+			if m.ID == modelID {
+				modelPath = m.Path
+				break
+			}
+		}
+	}
+	if modelPath == "" {
+		return fmt.Errorf("model path not found: %s", modelID)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := p.svc.client.UnloadModelByPath(ctx, modelPath); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	delete(p.residents, modelID)
+	if p.loadID == modelID {
+		p.loadID = ""
+	}
+	p.mu.Unlock()
+	return nil
 }
 
 // LoadProgress returns the stage parsed from the engine's log lines.
@@ -284,6 +414,47 @@ func (p *ProcessManager) load(modelID string, choice *LoadChoice) error {
 		log.Println("launch options:", err)
 	}
 	p.mu.Lock()
+	curKind, curStatus := p.curKind, p.status
+	alreadyResident := p.residents != nil && p.residents[modelID] > 0
+	p.mu.Unlock()
+	if curKind == EngineMLXServe && curStatus == "ready" && p.ResidentLimit() > 1 {
+		if alreadyResident {
+			p.TouchResident(modelID)
+			p.mu.Lock()
+			p.loadID = modelID
+			p.status = "ready"
+			p.stage = "ready"
+			p.mu.Unlock()
+			p.setStage("ready", 6, 6)
+			return nil
+		}
+		if _, err := p.EvictLRU(modelID); err != nil {
+			return err
+		}
+		loadCtx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		if err := p.svc.client.LoadModelByPath(loadCtx, m.Path); err != nil {
+			p.mu.Lock()
+			p.status = "failed"
+			p.lastErr = "mlx-serve load failed: " + err.Error()
+			p.mu.Unlock()
+			return err
+		}
+		p.mu.Lock()
+		p.loadID = modelID
+		p.status = "ready"
+		p.stage = "ready"
+		p.engineID = filepath.Base(m.Path)
+		if p.residents == nil {
+			p.residents = map[string]int64{}
+		}
+		p.residents[modelID] = time.Now().UnixMilli()
+		p.mu.Unlock()
+		p.setStage("ready", 6, 6)
+		p.logf("mlx-serve resident load %s", modelID)
+		return nil
+	}
+	p.mu.Lock()
 	oldDead := p.deadCh
 	p.mu.Unlock()
 	p.stop() // any previous process first (stop sets "stopped")
@@ -342,6 +513,12 @@ func (p *ProcessManager) load(modelID string, choice *LoadChoice) error {
 	for k, v := range p.st.MLXOptions() {
 		if v != "" {
 			gl[k] = v
+		}
+	}
+	if v := gl["resident_models"]; v != "" {
+		n, err := strconv.Atoi(v)
+		if err == nil && n >= 1 && n <= 10 {
+			gl["max_resident_models"] = strconv.Itoa(n)
 		}
 	}
 	// llama.cpp engine options ride the same map (keys are llama_*-prefixed,
@@ -496,6 +673,10 @@ func (p *ProcessManager) loadMLXModel(ctx context.Context, quit chan struct{}, m
 		return
 	}
 	p.engineID = engineID
+	if p.residents == nil {
+		p.residents = map[string]int64{}
+	}
+	p.residents[modelID] = time.Now().UnixMilli()
 	p.mu.Unlock()
 	p.setStage("ready", 6, 6)
 	p.logf("mlx-serve loaded %s — serving as %q", modelPath, engineID)
@@ -675,6 +856,7 @@ func (p *ProcessManager) stop() {
 	p.lastErr = ""
 	p.stage = "starting"
 	p.warmN, p.warmM = 0, 0
+	p.residents = map[string]int64{}
 	p.stopSeq++ // invalidates any in-flight fallback handoff
 	p.mu.Unlock()
 	if cancel != nil {
@@ -799,12 +981,17 @@ func (p *ProcessManager) recoverRunningEngine(pid int, modelID string, kind Engi
 				mcancel()
 				served := false
 				if mctxErr == nil {
+					p.mu.Lock()
+					if p.residents == nil {
+						p.residents = map[string]int64{}
+					}
 					for _, m := range models {
 						if m.Served {
 							served = true
-							break
+							p.residents[m.ID] = time.Now().UnixMilli()
 						}
 					}
+					p.mu.Unlock()
 				}
 				if !served {
 					var modelPath string
@@ -870,6 +1057,9 @@ func (p *ProcessManager) run(bin string, args []string, env []string, deadCh cha
 				_ = p.st.SetSetting("engine_model", "")
 				_ = p.st.SetSetting("engine_kind", "")
 			}
+			p.mu.Lock()
+			p.residents = map[string]int64{}
+			p.mu.Unlock()
 		}
 		if deadCh != nil {
 			close(deadCh)
