@@ -260,9 +260,6 @@ function sections(s: SplashState) {
       Card("Window", `${num(st.kv.window.full_pages)} full · ${num(st.kv.window.slim_pages)} slim`, ""),
       accounts.length ? TableCard("Accounts", accounts) : null,
     ], "chip", Badge(st.memory_pressure || "ok", "ok")),
-    Section("Cache", [
-      Card("Hit rate", pct(st.cache.hit_rate), `reused ${num(st.cache.reused_tokens)} tok`),
-    ], "diamond"),
     Section("Model", [
       Card("Context", num(st.maximum_context_tokens),
         `window ${num(st.memory_plan.model.maximum_context_tokens)} · bound ${st.memory_plan.budget.context_bounds.bound || "—"}`),
@@ -437,6 +434,16 @@ function confirmClearCache(stats: CacheStats): Promise<boolean> {
 }
 
 function cacheSection(stats: CacheStats | null, refreshCache: () => void): HTMLElement {
+  const revealButton = h("button", {
+    class: "btn",
+    style: "padding:2px 8px",
+    disabled: !stats?.directories.length,
+    title: stats?.directories.length ? `Reveal in Finder: ${stats.directories.join(", ")}` : "No cache folder",
+    onclick: () => {
+      const dir = stats?.directories[0];
+      if (dir) void API.revealPath(dir).catch((e) => Toast(`Reveal failed: ${e}`));
+    },
+  }, "Open folder");
   const clearButton = h("button", {
     class: "btn btn-danger",
     style: "padding:2px 8px",
@@ -454,14 +461,12 @@ function cacheSection(stats: CacheStats | null, refreshCache: () => void): HTMLE
       }
     },
   }, "Clear");
+  const actions = h("div", { class: "section-title-right", style: "display:flex;gap:6px" }, revealButton, clearButton);
   return Section("Cache & Disk", [
-    Card("Cache files", stats ? num(stats.files) : "—", stats?.directories.join(" · ") || ""),
+    Card("Cache files", stats ? num(stats.files) : "—", ""),
     Card("Cache size", stats ? bytes(stats.bytes) : "—", ""),
     Card("Disk free", stats ? bytes(stats.free_bytes) : "—", ""),
-    h("div", { class: "card metric-card" },
-      h("div", { class: "card-title" }, "Action"),
-      h("div", { style: "margin-top:6px" }, clearButton)),
-  ], "chip");
+  ], "chip", actions);
 }
 
 export function DashboardView(): HTMLElement {
