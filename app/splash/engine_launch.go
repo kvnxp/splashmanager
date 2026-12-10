@@ -121,6 +121,29 @@ func launchMLXServe(binPath, modelPath, format string, overrideFlags map[string]
 	case store.ModelTypeLLM:
 		args = append(args, "--no-vision")
 	}
+	// ANE controls are per-model; safetensors/MLX and GGUF no-vision both
+	// share these flags, while llama.cpp never enters this launch path.
+	if stringDefault(overrideFlags["ane_mlx"], launchOpts["ane_mlx"]) == "on" {
+		args = append(args, "--ane")
+	}
+	if stringDefault(overrideFlags["ane_prefill"], launchOpts["ane_prefill"]) == "on" {
+		args = append(args, "--ane-prefill")
+	}
+	if v := stringDefault(overrideFlags["ane_slots"], launchOpts["ane_slots"]); v != "" {
+		args = append(args, "--ane-slots", v)
+	}
+	if stringDefault(overrideFlags["ane_image"], launchOpts["ane_image"]) == "on" {
+		args = append(args, "--ane-image")
+	}
+	if stringDefault(overrideFlags["ane_video"], launchOpts["ane_video"]) == "on" {
+		args = append(args, "--ane-video")
+	}
+	if stringDefault(overrideFlags["ane_audio"], launchOpts["ane_audio"]) == "on" {
+		args = append(args, "--ane-audio")
+	}
+	if v := stringDefault(overrideFlags["ane_split"], launchOpts["ane_split"]); v != "" {
+		args = append(args, "--ane-split", v)
+	}
 	// engine-level options (Settings → Engine → MLX-serve, merged into the
 	// launch options at LoadModel — unset values omit the engine default)
 	if v := stringDefault(overrideFlags["os_reserve_gib"], launchOpts["os_reserve_gib"]); v != "" {

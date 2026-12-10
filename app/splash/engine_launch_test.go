@@ -96,6 +96,25 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 	}
 }
 
+func TestLaunchEngineMLXServeANEOptions(t *testing.T) {
+	plan := launchMLXServe(filepath.Join(t.TempDir(), "mlx-serve"), "/models/m", "mlx",
+		map[string]any{
+			"ane_mlx":     "on",
+			"ane_prefill": "on",
+			"ane_slots":   "2",
+			"ane_image":   "on",
+			"ane_video":   "on",
+			"ane_audio":   "on",
+			"ane_split":   "0.5",
+		}, nil, 8000)
+	joined := strings.Join(plan.Args, " ")
+	for _, want := range []string{"--ane", "--ane-prefill", "--ane-slots 2", "--ane-image", "--ane-video", "--ane-audio", "--ane-split 0.5"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in %q", want, joined)
+		}
+	}
+}
+
 func TestLaunchEngineMLXServeMLXGGUF(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "mlx-serve")
 	plan := launchMLXServe(bin, "/models/qwen4", "gguf", map[string]any{

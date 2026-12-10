@@ -655,6 +655,35 @@ async function detailModal(m: Model) {
     true,
     "8-bit · Default (int8)",
   );
+  // ANE controls are per-model. Splash and mlx-serve have different flags,
+  // and neither engine uses llama.cpp ANE options.
+  const splashAne = choiceField(flags.ane, [
+    { value: "on", label: "On" },
+    { value: "off", label: "Off" },
+  ], "", true, "On · Default");
+  const recalibrateAne = choiceField(flags.recalibrate_ane, [
+    { value: "on", label: "Calibrate on load" },
+  ], "", true, "Off · Default");
+  const aneFfnShare = choiceField(flags.ane_ffn_share, [], "e.g. 0.25", true, "Calibrated · Default");
+  const aneFfnMinimumRows = choiceField(flags.ane_ffn_minimum_rows, [], "e.g. 512", true, "Engine default");
+  const mlxAne = choiceField(flags.ane_mlx, [
+    { value: "on", label: "On" },
+    { value: "off", label: "Off" },
+  ], "", true, "Engine default");
+  const mlxAnePrefill = choiceField(flags.ane_prefill, [
+    { value: "on", label: "On" },
+    { value: "off", label: "Off" },
+  ], "", true, "Off · Default");
+  const mlxAneSlots = choiceField(flags.ane_slots, [
+    { value: "1", label: "1" },
+    { value: "2", label: "2" },
+    { value: "3", label: "3" },
+    { value: "4", label: "4" },
+  ], "", true, "1 · Default");
+  const mlxAneImage = choiceField(flags.ane_image, [{ value: "on", label: "On" }, { value: "off", label: "Off" }], "", true, "Off · Default");
+  const mlxAneVideo = choiceField(flags.ane_video, [{ value: "on", label: "On" }, { value: "off", label: "Off" }], "", true, "Off · Default");
+  const mlxAneAudio = choiceField(flags.ane_audio, [{ value: "on", label: "On" }, { value: "off", label: "Off" }], "", true, "Off · Default");
+  const mlxAneSplit = choiceField(flags.ane_split, [], "fraction e.g. 0.5", true, "Engine default");
   const stateFormat = choiceField(flags.state_format, [{ value: "fp32", label: "32-bit" }, { value: "bf16", label: "bf16" }], "", true, "32-bit · Default");
   // --expert-memory/--ple-memory: size (e.g. 16G), auto (the default, omitted
   // here) or off (load the whole table/every expert).
@@ -890,6 +919,17 @@ async function detailModal(m: Model) {
     set("max_context", ctx.read());
     set("idle_release", idleRelease.read());
     set("kv_format", kvFormat.read());
+    set("ane", splashAne.read());
+    set("recalibrate_ane", recalibrateAne.read());
+    set("ane_ffn_share", aneFfnShare.read());
+    set("ane_ffn_minimum_rows", aneFfnMinimumRows.read());
+    set("ane_mlx", mlxAne.read());
+    set("ane_prefill", mlxAnePrefill.read());
+    set("ane_slots", mlxAneSlots.read());
+    set("ane_image", mlxAneImage.read());
+    set("ane_video", mlxAneVideo.read());
+    set("ane_audio", mlxAneAudio.read());
+    set("ane_split", mlxAneSplit.read());
     set("state_format", stateFormat.read());
     set("expert_memory", expert.read());
     set("ple_memory", ple.read());
@@ -959,6 +999,12 @@ async function detailModal(m: Model) {
   // changes auto-save silently as before.
   const SERVE_FIELDS: [string, { input: HTMLElement; read: () => string }][] = [
     ["max_context", ctx], ["idle_release", idleRelease], ["kv_format", kvFormat],
+    ["ane", splashAne], ["recalibrate_ane", recalibrateAne],
+    ["ane_ffn_share", aneFfnShare], ["ane_ffn_minimum_rows", aneFfnMinimumRows],
+    ["ane_mlx", mlxAne], ["ane_prefill", mlxAnePrefill],
+    ["ane_slots", mlxAneSlots], ["ane_image", mlxAneImage],
+    ["ane_video", mlxAneVideo], ["ane_audio", mlxAneAudio],
+    ["ane_split", mlxAneSplit],
     ["state_format", stateFormat], ["expert_memory", expert], ["ple_memory", ple],
     ["kv_quant", kvQuant], ["kv_attn_mode", kvAttnMode],
     ["embedding_max_length", embeddingMaxLength], ["gguf_engine", ggufEngine],
@@ -1305,6 +1351,17 @@ async function detailModal(m: Model) {
       h("dt", {}, "Max context", infoTip("Max context", "Maximum tokens the server loads for the model. Up to 1,010,000 (K/M suffixes); YaRN beyond the native window. The engine refuses unservable values. Auto = engine default.")), h("dd", {}, ctx.input),
       h("dt", {}, "Free memory when idle", infoTip("Free memory when idle", "How long the server holds weights while idle, then releases them. Off keeps the weights resident.")), h("dd", {}, idleRelease.input),
       h("dt", { "data-field": "kv_format" }, "KV cache", infoTip("KV cache (Splash)", "KV cache precision — 8-bit halves the memory of bf16. Splash-only: MLX-serve quantizes with Off/4-bit/8-bit instead.")), h("dd", { "data-field": "kv_format" }, kvFormat.input),
+      h("dt", { "data-field": "ane" }, "ANE", infoTip("ANE (Splash)", "Use the Apple Neural Engine for supported prefill. Off runs prefill on the GPU alone. Splash-only.")), h("dd", { "data-field": "ane" }, splashAne.input),
+      h("dt", { "data-field": "recalibrate_ane" }, "Recalibrate ANE", infoTip("Recalibrate ANE", "Recalibrate the ANE FFN share when the model loads. Splash-only.")), h("dd", { "data-field": "recalibrate_ane" }, recalibrateAne.input),
+      h("dt", { "data-field": "ane_ffn_share" }, "ANE FFN share", infoTip("ANE FFN share", "Fixed Neural Engine share of dense FFN prefill. Splash-only.")), h("dd", { "data-field": "ane_ffn_share" }, aneFfnShare.input),
+      h("dt", { "data-field": "ane_ffn_minimum_rows" }, "ANE minimum rows", infoTip("ANE minimum rows", "Least prefill rows that may use the ANE. Splash-only.")), h("dd", { "data-field": "ane_ffn_minimum_rows" }, aneFfnMinimumRows.input),
+      h("dt", { "data-field": "ane_mlx" }, "ANE", infoTip("ANE (MLX-serve)", "Serve supported MLX dense packages on the ANE instead of the GPU.")), h("dd", { "data-field": "ane_mlx" }, mlxAne.input),
+      h("dt", { "data-field": "ane_prefill" }, "ANE prefill", infoTip("ANE prefill", "Offload supported dense MLP prefill rows to the ANE.")), h("dd", { "data-field": "ane_prefill" }, mlxAnePrefill.input),
+      h("dt", { "data-field": "ane_slots" }, "ANE slots", infoTip("ANE slots", "Concurrent requests using the ANE, from 1 to 4.")), h("dd", { "data-field": "ane_slots" }, mlxAneSlots.input),
+      h("dt", { "data-field": "ane_image" }, "ANE image", infoTip("ANE image", "Use ANE for supported image/DiT blocks.")), h("dd", { "data-field": "ane_image" }, mlxAneImage.input),
+      h("dt", { "data-field": "ane_video" }, "ANE video", infoTip("ANE video", "Use ANE for supported video/DiT blocks.")), h("dd", { "data-field": "ane_video" }, mlxAneVideo.input),
+      h("dt", { "data-field": "ane_audio" }, "ANE audio", infoTip("ANE audio", "Use ANE for supported audio/DiT/ACE-Step blocks.")), h("dd", { "data-field": "ane_audio" }, mlxAneAudio.input),
+      h("dt", { "data-field": "ane_split" }, "ANE split", infoTip("ANE split", "Fraction of media work sent to the ANE.")), h("dd", { "data-field": "ane_split" }, mlxAneSplit.input),
       h("dt", { "data-field": "state_format" }, "State format", infoTip("State format", "Engine state precision between requests — 32-bit is the default, bf16 is smaller. Splash-only.")), h("dd", { "data-field": "state_format" }, stateFormat.input),
       h("dt", { "data-field": "expert_memory" }, "Expert memory", infoTip("Expert memory", "MoE routed-expert streaming store — RAM reserved for streaming experts. Default = engine default; Custom = exact bytes. Splash-only.")), h("dd", { "data-field": "expert_memory" }, expert.input),
       h("dt", { "data-field": "ple_memory" }, "PLe memory", infoTip("PLe memory", "PLE n-gram table RAM (Qwen3.8-Flash-Next). Default = engine default; Custom = exact bytes. Splash-only.")), h("dd", { "data-field": "ple_memory" }, ple.input),
@@ -1400,6 +1457,17 @@ async function detailModal(m: Model) {
       body.querySelectorAll(`[data-field="${k}"]`).forEach((el) => { (el as HTMLElement).style.display = on ? "" : "none"; });
     };
     show("kv_format", !mlx && !lcpp);
+    show("ane", !mlx && !lcpp);
+    show("recalibrate_ane", !mlx && !lcpp);
+    show("ane_ffn_share", !mlx && !lcpp);
+    show("ane_ffn_minimum_rows", !mlx && !lcpp);
+    show("ane_mlx", mlx);
+    show("ane_prefill", mlx);
+    show("ane_slots", mlx);
+    show("ane_image", mlx);
+    show("ane_video", mlx);
+    show("ane_audio", mlx);
+    show("ane_split", mlx);
     show("state_format", !mlx && !lcpp);
     show("expert_memory", !mlx && !lcpp);
     show("ple_memory", !mlx && !lcpp);

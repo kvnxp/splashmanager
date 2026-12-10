@@ -812,7 +812,6 @@ const GENERAL_CARDS: { title: string; rows: RowSpec[] }[] = [
   {
     title: "Engine performance · Splash only",
     rows: [
-      { key: "ane", label: "ANE", desc: "Use the Apple Neural Engine for supported ops. Off runs prefill on the GPU alone (--disable-ane).", kind: "select", choices: [{ value: "on", label: "On" }, { value: "off", label: "Off" }], defaultLabel: "On · Default" },
       { key: "verify_rows", label: "Verify rows", desc: "Verify which rows the engine computes: auto picks the fastest per cycle, all repeats outputs exactly.", kind: "select", choices: [{ value: "auto", label: "Auto" }, { value: "all", label: "All" }], defaultLabel: "Auto · Default" },
       { key: "prefill_mode", label: "Prefill commands", desc: "Bounded aborts a stalling prefill (halves the bound, floor 500); full takes the whole prompt.", kind: "select", choices: [{ value: "bounded", label: "Bounded" }, { value: "full", label: "Full" }], defaultLabel: "Bounded · Default" },
       { key: "prefill_bound_ms", label: "Prefill bound", desc: "Max wall-clock per prefill step in bounded mode (display stalls halve the bound, floor 500).", kind: "select", choices: ["500", "1000", "2000", "4000", "8000"].map((v) => ({ value: v, label: `${v} ms` })), defaultLabel: "Default · 2000 ms" },

@@ -18,6 +18,22 @@ import (
 	"splashmanager/store"
 )
 
+func TestBuildServeArgsSplashANEOptions(t *testing.T) {
+	args := buildServeArgs("m", "/models/m", map[string]any{
+		store.OverrideKVFormat: "bf16",
+		"ane":                  "off",
+		"recalibrate_ane":      "on",
+		"ane_ffn_share":        "0.25",
+		"ane_ffn_minimum_rows": "512",
+	}, nil, 8000, false)
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"--disable-ane", "--recalibrate-ane", "--ane-ffn-share 0.25", "--ane-ffn-minimum-rows 512"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in %q", want, joined)
+		}
+	}
+}
+
 func TestBuildServeArgsKVFormatDefaultInt8(t *testing.T) {
 	args := buildServeArgs("m", "/models/m", map[string]any{}, nil, 8000, false)
 	joined := strings.Join(args, " ")

@@ -1202,6 +1202,9 @@ func buildServeArgs(modelID, modelPath string, overrideFlags map[string]any, lau
 	if get("ane") == "off" {
 		args = append(args, "--disable-ane")
 	}
+	if get("recalibrate_ane") == "on" {
+		args = append(args, "--recalibrate-ane")
+	}
 	// per-model draft: a local DFlash2 draft directory (empty = the family's
 	// released draft from the HF cache).
 	// DSpark drafts are llama.cpp only: Splash does not load them
