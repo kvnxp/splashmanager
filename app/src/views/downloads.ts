@@ -412,7 +412,7 @@ function weightGroups(files: ProviderFile[]): { aux: ProviderFile[]; groups: { k
     if (!WEIGHT_RE.test(f.Path)) { aux.push(f); continue; }
     const base = f.Path.split("/").pop() ?? f.Path;
     let key = base.replace(SHARD_RE, "").replace(/\.(gguf|safetensors)$/i, "");
-    key = key.replace(/[-_.]?q\d(_[a-z0-9_]+)?/gi, ""); // quant variants share a family
+    // the key keeps the quant: each quantization is its own group (shards of one quant stay together)
     if (!byKey.has(key)) byKey.set(key, []);
     byKey.get(key)!.push(f);
   }
@@ -638,7 +638,7 @@ function openRepoDetail(tab: TabID, repo: string, revisionArg = ""): void {
       if (!/\.(gguf|safetensors)$/i.test(f.Path)) { aux.push(f); continue; }
       const base = f.Path.split("/").pop() ?? f.Path;
       let key = base.replace(/-(\d{5}-of-\d{5}|\d+-of-\d+)\.(gguf|safetensors)$/i, "").replace(/\.(gguf|safetensors)$/i, "");
-      key = key.replace(/[-_.]?q\d(_[a-z0-9_]+)?/gi, "");
+      // the key keeps the quant: each quantization is its own group
       if (!byKey.has(key)) byKey.set(key, []);
       byKey.get(key)!.push(f);
     }
@@ -718,26 +718,32 @@ function openRepoDetail(tab: TabID, repo: string, revisionArg = ""): void {
       return row;
     });
 
-    // quantization picker: one badge per weight group (its size shown); a
+    // quantization picker: a select over the weight groups (size shown); a
     // pick selects that quant and deselects the other weights
-    const quantBar = groups.length > 1
-      ? h("div", { class: "row", style: "gap:6px;flex-wrap:wrap;margin-bottom:8px", "aria-label": "Quantization" },
+    const quantSel = groups.length > 1
+      ? h("select", { class: "select", style: "width:auto;max-width:100%", "aria-label": "Quantization",
+          onchange: (ev: Event) => {
+            const pick = groups.find((g) => g.key === (ev.currentTarget as HTMLSelectElement).value);
+            if (!pick) return;
+            for (const f of files!) {
+              if (!aux.some((a) => a.Path === f.Path)) chosen.delete(f.Path);
+            }
+            addFiles(pick.files, true);
+            fillFiles();
+          } },
           ...groups.map((g) => {
             const size = g.files.reduce((a, f) => a + f.Size, 0);
-            const on = g.files.every((f) => chosen.has(f.Path));
-            return h("button", {
-              class: `btn ${on ? "btn-primary" : ""}`,
-              style: "padding:2px 10px",
-              title: g.key === recommendedKey ? `${g.label} — recommended` : g.label,
-              onclick: () => {
-                for (const f of files!) {
-                  if (!aux.some((a) => a.Path === f.Path)) chosen.delete(f.Path);
-                }
-                addFiles(g.files, true);
-                fillFiles();
-              },
-            }, `${quantOf(g.label)} · ${bytes(size)}${g.key === recommendedKey ? " ★" : ""}`);
+            return h("option", { value: g.key },
+              `${quantOf(g.label)} · ${bytes(size)}${g.key === recommendedKey ? " ★ recommended" : ""}`);
           }))
+      : null;
+    if (quantSel) {
+      const onGroup = groups.find((g) => g.files.every((f) => chosen.has(f.Path)));
+      (quantSel as HTMLSelectElement).value = onGroup?.key ?? recommendedKey;
+    }
+    const quantBar = quantSel
+      ? h("div", { class: "row", style: "gap:8px;align-items:center;margin-bottom:8px" },
+          h("span", { class: "muted", style: "font-size:0.8rem" }, "Quantization"), quantSel)
       : null;
     filesBox.replaceChildren(...(quantBar ? [quantBar] : []), ...fileRows);
     destSel.replaceChildren(...(folders.length

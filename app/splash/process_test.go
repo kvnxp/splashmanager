@@ -18,6 +18,26 @@ import (
 	"splashmanager/store"
 )
 
+func TestBuildServeArgsKVFormatDefaultInt8(t *testing.T) {
+	args := buildServeArgs("m", "/models/m", map[string]any{}, nil, 8000, false)
+	joined := strings.Join(args, " ")
+	if strings.Contains(joined, "--kv-format") {
+		t.Fatalf("default KV format must omit --kv-format (int8 engine default): %s", joined)
+	}
+
+	args = buildServeArgs("m", "/models/m", map[string]any{store.OverrideKVFormat: "int8"}, nil, 8000, false)
+	joined = strings.Join(args, " ")
+	if !strings.Contains(joined, "--kv-format int8") {
+		t.Fatalf("explicit legacy int8 must still map to int8: %s", joined)
+	}
+
+	args = buildServeArgs("m", "/models/m", map[string]any{store.OverrideKVFormat: "bf16"}, nil, 8000, false)
+	joined = strings.Join(args, " ")
+	if !strings.Contains(joined, "--kv-format bf16") {
+		t.Fatalf("bf16 must map to bf16: %s", joined)
+	}
+}
+
 func TestBuildServeArgs(t *testing.T) {
 	draft := filepath.Join(t.TempDir(), "gemma-dflash2")
 	if err := os.MkdirAll(draft, 0o755); err != nil {

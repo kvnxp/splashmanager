@@ -12,7 +12,19 @@ import { API } from "../mygo";
 // isDraft marks a DFlash2 draft (the same pattern the detail modal uses
 // for draft candidates).
 function isDraft(m: Model): boolean {
-  return /dflash2|draft/i.test(m.id + " " + m.path);
+  return /dflash2|dflash|dspark|draft/i.test(m.id + " " + m.path);
+}
+
+// DraftKind is the speculative method a draft is for; mirrors draftKind in
+// app/splash/engine_launch.go.
+type DraftKind = "dflash2" | "dflash" | "dspark" | "other";
+const DRAFT_KIND_LABELS: Record<DraftKind, string> = { dflash2: "DFlash2", dflash: "DFlash", dspark: "DSpark", other: "Other" };
+function draftKindOf(pathOrID: string): DraftKind {
+  const lower = pathOrID.toLowerCase();
+  if (lower.includes("dflash2")) return "dflash2";
+  if (lower.includes("dspark")) return "dspark";
+  if (lower.includes("dflash")) return "dflash";
+  return "other";
 }
 
 // capability icons: eye = vision, bolt = draft (speculative speed),
@@ -615,7 +627,7 @@ async function detailModal(m: Model) {
   ]);
   // DFlash2 drafts may sit inside the models folders or elsewhere; registry
   // entries whose id/path mentions dflash2 or draft are the candidates.
-  const drafts = all.filter((d) => /dflash2|draft/i.test(d.id + " " + d.path));
+  const drafts = all.filter((d) => /dflash2|dflash|dspark|draft/i.test(d.id + " " + d.path));
   const currentAssign = assigns?.[m.id] ?? "";
   // Presets per app-ui.md; Custom… reveals a free-text field.
   const ctx = choiceField(flags.max_context, [
@@ -633,7 +645,16 @@ async function detailModal(m: Model) {
     { value: "3600", label: "After 1 hour" },
     { value: "off", label: "Never" },
   ], "seconds (e.g. 300)", true, "After 10 minutes · Default");
-  const kvFormat = choiceField(flags.kv_format, [{ value: "int8", label: "8-bit" }, { value: "bf16", label: "bf16" }], "", true, "8-bit · Default");
+  // Splash has exactly two user choices: leave the flag omitted (engine
+  // default = int8/8-bit) or force bf16. "int8" remains readable for legacy
+  // saved overrides, but is normalized by the backend and not offered again.
+  const kvFormat = choiceField(
+    flags.kv_format === "int8" ? "" : flags.kv_format,
+    [{ value: "bf16", label: "bf16" }],
+    "",
+    true,
+    "8-bit · Default (int8)",
+  );
   const stateFormat = choiceField(flags.state_format, [{ value: "fp32", label: "32-bit" }, { value: "bf16", label: "bf16" }], "", true, "32-bit · Default");
   // --expert-memory/--ple-memory: size (e.g. 16G), auto (the default, omitted
   // here) or off (load the whole table/every expert).
@@ -823,11 +844,19 @@ async function detailModal(m: Model) {
   let draftPath = typeof flags.draft_path === "string" ? flags.draft_path : "";
   const draftLabel = () => draftPath || "Family default — the released draft from the Hugging Face cache.";
   let draftSelect: HTMLSelectElement | null = null;
+  let draftFilter: DraftKind | "all" = "all";
+  const draftFilterSel = h("select", { class: "select", style: "width:auto", "aria-label": "Draft type" },
+    h("option", { value: "all" }, "All types"),
+    ...(Object.keys(DRAFT_KIND_LABELS) as DraftKind[]).map((k) => h("option", { value: k }, DRAFT_KIND_LABELS[k])),
+  ) as HTMLSelectElement;
+  draftFilterSel.onchange = () => { draftFilter = draftFilterSel.value as DraftKind | "all"; refreshDraftOptions(); };
+  const draftNote = h("div", { class: "muted", style: "font-size:0.6875rem;max-width:22rem;text-align:right" });
   const refreshDraftOptions = () => {
     if (!draftSelect) return;
-    const compatibleDrafts = effEngine() === "llama-cpp"
+    const compatibleDrafts = (effEngine() === "llama-cpp"
       ? drafts.filter((d) => d.format === "gguf" && d.path !== m.path)
-      : drafts.filter((d) => d.path !== m.path);
+      : drafts.filter((d) => d.path !== m.path))
+      .filter((d) => draftFilter === "all" || draftKindOf(d.id + " " + d.path) === draftFilter);
     draftSelect.replaceChildren(
       h("option", { value: "" }, compatibleDrafts.length ? "From scanned folders…" : "No compatible drafts found"),
       ...compatibleDrafts.map((d) => h("option", { value: d.path }, `${d.id} · ${d.path}`)),
@@ -839,6 +868,11 @@ async function detailModal(m: Model) {
       }, effEngine() === "llama-cpp" ? `Incompatible draft (not GGUF): ${draftPath}` : draftPath));
     }
     draftSelect.value = draftPath;
+    // DSpark runs on llama.cpp only; other engines ignore the draft
+    const picked = draftKindOf(draftPath);
+    draftNote.textContent = picked === "dspark" && effEngine() !== "llama-cpp"
+      ? "DSpark drafts run on llama.cpp only — this engine ignores the draft."
+      : "";
   };
 
   // auto-save: every control writes its own change through — no Save button.
@@ -1033,10 +1067,20 @@ async function detailModal(m: Model) {
   // custom text input fires on change (blur). Loaded → mark dirty, unloaded
   // → auto-save. Visibility re-evaluates on the fields that gate it.
   let onVisibilityChange: () => void = () => {};
+  const refreshMemoryMeta = () => {
+    void API.modelMemoryMeta(m.id, effEngine(), draftPath).then((mm) => {
+      memMeta = mm;
+      renderEstimate();
+    }).catch(() => {
+      memMeta = { weights_bytes: 0, draft_bytes: 0, draft_kind: "", mmproj_bytes: 0, ple_bytes: 0, kv_offload: true, gpu_layers: "", parallel: 0, layers: 0, heads: 0, kv_heads: 0, key_len: 0, value_len: 0, native_ctx: 0, ram_bytes: 0, usable_bytes: 0 };
+      renderEstimate();
+    });
+  };
   const onFieldChange = (k: string) => {
     if (servingNow()) markChange(k);
     else void autoSave();
     onVisibilityChange();
+    if (k === "engine" || k === "draft_path") refreshMemoryMeta();
     renderEstimate();
   };
 
@@ -1051,8 +1095,9 @@ async function detailModal(m: Model) {
   const GB = (n: number) => `${(n / 1073741824).toFixed(1)} GB`;
   const kvBytesPerElem = () => {
     if (effEngine() === "splash") {
-      if (kvFormat.read() === "int8") return 1.0625;
-      return 2; // bf16 or the engine default
+      const format = kvFormat.read();
+      if (format === "bf16") return 2;
+      return 1.0625; // "" = engine default int8; legacy "int8" too
     }
     // mlx-serve and llama.cpp share the KV quant field
     const q = kvQuant.read();
@@ -1073,7 +1118,7 @@ async function detailModal(m: Model) {
     const nativeCtx = meta.native_ctx > 0 ? meta.native_ctx : 4096;
     const ctxTokens = /^\d+$/.test(ctxStr) ? parseInt(ctxStr, 10) : nativeCtx;
     const seqs = effEngine() === "llama-cpp"
-      ? Math.max(1, parseInt(llamaParallel.read(), 10) || 1)
+      ? Math.max(1, meta.parallel > 0 ? meta.parallel : parseInt(llamaParallel.read(), 10) || 1)
       : effEngine() === "mlx-serve" && m.format === "gguf" ? 4 : 1;
     // per layer: 2 (K+V) × kv_heads × key_len × bytes/elem — scaled by
     // layers, context tokens and sequences (conservative: models with
@@ -1087,20 +1132,29 @@ async function detailModal(m: Model) {
     // (iogpu.wired_limit_mb when set, else 7/8 of RAM — the engines' default)
     const ceiling = meta.usable_bytes > 0 ? meta.usable_bytes : meta.ram_bytes * 0.875;
     const seqNote = seqs > 1 ? ` (${seqs} seq)` : "";
-    const total = meta.weights_bytes + kv;
+    const draftBytes = meta.draft_bytes > 0 ? meta.draft_bytes : 0;
+    const extraWeights = draftBytes + meta.mmproj_bytes + meta.ple_bytes;
+    const gpuWeights = meta.weights_bytes + extraWeights;
+    const total = gpuWeights + kv;
+    const draftNote = draftBytes > 0 ? ` + ${GB(draftBytes)} draft` : "";
     let color = "";
-    if (effEngine() === "llama-cpp" && llamaKvOffload.read() === "off") {
+    const kvOnCPU = effEngine() === "llama-cpp" && (meta.parallel >= 0 ? !meta.kv_offload : llamaKvOffload.read() === "off");
+    if (kvOnCPU) {
       // -nkvo: the KV lives in system RAM — weights face the GPU limit,
       // the KV faces RAM, and the line says so
       color =
-        (meta.weights_bytes > ceiling * 0.9 || kv > meta.ram_bytes * 0.9) ? "var(--error)"
-        : (meta.weights_bytes > ceiling * 0.8 || kv > meta.ram_bytes * 0.8) ? "var(--warn)" : "";
-      estimateLine.textContent = `≈ ${GB(meta.weights_bytes)} modelo + ${GB(kv)} KV${seqNote} en CPU = ${GB(total)} de ${GB(ceiling)} GPU + ${GB(meta.ram_bytes)} RAM`;
+        (gpuWeights > ceiling * 0.9 || kv > meta.ram_bytes * 0.9) ? "var(--error)"
+        : (gpuWeights > ceiling * 0.8 || kv > meta.ram_bytes * 0.8) ? "var(--warn)" : "";
+      const extraNote = meta.mmproj_bytes > 0 ? ` + ${GB(meta.mmproj_bytes)} mmproj` : "";
+      const pleNote = meta.ple_bytes > 0 ? ` + ${GB(meta.ple_bytes)} PLE` : "";
+      estimateLine.textContent = `≈ ${GB(meta.weights_bytes)} modelo${draftNote}${extraNote}${pleNote} + ${GB(kv)} KV${seqNote} en CPU = ${GB(total)} de ${GB(ceiling)} GPU + ${GB(meta.ram_bytes)} RAM`;
     } else {
       color =
         ceiling > 0 && total > ceiling * 0.9 ? "var(--error)"
         : ceiling > 0 && total > ceiling * 0.8 ? "var(--warn)" : "";
-      estimateLine.textContent = `≈ ${GB(meta.weights_bytes)} modelo + ${GB(kv)} KV${seqNote} = ${GB(total)} / ${GB(ceiling)} GPU (${GB(meta.ram_bytes)} RAM)`;
+      const extraNote = meta.mmproj_bytes > 0 ? ` + ${GB(meta.mmproj_bytes)} mmproj` : "";
+      const pleNote = meta.ple_bytes > 0 ? ` + ${GB(meta.ple_bytes)} PLE` : "";
+      estimateLine.textContent = `≈ ${GB(meta.weights_bytes)} modelo${draftNote}${extraNote}${pleNote} + ${GB(kv)} KV${seqNote} = ${GB(total)} / ${GB(ceiling)} GPU (${GB(meta.ram_bytes)} RAM)`;
     }
     // llama.cpp ignores a KV quant when Flash Attention is explicitly off
     // (Auto lets the engine decide) — informational, no color change
@@ -1109,13 +1163,7 @@ async function detailModal(m: Model) {
     }
     estimateLine.style.color = color;
   };
-  void API.modelMemoryMeta(m.id).then((mm) => {
-    memMeta = mm;
-    renderEstimate();
-  }).catch(() => {
-    memMeta = { weights_bytes: 0, layers: 0, heads: 0, kv_heads: 0, key_len: 0, value_len: 0, native_ctx: 0, ram_bytes: 0, usable_bytes: 0 };
-    renderEstimate();
-  });
+  refreshMemoryMeta();
 
   // capability badges: vision support, draft state, MTP draft — refreshed
   // when the draft changes too (renderCaps runs after the body exists)
@@ -1193,7 +1241,7 @@ async function detailModal(m: Model) {
     ),
     h("h3", { style: "margin:16px 0 6px" }, "Profile"),
     await profileCard(m, profiles, currentAssign),
-    h("h3", { style: "margin:16px 0 6px" }, "Draft (DFlash2)"),
+    h("h3", { style: "margin:16px 0 6px" }, "Draft"),
     (() => {
       const pathLabel = h("div", { class: "model-sub muted", style: "margin-top:2px" }, draftLabel());
       // the draft saves immediately: reopening the modal must show what was
@@ -1201,6 +1249,7 @@ async function detailModal(m: Model) {
       const setDraft = async (p: string) => {
         draftPath = p;
         pathLabel.textContent = draftLabel();
+        refreshMemoryMeta();
         void API.modelCapabilities(m.id).then(renderCaps).catch(() => renderCaps(null));
         if (draftSelect) draftSelect.value = p;
         if (servingNow()) {
@@ -1219,10 +1268,12 @@ async function detailModal(m: Model) {
       return h("div", { class: "settings-card", style: "margin-bottom:0.75rem" },
         h("div", { class: "setting-row", style: "align-items:flex-start" },
           h("div", { class: "setting-text" },
-            h("div", { class: "setting-title" }, "DFlash2 draft"),
+            h("div", { class: "setting-title" }, "Draft model"),
             pathLabel,
             h("div", { class: "setting-desc" }, "Splash/MLX-serve decode with a DFlash2 draft; with llama.cpp the draft GGUF feeds speculative decoding (--model-draft — pick the directory holding the draft .gguf; the draft's weights also load — add them to the RAM budget).")),
           h("div", { class: "setting-control draft-control", style: "flex-direction:column;align-items:flex-end;gap:6px" },
+            draftFilterSel,
+            draftNote,
             (() => {
               draftSelect = h("select", { class: "select" }) as HTMLSelectElement;
               refreshDraftOptions();

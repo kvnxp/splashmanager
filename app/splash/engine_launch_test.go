@@ -441,3 +441,58 @@ func TestMLXServeSkipsMissingDraft(t *testing.T) {
 		}
 	}
 }
+
+func TestDraftKindFromName(t *testing.T) {
+	for path, want := range map[string]string{
+		"/d/Qwen3.6-DFlash2":                "dflash2",
+		"/d/Flint-DFlash":                   "dflash",
+		"/d/MiniCPM5-15B-A2.5B-DSpark.gguf": "dspark",
+		"/d/plain-draft":                    "draft",
+		"":                                  "",
+	} {
+		if got := draftKind(path); got != want {
+			t.Fatalf("draftKind(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+// A DSpark draft must reach llama.cpp as draft-dspark, not the plain draft
+// method; an explicit spec type set on the model wins over the name.
+func TestLaunchLlamaCppDSparkDraft(t *testing.T) {
+	gguf := t.TempDir()
+	if err := os.WriteFile(filepath.Join(gguf, "m.gguf"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	draft := filepath.Join(t.TempDir(), "MiniCPM5-DSpark.gguf")
+	if err := os.WriteFile(draft, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	joined := func(ovr map[string]any) string {
+		plan, err := launchLlamaCpp("/bin/llama-server", "m", gguf, "gguf", ovr, nil, 8000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(plan.Args, " ")
+	}
+	if got := joined(map[string]any{"draft_path": draft}); !strings.Contains(got, "--spec-type draft-dspark") {
+		t.Fatalf("DSpark draft must use draft-dspark: %s", got)
+	}
+	if got := joined(map[string]any{"draft_path": draft, "llama_spec_type": "dflash"}); !strings.Contains(got, "--spec-type draft-dflash") || strings.Contains(got, "draft-dspark") {
+		t.Fatalf("explicit spec type must win over the draft name: %s", got)
+	}
+}
+
+// DSpark drafts are llama.cpp only: mlx-serve must not receive one.
+func TestMLXServeSkipsDSparkDraft(t *testing.T) {
+	draft := filepath.Join(t.TempDir(), "MiniCPM5-DSpark.gguf")
+	if err := os.WriteFile(draft, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := launchMLXServe("/bin/mlx-serve", "/models/m", "safetensors",
+		map[string]any{"draft_path": draft}, nil, 8000)
+	for _, a := range plan.Args {
+		if a == "--drafter" {
+			t.Fatalf("a DSpark draft must not reach mlx-serve: %v", plan.Args)
+		}
+	}
+}

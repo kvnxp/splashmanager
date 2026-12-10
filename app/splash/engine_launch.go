@@ -79,7 +79,8 @@ func launchMLXServe(binPath, modelPath, format string, overrideFlags map[string]
 		args = append(args, "--idle-evict-secs", v)
 	}
 	// the draft checkpoint: splash's --draft-model analog
-	if v := stringDefault(overrideFlags["draft_path"], launchOpts["draft_path"]); v != "" && pathExists(v) {
+	// DSpark drafts are llama.cpp only: mlx-serve is not verified with them
+	if v := stringDefault(overrideFlags["draft_path"], launchOpts["draft_path"]); v != "" && pathExists(v) && draftKind(v) != "dspark" {
 		args = append(args, "--drafter", v)
 	}
 	// KV quantization speaks {off, 4, 8} (splash speaks {int8, bf16}). For
@@ -312,10 +313,8 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 		args = append(args, "--model-draft", draft)
 	}
 	specNMax := ovr("llama_spec_n_max")
-	draftLower := strings.ToLower(draftPath)
-	draftDFlash2 := draftPath != "" && strings.Contains(draftLower, "dflash2")
-	draftDFlash := draftPath != "" && !draftDFlash2 && strings.Contains(draftLower, "dflash")
-	if draftDFlash2 && specNMax == "" {
+	draftType := draftKind(draftPath)
+	if draftType == "dflash2" && specNMax == "" {
 		specNMax = "7"
 	} else if qwen4 && draftPath == "" && specNMax == "" {
 		specNMax = "2"
@@ -323,13 +322,11 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 	if specNMax != "" {
 		args = append(args, "--spec-draft-n-max", specNMax)
 	}
+	// an explicit spec type wins; otherwise the draft's name says which
+	// speculative method it is (DFlash2, DFlash, DSpark, or a plain draft)
 	specType := ovr("llama_spec_type")
-	if draftDFlash2 {
-		specType = "dflash2"
-	} else if draftDFlash {
-		specType = "dflash"
-	} else if draftPath != "" && specType == "" {
-		specType = "draft"
+	if specType == "" && draftPath != "" {
+		specType = draftType
 	} else if qwen4 && draftPath == "" && specType == "" {
 		specType = "mtp-ngram"
 	}
@@ -510,6 +507,25 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 	return EngineLaunch{Kind: EngineLlamaCpp, Bin: binPath, Args: args}, nil
 }
 
+// draftKind names the speculative method a draft file is for, from its
+// name: dflash2, dflash, dspark, or "draft" for any other draft model.
+// "" when there is no draft.
+func draftKind(path string) string {
+	lower := strings.ToLower(path)
+	switch {
+	case path == "":
+		return ""
+	case strings.Contains(lower, "dflash2"):
+		return "dflash2"
+	case strings.Contains(lower, "dspark"):
+		return "dspark"
+	case strings.Contains(lower, "dflash"):
+		return "dflash"
+	default:
+		return "draft"
+	}
+}
+
 func resolveLlamaDraft(path string) (string, error) {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -540,6 +556,8 @@ func resolveLlamaDraft(path string) (string, error) {
 			switch {
 			case strings.Contains(lower, "dflash2"):
 				return 0
+			case strings.Contains(lower, "dspark"):
+				return 1
 			case strings.Contains(lower, "dflash"):
 				return 1
 			case strings.Contains(lower, "draft"):

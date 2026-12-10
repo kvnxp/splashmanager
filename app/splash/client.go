@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -887,25 +888,148 @@ func (a API) LoadProgress() LoadProgress {
 // UsableBytes is the GPU wired limit — read straight from the system
 // (iogpu.wired_limit_mb when set, else the derived 7/8 default).
 type MemoryMeta struct {
-	WeightsBytes int64 `json:"weights_bytes"`
-	Layers       int64 `json:"layers"`
-	Heads        int64 `json:"heads"`
-	KVHeads      int64 `json:"kv_heads"`
-	KeyLen       int64 `json:"key_len"`
-	ValueLen     int64 `json:"value_len"`
-	NativeCtx    int64 `json:"native_ctx"`
-	RAMBytes     int64 `json:"ram_bytes"`
-	UsableBytes  int64 `json:"usable_bytes"`
+	WeightsBytes int64  `json:"weights_bytes"`
+	DraftBytes   int64  `json:"draft_bytes"`
+	DraftKind    string `json:"draft_kind"`
+	MmprojBytes  int64  `json:"mmproj_bytes"`
+	PLEBytes     int64  `json:"ple_bytes"`
+	KVOffload    bool   `json:"kv_offload"`
+	GPULayers    string `json:"gpu_layers"`
+	Parallel     int64  `json:"parallel"`
+	Layers       int64  `json:"layers"`
+	Heads        int64  `json:"heads"`
+	KVHeads      int64  `json:"kv_heads"`
+	KeyLen       int64  `json:"key_len"`
+	ValueLen     int64  `json:"value_len"`
+	NativeCtx    int64  `json:"native_ctx"`
+	RAMBytes     int64  `json:"ram_bytes"`
+	UsableBytes  int64  `json:"usable_bytes"`
+}
+
+// draftMemoryBytes returns the resident disk size of an explicit local draft.
+// Empty/family-default drafts and missing paths add zero; unsupported DSpark
+// drafts add zero for every engine except llama.cpp.
+func draftMemoryBytes(engine EngineKind, draftPath string) int64 {
+	draftPath = strings.TrimSpace(draftPath)
+	if draftPath == "" {
+		return 0
+	}
+	kind := draftKind(draftPath)
+	if kind == "dspark" && engine != EngineLlamaCpp {
+		return 0
+	}
+	fi, err := os.Stat(draftPath)
+	if err != nil {
+		return 0
+	}
+	if engine == EngineLlamaCpp {
+		resolved, err := resolveLlamaDraft(draftPath)
+		if err != nil {
+			return 0
+		}
+		if fi, err := os.Stat(resolved); err == nil && !fi.IsDir() {
+			return fi.Size()
+		}
+		return 0
+	}
+	if !fi.IsDir() {
+		return fi.Size()
+	}
+	var size int64
+	_ = filepath.WalkDir(draftPath, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry == nil || entry.IsDir() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err == nil {
+			size += info.Size()
+		}
+		return nil
+	})
+	return size
+}
+
+// ggufResidentBytes sums every shard that belongs to a split GGUF model.
+// Standalone .gguf files return their own size. Missing/unreadable dirs fail
+// closed instead of returning a misleading partial estimate.
+func ggufResidentBytes(dir string) (int64, bool) {
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() {
+		return 0, false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, false
+	}
+	var standalone []string
+	var shards []string
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".gguf") {
+			continue
+		}
+		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+		path := filepath.Join(dir, entry.Name())
+		if store.SplitShardMatch(name) != "" {
+			shards = append(shards, path)
+		} else {
+			standalone = append(standalone, path)
+		}
+	}
+	files := standalone
+	if len(files) == 0 {
+		files = shards
+	}
+	if len(files) == 0 {
+		return 0, false
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i] < files[j] })
+	var size int64
+	for _, path := range files {
+		info, err := os.Stat(path)
+		if err != nil {
+			return 0, false
+		}
+		size += info.Size()
+	}
+	return size, true
 }
 
 // ModelMemoryMeta returns one model's architecture geometry (from the scan:
 // the GGUF header or the MLX config.json) plus the Mac's physical RAM —
 // the frontend turns that into the model+context estimate.
-func (a API) ModelMemoryMeta(modelID string) (MemoryMeta, error) {
+func (a API) ModelMemoryMeta(modelID, engine, draftPath string) (MemoryMeta, error) {
 	var out MemoryMeta
 	st, err := a.store()
 	if err != nil {
 		return out, err
+	}
+	out.DraftKind = draftKind(draftPath)
+	out.DraftBytes = draftMemoryBytes(EngineKindFrom(engine), draftPath)
+	if EngineKindFrom(engine) == EngineLlamaCpp {
+		ovr, _ := st.Overrides(modelID)
+		gl, _ := st.GetLaunchOptions()
+		parallel := stringDefault(ovr.Flags["llama_parallel"], gl["llama_parallel"])
+		isQwen4 := strings.Contains(strings.ToLower(modelID+" "+draftPath), "qwen4")
+		if isQwen4 && parallel == "" {
+			parallel = "4"
+		}
+		if n, err := strconv.ParseInt(parallel, 10, 64); err == nil && n > 0 {
+			out.Parallel = n
+		} else if out.Parallel == 0 {
+			out.Parallel = 1
+		}
+		out.KVOffload = stringDefault(ovr.Flags["llama_kv_offload"], gl["llama_kv_offload"]) != "off"
+		out.GPULayers, _ = ovr.Flags["llama_gpu_layers"].(string)
+		if mmproj, _ := ovr.Flags["llama_mmproj"].(string); mmproj != "" {
+			if fi, err := os.Stat(mmproj); err == nil && !fi.IsDir() {
+				out.MmprojBytes = fi.Size()
+			}
+		}
+		if ple, _ := ovr.Flags["llama_ple"].(string); ple != "" {
+			if fi, err := os.Stat(ple); err == nil && !fi.IsDir() {
+				out.PLEBytes = fi.Size()
+			}
+		}
 	}
 	ms, err := st.Models()
 	if err != nil {
@@ -918,15 +1042,15 @@ func (a API) ModelMemoryMeta(modelID string) (MemoryMeta, error) {
 			// loads (the same one the launch resolves)
 			out.WeightsBytes = m.Size
 			if m.Format == "gguf" {
-				if f := store.GgufFileIn(m.Path); f != "" {
-					if fi, err := os.Stat(f); err == nil {
-						out.WeightsBytes = fi.Size()
-					}
+				if size, ok := ggufResidentBytes(m.Path); ok {
+					out.WeightsBytes = size
 				}
 			}
 			if m.Meta != "" {
 				if err := json.Unmarshal([]byte(m.Meta), &out); err != nil {
-					return out, err
+					// stale or malformed cached metadata must not hide live config
+					// geometry from the model directory
+					out = MemoryMeta{WeightsBytes: out.WeightsBytes, DraftBytes: out.DraftBytes, DraftKind: out.DraftKind}
 				}
 			}
 			if out.Layers == 0 || out.KVHeads == 0 || out.KeyLen == 0 {

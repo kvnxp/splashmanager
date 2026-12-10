@@ -1204,7 +1204,8 @@ func buildServeArgs(modelID, modelPath string, overrideFlags map[string]any, lau
 	}
 	// per-model draft: a local DFlash2 draft directory (empty = the family's
 	// released draft from the HF cache).
-	if d := get(store.OverrideDraftPath); d != "" && pathExists(d) {
+	// DSpark drafts are llama.cpp only: Splash does not load them
+	if d := get(store.OverrideDraftPath); d != "" && pathExists(d) && draftKind(d) != "dspark" {
 		args = append(args, "--draft-model", d)
 	}
 	// max context: per-model only (a per-request-agnostic engine setting).

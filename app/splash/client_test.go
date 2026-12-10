@@ -8,6 +8,41 @@ import (
 	"splashmanager/store"
 )
 
+func TestDraftMemoryBytes(t *testing.T) {
+	dir := t.TempDir()
+	gguf := filepath.Join(dir, "MiniCPM5-DSpark.gguf")
+	if err := os.WriteFile(gguf, make([]byte, 1234), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := draftMemoryBytes(EngineLlamaCpp, gguf); got != 1234 {
+		t.Fatalf("llama.cpp DSpark draft bytes = %d, want 1234", got)
+	}
+	if got := draftMemoryBytes(EngineMLXServe, gguf); got != 0 {
+		t.Fatalf("mlx-serve must not count DSpark draft: got %d", got)
+	}
+	if got := draftMemoryBytes(EngineSplash, gguf); got != 0 {
+		t.Fatalf("Splash must not count DSpark draft: got %d", got)
+	}
+
+	dflashDir := filepath.Join(dir, "Inkling-DFlash2")
+	if err := os.MkdirAll(dflashDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dflashDir, "draft.safetensors"), make([]byte, 2345), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := draftMemoryBytes(EngineSplash, dflashDir); got != 2345 {
+		t.Fatalf("Splash DFlash2 draft bytes = %d, want 2345", got)
+	}
+	if got := draftMemoryBytes(EngineMLXServe, dflashDir); got != 2345 {
+		t.Fatalf("mlx-serve DFlash2 draft bytes = %d, want 2345", got)
+	}
+
+	if got := draftMemoryBytes(EngineLlamaCpp, filepath.Join(dir, "missing.gguf")); got != 0 {
+		t.Fatalf("missing llama.cpp draft must add zero: got %d", got)
+	}
+}
+
 func TestDeleteModelGuardsAndDeletes(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "db"))

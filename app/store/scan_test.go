@@ -147,6 +147,37 @@ func appendU64String(s string) []byte {
 	return out
 }
 
+func TestMLXMetaRawNestedTextConfig(t *testing.T) {
+	raw := map[string]any{
+		"model_type": "gemma4",
+		"text_config": map[string]any{
+			"num_hidden_layers":       float64(12),
+			"num_attention_heads":     float64(8),
+			"num_key_value_heads":     float64(2),
+			"head_dim":                float64(128),
+			"max_position_embeddings": float64(131072),
+		},
+	}
+	metaJSON := mlxMetaRaw(raw)
+	var meta ModelMeta
+	if err := json.Unmarshal([]byte(metaJSON), &meta); err != nil {
+		t.Fatalf("nested geometry: %v", err)
+	}
+	if meta.Layers != 12 || meta.Heads != 8 || meta.KVHeads != 2 || meta.KeyLen != 128 || meta.NativeCtx != 131072 {
+		t.Fatalf("nested geometry wrong: %+v", meta)
+	}
+}
+
+func TestMLXMetaRawIncomplete(t *testing.T) {
+	raw := map[string]any{
+		"model_type":  "custom_loop",
+		"text_config": map[string]any{"hidden_size": float64(2048)},
+	}
+	if got := mlxMetaRaw(raw); got != "" {
+		t.Fatalf("incomplete custom geometry must stay unavailable, got %s", got)
+	}
+}
+
 func TestScanFolderHFHubCacheLayout(t *testing.T) {
 	// ~/models/unslothStudio/hub — HF hub cache: the ggufs live in
 	// models--org--repo/snapshots/<commit-hash>/ and the scanner must name
@@ -433,5 +464,18 @@ func TestPruneOutside(t *testing.T) {
 	ms, _ = st.Models()
 	if len(ms) != 0 {
 		t.Fatalf("want empty, got %+v", ms)
+	}
+}
+
+func TestGgufMemoryMetaSplitShards(t *testing.T) {
+	dir := t.TempDir()
+	for i, file := range []string{"model-00001-of-00003.gguf", "model-00002-of-00003.gguf", "model-00003-of-00003.gguf"} {
+		_ = i
+		if err := os.WriteFile(filepath.Join(dir, file), fakeGGUF(GGUFKV{Name: "general.architecture", Value: "qwen3"}), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := GgufFileIn(dir); got == "" {
+		t.Fatal("split shard not resolved")
 	}
 }

@@ -248,6 +248,13 @@ export interface MemoryAccount {
  */
 export interface MemoryMeta {
   weights_bytes: number;
+  draft_bytes: number;
+  draft_kind: string;
+  mmproj_bytes: number;
+  ple_bytes: number;
+  kv_offload: boolean;
+  gpu_layers: string;
+  parallel: number;
   layers: number;
   heads: number;
   kv_heads: number;
@@ -747,7 +754,7 @@ export const API = {
    * the GGUF header or the MLX config.json) plus the Mac's physical RAM —
    * the frontend turns that into the model+context estimate.
    */
-  modelMemoryMeta: bind<[string], MemoryMeta>("API.ModelMemoryMeta", (modelID: string) => [modelID]),
+  modelMemoryMeta: bind<[string, string, string], MemoryMeta>("API.ModelMemoryMeta", (modelID: string, engine: string, draftPath: string) => [modelID, engine, draftPath]),
   /**
    * ModelOnDisk walks <folder>/<org>/<repo> and sums the complete files
    * already present (the already-downloaded badge in the download dialog;

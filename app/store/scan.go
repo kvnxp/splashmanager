@@ -312,6 +312,78 @@ func mlxMeta(c MLXConfig) string {
 	return string(b)
 }
 
+// mlxMetaRaw finds architecture geometry in top-level or nested MLX config
+// blocks (for example text_config). It is intentionally tolerant of aliases
+// used by newer model families, but refuses incomplete geometry.
+func mlxMetaRaw(raw map[string]any) string {
+	getInt := func(m map[string]any, keys ...string) int64 {
+		for _, key := range keys {
+			switch v := m[key].(type) {
+			case float64:
+				if v > 0 {
+					return int64(v)
+				}
+			case float32:
+				if v > 0 {
+					return int64(v)
+				}
+			case int:
+				if v > 0 {
+					return int64(v)
+				}
+			case int64:
+				if v > 0 {
+					return v
+				}
+			case json.Number:
+				if n, err := v.Int64(); err == nil && n > 0 {
+					return n
+				}
+			}
+		}
+		return 0
+	}
+
+	var visit func(map[string]any) ModelMeta
+	visit = func(m map[string]any) ModelMeta {
+		layers := getInt(m, "num_hidden_layers", "n_layer", "num_layers")
+		heads := getInt(m, "num_attention_heads", "n_head", "num_heads")
+		kvHeads := getInt(m, "num_key_value_heads", "n_kv_head", "num_kv_heads")
+		keyLen := getInt(m, "head_dim", "attention_head_dim")
+		hidden := getInt(m, "hidden_size", "d_model", "n_embd")
+		if kvHeads == 0 {
+			kvHeads = heads
+		}
+		if keyLen == 0 && heads > 0 && hidden > 0 {
+			keyLen = hidden / heads
+		}
+		nativeCtx := getInt(m, "max_position_embeddings", "max_seq_len", "context_length", "n_ctx")
+		meta := ModelMeta{Layers: layers, Heads: heads, KVHeads: kvHeads, KeyLen: keyLen, ValueLen: keyLen, NativeCtx: nativeCtx}
+		if meta.Layers > 0 && meta.KVHeads > 0 && meta.KeyLen > 0 {
+			return meta
+		}
+		for _, value := range m {
+			child, ok := value.(map[string]any)
+			if !ok {
+				continue
+			}
+			if found := visit(child); found.Layers > 0 && found.KVHeads > 0 && found.KeyLen > 0 {
+				return found
+			}
+		}
+		return ModelMeta{}
+	}
+	meta := visit(raw)
+	if meta.Layers == 0 || meta.KVHeads == 0 || meta.KeyLen == 0 {
+		return ""
+	}
+	b, err := json.Marshal(meta)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
 // ScanFolder walks one configured folder and returns the models it holds.
 // Layouts supported: a model per subdirectory (MLX config.json or GGUF files,
 // including HF split GGUF -0000K-of-0000N), or GGUF files directly in the
@@ -360,7 +432,7 @@ func ScanFolder(folder string) ([]Model, error) {
 			}
 			// HF split shards -0000K-of-0000N: only the first is a model.
 			base := strings.TrimSuffix(filepath.Base(p), ".gguf")
-			if splitShardMatch(base) != "" {
+			if SplitShardMatch(base) != "" {
 				continue
 			}
 			if m := inspectGGUF(p); m != nil {
@@ -399,7 +471,7 @@ func looksLikeModelDir(d string) bool {
 }
 
 // splitShardMatch reports the shard index part of "x-0000K-of-0000N", if any.
-func splitShardMatch(base string) string {
+func SplitShardMatch(base string) string {
 	i := strings.LastIndex(base, "-0000")
 	if i >= 0 && strings.Contains(base[i:], "-of-") {
 		return base[i:]
@@ -419,7 +491,7 @@ func GgufFileIn(d string) string {
 	for _, e := range entries {
 		if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ".gguf") {
 			n := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
-			if splitShardMatch(n) == "" {
+			if SplitShardMatch(n) == "" {
 				return filepath.Join(d, e.Name())
 			}
 			if firstShard == "" {
@@ -452,9 +524,18 @@ func MLXMemoryMeta(d string) string {
 		return ""
 	}
 	defer f.Close()
-	var c MLXConfig
-	if err := json.NewDecoder(f).Decode(&c); err != nil {
+	var raw map[string]any
+	dec := json.NewDecoder(f)
+	dec.UseNumber()
+	if err := dec.Decode(&raw); err != nil {
 		return ""
+	}
+	var c MLXConfig
+	if b, err := json.Marshal(raw); err == nil {
+		_ = json.Unmarshal(b, &c)
+	}
+	if meta := mlxMetaRaw(raw); meta != "" {
+		return meta
 	}
 	return mlxMeta(c)
 }
@@ -462,9 +543,19 @@ func MLXMemoryMeta(d string) string {
 func inspectDir(d string) *Model {
 	name := filepath.Base(d)
 	if cfg, err := os.Open(filepath.Join(d, "config.json")); err == nil {
-		var c MLXConfig
-		err := json.NewDecoder(cfg).Decode(&c)
+		dec := json.NewDecoder(cfg)
+		dec.UseNumber()
+		var raw map[string]any
+		err = dec.Decode(&raw)
 		cfg.Close()
+		var c MLXConfig
+		if b, err := json.Marshal(raw); err == nil {
+			_ = json.Unmarshal(b, &c)
+		}
+		meta := mlxMetaRaw(raw)
+		if meta == "" {
+			meta = mlxMeta(c)
+		}
 		if err == nil && !auxiliaryMLXConfig(c) {
 			size := dirSize(d)
 			id := hfHubRepoID(filepath.Join(d, "config.json"))
@@ -475,7 +566,7 @@ func inspectDir(d string) *Model {
 			if c.Quantization != nil {
 				quant = fmt.Sprintf("%d-bit", c.Quantization.Bits)
 			}
-			return &Model{ID: id, Family: c.ModelType, Quant: quant, Path: d, Size: size, Format: "mlx", Meta: mlxMeta(c)}
+			return &Model{ID: id, Family: c.ModelType, Quant: quant, Path: d, Size: size, Format: "mlx", Meta: meta}
 		}
 	}
 	// GGUF dir: single file, HF split shards (-0000K-of-0000N), or both.
@@ -491,7 +582,7 @@ func inspectDir(d string) *Model {
 	for _, e := range entries {
 		if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ".gguf") {
 			n := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
-			if splitShardMatch(n) == "" {
+			if SplitShardMatch(n) == "" {
 				first = filepath.Join(d, e.Name())
 				break
 			}
