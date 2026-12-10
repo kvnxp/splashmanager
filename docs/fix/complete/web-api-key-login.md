@@ -14,3 +14,9 @@ overlay, and keep `/auth` and `/rpc` behavior consistent.
 - [x] 4. Add web shim tests for correct key, wrong key, no auth, stale key,
       and Enter/Cancel behavior.
 - [x] 5. Run tests/build and move this fix to complete.
+
+### Loop fix
+The browser shim now shares one `loginPromise` across startup and every
+`/rpc` 401. Existing overlays are removed before opening a new one, and a
+cancelled authentication throws once instead of starting another RPC/login
+cycle.

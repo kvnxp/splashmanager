@@ -8,6 +8,7 @@ type Listener = (...args: any[]) => void;
 if ((globalThis as any).mygo === undefined) {
   const subs = new Map<string, Set<Listener>>();
   let key: string | null = sessionStorage.getItem("sm_key");
+  let loginPromise: Promise<string | null> | null = null;
 
   const headers = () => {
     const h: Record<string, string> = { "Content-Type": "application/json" };
@@ -42,13 +43,14 @@ if ((globalThis as any).mygo === undefined) {
       });
     let r = await doFetch();
     if (r.status === 401) {
-      const k = await login();
+      const k = await ensureLogin();
       if (k) {
         key = k;
         sessionStorage.setItem("sm_key", k);
-        sessionStorage.setItem("sm_key", k);
         connect();
         r = await doFetch();
+      } else {
+        throw new Error("API key authentication cancelled");
       }
     }
     const d = await r.json().catch(() => null);
@@ -74,6 +76,7 @@ if ((globalThis as any).mygo === undefined) {
   function login(): Promise<string | null> {
     return new Promise((res) => {
       const wrap = document.createElement("div");
+      wrap.setAttribute("data-sm-api-key-login", "true");
       wrap.style.cssText = "position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45)";
       const box = document.createElement("div");
       box.style.cssText = "background:var(--bg,#fff);color:var(--fg,#000);border-radius:10px;padding:18px 20px;box-shadow:0 8px 30px rgba(0,0,0,.3);max-width:340px;width:90%";
@@ -129,6 +132,13 @@ if ((globalThis as any).mygo === undefined) {
     });
   }
 
+  function ensureLogin(): Promise<string | null> {
+    document.querySelectorAll("[data-sm-api-key-login]").forEach((el) => el.remove());
+    if (loginPromise) return loginPromise;
+    loginPromise = login().finally(() => { loginPromise = null; });
+    return loginPromise;
+  }
+
   const setOf = (name: string) => {
     let set = subs.get(name);
     if (!set) subs.set(name, (set = new Set()));
@@ -170,7 +180,7 @@ if ((globalThis as any).mygo === undefined) {
         if (!valid) {
           sessionStorage.removeItem("sm_key");
           key = null;
-          const k = await login();
+          const k = await ensureLogin();
           if (!k) return;
           key = k;
           sessionStorage.setItem("sm_key", k);
