@@ -389,6 +389,18 @@ func (s *Store) Folders() ([]Folder, error) {
 	return out, rows.Err()
 }
 
+// SetModelRevisionProvider records provider metadata after a download/check.
+func (s *Store) SetModelRevisionProvider(modelID, provider, revision string) error {
+	_, err := s.db.Exec("update models set provider=?, revision=?, update_available=0 where id=?", provider, revision, modelID)
+	return err
+}
+
+// SetModelUpdate marks whether a provider-backed model has an update.
+func (s *Store) SetModelUpdate(modelID string, available bool) error {
+	_, err := s.db.Exec("update models set update_available=? where id=?", servedInt(available), modelID)
+	return err
+}
+
 func (s *Store) AddFolder(path string) error {
 	if fi, err := os.Stat(path); err != nil || !fi.IsDir() {
 		return fmt.Errorf("not a directory: %s", path)

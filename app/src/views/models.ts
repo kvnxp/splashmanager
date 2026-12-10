@@ -4,6 +4,7 @@ import { Badge, type BadgeTone } from "../components/badge";
 import { Modal, openModal } from "../components/modal";
 import { Toast } from "../components/toast";
 import { editorModal } from "./profiles";
+import { openRepoDetail } from "./downloads";
 import type { Profile } from "../mygo";
 import { bytes, stageLabel } from "../format";
 import type { EngineKind, Model, ModelCapsEntry, ModelInfo, MemoryMeta, ModelUpdate, ProviderFile } from "../mygo";
@@ -228,14 +229,7 @@ async function updateModel(m: Model) {
   if (!u) return;
   try {
     if (!u.repo) throw new Error("provider repo unavailable");
-    const folders = await API.folders();
-    const dest = folders.find((f) => f.default)?.path ?? folders[0]?.path;
-    if (!dest) throw new Error("no model folder configured");
-    const files = await API.listProviderFiles(u.provider, u.repo, u.revision || "main");
-    const paths = updateWeightPaths(m, files);
-    if (paths.length === 0) throw new Error("provider lists no model weight files");
-    await API.downloadFiles(u.provider, u.repo, dest, u.revision || "main", paths);
-    Toast(`Updating ${m.id} — see Downloads`);
+    openRepoDetail(u.provider === "modelscope" ? "modelscope" : "hf", u.repo, u.revision || "main", quantToken(m));
   } catch (e) {
     Toast(`Update failed: ${e}`);
   }

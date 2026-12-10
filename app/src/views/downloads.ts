@@ -507,7 +507,7 @@ function readmeArticle(text: string): HTMLElement {
   return article;
 }
 
-function openRepoDetail(tab: TabID, repo: string, revisionArg = ""): void {
+export function openRepoDetail(tab: TabID, repo: string, revisionArg = "", quantArg = ""): void {
   const provider = tab === "hf" ? "huggingface" : "modelscope";
   let revision = revisionArg || (tab === "hf" ? "main" : "master");
   const pageURL = tab === "hf"
@@ -616,7 +616,9 @@ function openRepoDetail(tab: TabID, repo: string, revisionArg = ""): void {
       : "";
     const canDownload = !!(files && destSel.value);
     startBtn.disabled = !canDownload || chosen.size === 0;
-    startBtn.textContent = files && n > 0 ? `Download · ${bytes(n)}` : "Download";
+    startBtn.textContent = files && n > 0
+      ? `${quantArg ? "Update" : "Download"} · ${bytes(n)}`
+      : (quantArg ? "Update" : "Download");
   };
 
   const refreshDisk = async () => {
@@ -680,7 +682,11 @@ function openRepoDetail(tab: TabID, repo: string, revisionArg = ""): void {
     const addFiles = (fs: ProviderFile[], on: boolean) => {
       for (const f of fs) { if (on) chosen.add(f.Path); else chosen.delete(f.Path); }
     };
-    const recommendedKey = preferredGroup(groups);
+    const quantNorm = quantArg.toUpperCase();
+    const requested = quantNorm
+      ? groups.find((g) => g.files.some((f) => f.Path.toUpperCase().includes(quantNorm)))
+      : null;
+    const recommendedKey = requested?.key ?? preferredGroup(groups);
     const recommended = groups.find((g) => g.key === recommendedKey);
     if (!defaultsApplied) {
       defaultsApplied = true;

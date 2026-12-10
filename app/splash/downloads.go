@@ -696,6 +696,7 @@ func (a API) CheckModelUpdates() ([]ModelUpdate, error) {
 			entry.Revision = "main"
 		}
 		entry.Available = m.Revision == "" || m.Revision != entry.Revision
+		_ = st.SetModelUpdate(m.ID, entry.Available)
 		out = append(out, entry)
 	}
 	return out, nil

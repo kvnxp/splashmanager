@@ -22,6 +22,27 @@ type GGUFKV struct {
 	Value any
 }
 
+// hfHubProviderRevision returns provider and snapshot hash for HF cache paths.
+func hfHubProviderRevision(path string) (string, string) {
+	dir := filepath.Dir(path)
+	revision := ""
+	for {
+		parent := filepath.Dir(dir)
+		if filepath.Base(parent) == "snapshots" {
+			revision = filepath.Base(dir)
+			break
+		}
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	if hfHubRepoID(path) == "" {
+		return "", ""
+	}
+	return "huggingface", revision
+}
+
 // Read the header key/value pairs of a GGUF file (the metadata Splash reads
 // with a few range requests; we read the head directly). Scalar KVs are
 // collected; array KVs are skipped (string arrays read through, scalar
@@ -566,7 +587,8 @@ func inspectDir(d string) *Model {
 			if c.Quantization != nil {
 				quant = fmt.Sprintf("%d-bit", c.Quantization.Bits)
 			}
-			return &Model{ID: id, Family: c.ModelType, Quant: quant, Path: d, Size: size, Format: "mlx", Meta: meta}
+			provider, revision := hfHubProviderRevision(filepath.Join(d, "config.json"))
+			return &Model{ID: id, Family: c.ModelType, Quant: quant, Path: d, Size: size, Format: "mlx", Meta: meta, Provider: provider, Revision: revision}
 		}
 	}
 	// GGUF dir: single file, HF split shards (-0000K-of-0000N), or both.
@@ -625,7 +647,8 @@ func inspectGGUF(path string) *Model {
 	if id == "" {
 		id = strings.TrimSuffix(filepath.Base(path), ".gguf")
 	}
-	m := &Model{Path: filepath.Dir(path), Format: "gguf", ID: id, Family: ggufFamily(kvs), Quant: ggufQuant(path, kvs), Size: dirSize(filepath.Dir(path)), Meta: ggufMeta(kvs)}
+	provider, revision := hfHubProviderRevision(path)
+	m := &Model{Path: filepath.Dir(path), Format: "gguf", ID: id, Family: ggufFamily(kvs), Quant: ggufQuant(path, kvs), Size: dirSize(filepath.Dir(path)), Meta: ggufMeta(kvs), Provider: provider, Revision: revision}
 	return m
 }
 

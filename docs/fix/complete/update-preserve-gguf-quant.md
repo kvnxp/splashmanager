@@ -12,4 +12,5 @@ GGUF quant or every unrelated safetensors variant.
       UD-IQ4_XS, Q4_K_M); auxiliary tokenizer/config files stay included.
 - [x] 3. MLX updates preserve the local safetensors family and exclude other
       quant packs.
-- [x] 4. Add update tests and move this fix to complete.
+- [x] 4. Update opens the existing repo download modal, preselecting the
+      installed quantization and requiring an explicit Update confirmation.
