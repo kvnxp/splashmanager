@@ -100,8 +100,15 @@ func launchMLXServe(binPath, modelPath, format string, overrideFlags map[string]
 	}
 	// the .gguf engine selector: auto (the default) omits — and it only
 	// maps for gguf models (safetensors ignore the selector)
-	if v := stringDefault(overrideFlags["gguf_engine"], launchOpts["gguf_engine"]); (v == "ds4" || v == "llama") && gguf {
+	v := stringDefault(overrideFlags["gguf_engine"], launchOpts["gguf_engine"])
+	if gguf && stringDefault(overrideFlags["mlx_gguf"], launchOpts["mlx_gguf"]) == "on" {
+		args = append(args, "--mlx-gguf")
+	} else if gguf && (v == "ds4" || v == "llama") {
 		args = append(args, "--engine", v)
+	} else if gguf && v == "" {
+		// v26.12.2+ supports Qwen4 GGUF on the native MLX path.
+		// This is deliberately opt-in by per-model override; without it,
+		// keep the existing Auto/--engine behavior for compatibility.
 	}
 	// embeddings: cap the per-input token ceiling for /v1/embeddings
 	if v := stringDefault(overrideFlags["embedding_max_length"], launchOpts["embedding_max_length"]); v != "" {

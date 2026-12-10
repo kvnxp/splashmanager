@@ -96,6 +96,24 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 	}
 }
 
+func TestLaunchEngineMLXServeMLXGGUF(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "mlx-serve")
+	plan := launchMLXServe(bin, "/models/qwen4", "gguf", map[string]any{
+		"mlx_gguf": "on",
+	}, nil, 8000)
+	if !strings.Contains(strings.Join(plan.Args, " "), "--mlx-gguf") {
+		t.Fatalf("mlx GGUF route missing --mlx-gguf: %v", plan.Args)
+	}
+}
+
+func TestLaunchEngineMLXServeMLXGGUFOff(t *testing.T) {
+	plan := launchMLXServe(filepath.Join(t.TempDir(), "mlx-serve"), "/models/qwen4", "gguf",
+		map[string]any{"mlx_gguf": "off"}, nil, 8000)
+	if strings.Contains(strings.Join(plan.Args, " "), "--mlx-gguf") {
+		t.Fatalf("mlx GGUF off must omit --mlx-gguf: %v", plan.Args)
+	}
+}
+
 func TestLaunchEngineMLXServeGGUF(t *testing.T) {
 	// a GGUF runs on the embedded llama.cpp: its KV quant is a separate
 	// flag (--llama-kv-quant), and the MLX-only attention path never rides
@@ -114,6 +132,16 @@ func TestLaunchEngineMLXServeGGUF(t *testing.T) {
 		if strings.Contains(joined, banned) {
 			t.Errorf("gguf must not carry the MLX KV flags (%s): %q", banned, joined)
 		}
+	}
+}
+
+func TestLaunchEngineMLXServeMLXGGUFRejectsSafetensors(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "mlx-serve")
+	plan := launchMLXServe(bin, "/models/qwen4", "mlx", map[string]any{
+		"mlx_gguf": "on",
+	}, nil, 8000)
+	if strings.Contains(strings.Join(plan.Args, " "), "--mlx-gguf") {
+		t.Fatalf("mlx GGUF route must not apply to safetensors: %v", plan.Args)
 	}
 }
 

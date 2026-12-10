@@ -741,6 +741,10 @@ async function detailModal(m: Model) {
     { value: "ds4", label: "ds4" },
     { value: "llama", label: "llama.cpp" },
   ], "", true, "Auto · Default");
+  const mlxGGUF = choiceField(flags.mlx_gguf, [
+    { value: "on", label: "Sí" },
+    { value: "off", label: "No" },
+  ], "", true, "No · Default");
   const prefillChunk = choiceField(flags.prefill_chunk, [], "e.g. 2048", true, "Engine default");
   const pleGpu = choiceField(flags.ple_gpu, [
     { value: "on", label: "On" },
@@ -893,6 +897,7 @@ async function detailModal(m: Model) {
     set("kv_attn_mode", kvAttnMode.read());
     set("embedding_max_length", embeddingMaxLength.read());
     set("gguf_engine", ggufEngine.read());
+    set("mlx_gguf", mlxGGUF.read());
     set("prefill_chunk", prefillChunk.read());
     set("ple_gpu", pleGpu.read());
     set("llama_parallel", llamaParallel.read());
@@ -957,6 +962,7 @@ async function detailModal(m: Model) {
     ["state_format", stateFormat], ["expert_memory", expert], ["ple_memory", ple],
     ["kv_quant", kvQuant], ["kv_attn_mode", kvAttnMode],
     ["embedding_max_length", embeddingMaxLength], ["gguf_engine", ggufEngine],
+    ["mlx_gguf", mlxGGUF],
     ["prefill_chunk", prefillChunk], ["ple_gpu", pleGpu],
     ["llama_parallel", llamaParallel],
     ["llama_flash_attn", llamaFlashAttn],
@@ -1345,7 +1351,8 @@ async function detailModal(m: Model) {
       h("dt", { "data-field": "llama_lora" }, "LoRA adapters", infoTip("LoRA adapters", "Comma-separated adapters: \"path=0.8\" scales (--lora-scaled), a bare path applies at scale 1 (--lora). Must match the base model's architecture. llama.cpp only.")), h("dd", { "data-field": "llama_lora" }, llamaLora.input),
       h("dt", { "data-field": "llama_control_vector" }, "Control vectors", infoTip("Control vectors", "Comma-separated .gguf control-vector files (--control-vector) steering generation style. Must match the base architecture. llama.cpp only.")), h("dd", { "data-field": "llama_control_vector" }, llamaControlVector.input),
       h("dt", { "data-field": "llama_override_tensor" }, "Tensor overrides", infoTip("Tensor overrides", "Advanced: regex=buffer rules (--override-tensor), e.g. exps=CPU keeps only expert tensors on the CPU — finer-grained than the MoE toggles. llama.cpp only.")), h("dd", { "data-field": "llama_override_tensor" }, llamaOverrideTensor.input),
-      h("dt", { "data-field": "gguf_engine" }, "GGUF engine", infoTip("GGUF engine", "Which embedded engine runs .gguf inputs — Auto reads the file's architecture (ds4 quants go to the embedded ds4 engine, the rest to llama.cpp). GGUF models on MLX-serve only.")), h("dd", { "data-field": "gguf_engine" }, ggufEngine.input),
+      h("dt", { "data-field": "gguf_engine" }, "GGUF engine", infoTip("GGUF engine", "Which mlx-serve backend runs GGUF: ds4, llama.cpp or Auto. Independent from MLX GGUF.")), h("dd", { "data-field": "gguf_engine" }, ggufEngine.input),
+      h("dt", { "data-field": "mlx_gguf" }, "MLX GGUF", infoTip("MLX GGUF", "Serve GGUF files on the MLX path with --mlx-gguf instead of llama.cpp/DS4. Experimental; No keeps mlx-serve's normal GGUF routing.")), h("dd", { "data-field": "mlx_gguf" }, mlxGGUF.input),
     ),
   );
   const body = h("div", { class: "modal-cols" }, colA, colB);
@@ -1403,6 +1410,7 @@ async function detailModal(m: Model) {
     show("model_type", mlx);
     show("embedding_max_length", mlx && mtype.read() === "embeddings");
     show("gguf_engine", mlx && m.format === "gguf");
+    show("mlx_gguf", mlx && m.format === "gguf");
     show("prefill_chunk", mlx);
     show("ple_gpu", mlx);
     show("llama_runner", lcpp);
