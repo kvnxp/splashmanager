@@ -41,6 +41,13 @@ func webStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", mimeFor(name))
+	// The web bridge must never be served stale: a cached shim from before the
+	// key-protected overlay existed leaves the remote browser without a login
+	// prompt, so always revalidate JS and the HTML entrypoint.
+	switch {
+	case strings.HasSuffix(name, ".js"), strings.HasSuffix(name, ".html"):
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	_, _ = w.Write(b)
 }
 

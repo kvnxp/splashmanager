@@ -24,7 +24,7 @@ if ((globalThis as any).mygo === undefined) {
           "Content-Type": "application/json",
           Authorization: `Bearer ${candidate}`,
         },
-        body: JSON.stringify({ method: "API.ApiConfig", args: [] }),
+        body: JSON.stringify({ method: "API.APIConfig", args: [] }),
       });
       if (!r.ok) return false;
       const d = await r.json().catch(() => null);
@@ -77,7 +77,7 @@ if ((globalThis as any).mygo === undefined) {
     return new Promise((res) => {
       const wrap = document.createElement("div");
       wrap.setAttribute("data-sm-api-key-login", "true");
-      wrap.style.cssText = "position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45)";
+      wrap.style.cssText = "position:fixed;inset:0;z-index:10001;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45)";
       const box = document.createElement("div");
       box.style.cssText = "background:var(--bg,#fff);color:var(--fg,#000);border-radius:10px;padding:18px 20px;box-shadow:0 8px 30px rgba(0,0,0,.3);max-width:340px;width:90%";
       const h3 = document.createElement("h3");
@@ -125,16 +125,26 @@ if ((globalThis as any).mygo === undefined) {
         if (e.key === "Enter") finish(inp.value.trim() || null);
       });
       inp.addEventListener("input", () => { err.textContent = ""; });
-      box.append(h3, p, inp, go, err);
-      wrap.append(box);
-      document.body.append(wrap);
-      inp.focus();
+       box.append(h3, p, inp, go, err);
+       wrap.append(box);
+       if (document.body) {
+         document.body.append(wrap);
+         inp.focus();
+       } else {
+         document.addEventListener("DOMContentLoaded", () => {
+           document.body.append(wrap);
+           inp.focus();
+         });
+       }
     });
   }
 
   function ensureLogin(): Promise<string | null> {
-    document.querySelectorAll("[data-sm-api-key-login]").forEach((el) => el.remove());
     if (loginPromise) return loginPromise;
+    // Only clear stale overlays when actually starting a fresh login. Concurrent
+    // 401s (which happen on every load before the key is set) must NOT remove
+    // the modal that a previous ensureLogin already rendered.
+    document.querySelectorAll("[data-sm-api-key-login]").forEach((el) => el.remove());
     loginPromise = login().finally(() => { loginPromise = null; });
     return loginPromise;
   }
