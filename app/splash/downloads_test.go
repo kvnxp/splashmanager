@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"splashmanager/store"
 )
 
 // TestProviderListsLive hits the real HuggingFace and ModelScope APIs.
@@ -30,6 +32,51 @@ func TestProviderListsLive(t *testing.T) {
 	}
 	t.Logf("HF first: %s (%s, %d downloads)", hf.Models[0].ID, hf.Models[0].Sub, hf.Models[0].Downloads)
 	t.Logf("MS first: %s (%s, %d downloads)", ms.Models[0].ID, ms.Models[0].Sub, ms.Models[0].Downloads)
+}
+
+func TestCheckModelUpdates(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/org/repo" {
+			w.Write([]byte(`{"sha":"remote123","lastModified":"2026-12-10"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	old := hfModelURL
+	hfModelURL = srv.URL
+	defer func() { hfModelURL = old }()
+
+	api := newEngineTestService(t)
+	st, err := api.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertModel(store.Model{ID: "org/repo", Provider: "huggingface", Revision: "local123", Path: filepath.Join(t.TempDir(), "repo")}); err != nil {
+		t.Fatal(err)
+	}
+	updates, err := api.CheckModelUpdates()
+	ms, _ := st.Models()
+	t.Logf("models: %+v", ms)
+	t.Logf("updates: %+v", updates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updates) != 1 || updates[0].ID != "org/repo" || !updates[0].Available {
+		t.Fatalf("updates: %+v", updates)
+	}
+	if err := st.UpsertModel(store.Model{ID: "local-only", Path: filepath.Join(t.TempDir(), "local")}); err != nil {
+		t.Fatal(err)
+	}
+	updates, err = api.CheckModelUpdates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range updates {
+		if u.ID == "local-only" {
+			t.Fatal("local-only model must be skipped")
+		}
+	}
 }
 
 func TestListHFModels(t *testing.T) {

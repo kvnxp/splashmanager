@@ -635,6 +635,72 @@ func (a API) DownloadFiles(provider, repo, destFolder, revision string, paths []
 	return a.svc.dlm.Enqueue(provider, repo, destFolder, revision, paths)
 }
 
+// ModelUpdate describes a provider-backed model update.
+type ModelUpdate struct {
+	ID              string `json:"id"`
+	Provider        string `json:"provider"`
+	Repo            string `json:"repo"`
+	Revision        string `json:"revision"`
+	CurrentRevision string `json:"current_revision"`
+	Available       bool   `json:"available"`
+	Error           string `json:"error,omitempty"`
+}
+
+// CheckModelUpdates compares provider remote revisions with local revision
+// metadata. Models without a provider repo ID are skipped.
+func (a API) CheckModelUpdates() ([]ModelUpdate, error) {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return nil, fmt.Errorf("store not ready")
+	}
+	ms, err := st.Models()
+	if err != nil {
+		return nil, err
+	}
+	out := []ModelUpdate{}
+	for _, m := range ms {
+		repo := m.ID
+		if !strings.Contains(repo, "/") {
+			continue
+		}
+		provider := "huggingface"
+		if m.Provider == "modelscope" {
+			provider = "modelscope"
+		}
+		entry := ModelUpdate{ID: m.ID, Provider: provider, Repo: repo, CurrentRevision: m.Revision}
+		if provider == "huggingface" {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			body, _, err := providerGetRaw(ctx, hfModelURL+"/"+repo, a.downloadKeys().HF)
+			cancel()
+			if err != nil {
+				entry.Error = err.Error()
+				out = append(out, entry)
+				continue
+			}
+			var meta struct {
+				Sha          string `json:"sha"`
+				LastModified string `json:"lastModified"`
+			}
+			if json.Unmarshal(body, &meta) == nil && meta.Sha != "" {
+				entry.Revision = meta.Sha
+			} else if meta.LastModified != "" {
+				entry.Revision = meta.LastModified
+			} else {
+				entry.Error = "remote revision unavailable"
+				out = append(out, entry)
+				continue
+			}
+		} else {
+			entry.Revision = "main"
+		}
+		entry.Available = m.Revision == "" || m.Revision != entry.Revision
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
 // Downloads returns every download job (progress included).
 func (a API) Downloads() ([]DownloadJob, error) {
 	if a.svc.dlm == nil {

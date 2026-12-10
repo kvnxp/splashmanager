@@ -283,6 +283,9 @@ export interface Model {
   scanned_ms: number;
   served: boolean;
   meta: string;
+  provider?: string;
+  revision?: string;
+  update_available?: boolean;
 }
 
 /** ModelCaps are the cheap capability signals the model modal badges. */
@@ -306,6 +309,16 @@ export interface ModelCapsEntry {
  * ModelEntry is one model from a download provider's list (HuggingFace or
  * ModelScope); the Download view renders it.
  */
+export interface ModelUpdate {
+  id: string;
+  provider: string;
+  repo: string;
+  revision: string;
+  current_revision: string;
+  available: boolean;
+  error?: string;
+}
+
 export interface ModelEntry {
   id: string;
   sub: string;
@@ -568,6 +581,8 @@ export const API = {
    * the job id; progress rides API.Downloads.
    */
   downloadFiles: bind<[string, string, string, string, string[]], string>("API.DownloadFiles", (provider: string, repo: string, destFolder: string, revision: string, paths: string[]) => [provider, repo, destFolder, revision, paths]),
+  /** CheckModelUpdates compares provider revisions with local model metadata. */
+  checkModelUpdates: bind<[], ModelUpdate[]>("API.CheckModelUpdates", () => []),
   /** DownloadKeys returns the stored provider tokens (empty when unset). */
   downloadKeys: bind<[], DownloadKeys>("API.DownloadKeys", () => []),
   /** Downloads returns every download job (progress included). */

@@ -6,7 +6,7 @@ import { Toast } from "../components/toast";
 import { editorModal } from "./profiles";
 import type { Profile } from "../mygo";
 import { bytes, stageLabel } from "../format";
-import type { EngineKind, Model, ModelCapsEntry, ModelInfo, MemoryMeta } from "../mygo";
+import type { EngineKind, Model, ModelCapsEntry, ModelInfo, MemoryMeta, ModelUpdate } from "../mygo";
 import { API } from "../mygo";
 
 // isDraft marks a DFlash2 draft (the same pattern the detail modal uses
@@ -186,6 +186,27 @@ async function doUnload(m?: Model) {
 }
 
 
+// models with provider updates
+const modelUpdates = new Map<string, ModelUpdate>();
+
+async function updateModel(m: Model) {
+  const u = modelUpdates.get(m.id);
+  if (!u) return;
+  try {
+    if (!u.repo) throw new Error("provider repo unavailable");
+    const folders = await API.folders();
+    const dest = folders.find((f) => f.default)?.path ?? folders[0]?.path;
+    if (!dest) throw new Error("no model folder configured");
+    const files = await API.listProviderFiles(u.provider, u.repo, u.revision || "main");
+    const paths = files.map((f) => f.Path);
+    if (paths.length === 0) throw new Error("provider lists no model weight files");
+    await API.downloadFiles(u.provider, u.repo, dest, u.revision || "main", paths);
+    Toast(`Updating ${m.id} — see Downloads`);
+  } catch (e) {
+    Toast(`Update failed: ${e}`);
+  }
+}
+
 // Load/Unload action for the row — sits next to the served badge.
 function trashIcon() {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -284,8 +305,11 @@ function rowActions(m: Model, refresh: () => void): HTMLElement {
     return actions;
   }
   const failed = serving && state.procStatus === "failed";
-  actions.append(h("button", { class: "btn btn-primary", "aria-label": `Load ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void doLoad(m); } }, failed ? "Retry" : "Load"));
-  actions.append(h("button", { class: "btn", "aria-label": `Load ${m.id} with another engine`, onclick: (e: MouseEvent) => { e.stopPropagation(); void engineWizard(m, false, `Load ${m.id} with…`, (c) => { if (c) void doLoad(m, c); }).then(openModal); } }, "Load with…"));
+  if (modelUpdates.has(m.id)) {
+    actions.append(h("button", { class: "btn btn-primary", "aria-label": `Update ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void updateModel(m); } }, "Update"));
+  } else {
+    actions.append(h("button", { class: "btn btn-primary", "aria-label": `Load ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void doLoad(m); } }, failed ? "Retry" : "Load"));
+  }
   actions.append(h("button", { class: "btn", title: `Delete ${m.id}`, "aria-label": `Delete ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void confirmDelete(m, refresh); } }, trashIcon()));
   return actions;
 }
@@ -368,6 +392,15 @@ export function ModelsView(): HTMLElement {
         "div",
         { class: "view-header-right" },
         h("button", { class: "btn", onclick: async () => { await API.scanAll(); render(); } }, "Rescan"),
+        h("button", { class: "btn", onclick: async () => {
+          try {
+            const updates = await API.checkModelUpdates();
+            modelUpdates.clear();
+            for (const u of updates) if (u.available) modelUpdates.set(u.id, u);
+            Toast(updates.length ? `${modelUpdates.size} update(s) available` : "No provider-backed models found");
+            render();
+          } catch (e) { Toast(`Update check failed: ${e}`); }
+        } }, "Check for updates"),
         h("button", { class: "btn", title: "Model folders", "aria-label": "Model folders", onclick: () => openModal(foldersModal(refresh)) },
           (() => {
             const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");

@@ -25,15 +25,18 @@ type Folder struct {
 
 // Model is one model known to the app (scanned from disk).
 type Model struct {
-	ID      string `json:"id"` // canonical name (folder name or repo id)
-	Family  string `json:"family"`
-	Quant   string `json:"quant"`
-	Path    string `json:"path"`
-	Size    int64  `json:"size"`
-	Format  string `json:"format"` // mlx | gguf
-	Scanned int64  `json:"scanned_ms"`
-	Served  bool   `json:"served"`
-	Meta    string `json:"meta"` // JSON geometry: layers, kv_heads, heads, key_len, value_len, native_ctx
+	ID              string `json:"id"` // canonical name (folder name or repo id)
+	Family          string `json:"family"`
+	Quant           string `json:"quant"`
+	Path            string `json:"path"`
+	Size            int64  `json:"size"`
+	Format          string `json:"format"` // mlx | gguf
+	Scanned         int64  `json:"scanned_ms"`
+	Served          bool   `json:"served"`
+	Meta            string `json:"meta"`               // JSON geometry: layers, kv_heads, heads, key_len, value_len, native_ctx
+	Provider        string `json:"provider,omitempty"` // huggingface | modelscope | ""
+	Revision        string `json:"revision,omitempty"` // provider revision/commit checked locally
+	UpdateAvailable bool   `json:"update_available,omitempty"`
 }
 
 // Override is a per-model serve option set, stored as JSON flags.
@@ -281,6 +284,7 @@ func (s *Store) ensureColumns() error {
 	}
 	defer rows.Close()
 	hasMeta := false
+	hasProvider, hasRevision, hasUpdate := false, false, false
 	for rows.Next() {
 		var cid int
 		var name string
@@ -293,12 +297,36 @@ func (s *Store) ensureColumns() error {
 		if name == "meta" {
 			hasMeta = true
 		}
+		if name == "provider" {
+			hasProvider = true
+		}
+		if name == "revision" {
+			hasRevision = true
+		}
+		if name == "update_available" {
+			hasUpdate = true
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	if !hasMeta {
 		if _, err := s.db.Exec(`alter table models add column meta text not null default ''`); err != nil {
+			return err
+		}
+	}
+	if !hasProvider {
+		if _, err := s.db.Exec(`alter table models add column provider text not null default ''`); err != nil {
+			return err
+		}
+	}
+	if !hasRevision {
+		if _, err := s.db.Exec(`alter table models add column revision text not null default ''`); err != nil {
+			return err
+		}
+	}
+	if !hasUpdate {
+		if _, err := s.db.Exec(`alter table models add column update_available integer not null default 0`); err != nil {
 			return err
 		}
 	}
@@ -418,9 +446,10 @@ func (s *Store) UpsertModel(m Model) error {
 	if _, err := s.db.Exec("delete from models where id = ? and path <> ?", m.ID, m.Path); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`insert into models (id, family, quant, path, size, format, scanned, meta) values (?, ?, ?, ?, ?, ?, ?, ?)
-on conflict(path) do update set id = excluded.id, family = excluded.family, quant = excluded.quant, size = excluded.size, format = excluded.format, scanned = excluded.scanned, meta = excluded.meta`,
-		m.ID, m.Family, m.Quant, m.Path, m.Size, m.Format, time.Now().UnixMilli(), m.Meta)
+	_, err := s.db.Exec(`insert into models (id, family, quant, path, size, format, scanned, meta, provider, revision, update_available) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+on conflict(path) do update set id = excluded.id, family = excluded.family, quant = excluded.quant, size = excluded.size, format = excluded.format, scanned = excluded.scanned, meta = excluded.meta,
+provider = excluded.provider, revision = excluded.revision, update_available = excluded.update_available`,
+		m.ID, m.Family, m.Quant, m.Path, m.Size, m.Format, time.Now().UnixMilli(), m.Meta, m.Provider, m.Revision, servedInt(m.UpdateAvailable))
 	return err
 }
 
@@ -474,7 +503,7 @@ func (s *Store) ReplaceFolderModels(folder string, found []Model) error {
 }
 
 func (s *Store) Models() ([]Model, error) {
-	rows, err := s.db.Query("select id, family, quant, path, size, format, scanned, served, meta from models order by id")
+	rows, err := s.db.Query("select id, family, quant, path, size, format, scanned, served, meta, provider, revision, update_available from models order by id")
 	if err != nil {
 		return nil, err
 	}
@@ -482,11 +511,12 @@ func (s *Store) Models() ([]Model, error) {
 	var out []Model
 	for rows.Next() {
 		var m Model
-		var served int
-		if err := rows.Scan(&m.ID, &m.Family, &m.Quant, &m.Path, &m.Size, &m.Format, &m.Scanned, &served, &m.Meta); err != nil {
+		var served, updateAvailable int
+		if err := rows.Scan(&m.ID, &m.Family, &m.Quant, &m.Path, &m.Size, &m.Format, &m.Scanned, &served, &m.Meta, &m.Provider, &m.Revision, &updateAvailable); err != nil {
 			return nil, err
 		}
 		m.Served = served != 0
+		m.UpdateAvailable = updateAvailable != 0
 		out = append(out, m)
 	}
 	return out, rows.Err()
