@@ -136,6 +136,29 @@ func TestModelRewriteToEngineName(t *testing.T) {
 	}
 }
 
+func TestAuthedRPCCorrectAndWrongKey(t *testing.T) {
+	s := newTestServer(t)
+	h := s.authed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}), "splashserver")
+
+	wrong := httptest.NewRequest(http.MethodPost, "/rpc", nil)
+	wrong.Header.Set("Authorization", "Bearer wrong")
+	wrongOut := httptest.NewRecorder()
+	h.ServeHTTP(wrongOut, wrong)
+	if wrongOut.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong key status = %d, want 401", wrongOut.Code)
+	}
+
+	correct := httptest.NewRequest(http.MethodPost, "/rpc", nil)
+	correct.Header.Set("Authorization", "Bearer splashserver")
+	correctOut := httptest.NewRecorder()
+	h.ServeHTTP(correctOut, correct)
+	if correctOut.Code != http.StatusNoContent {
+		t.Fatalf("correct key status = %d, want 204", correctOut.Code)
+	}
+}
+
 func TestProxyAutoLoad(t *testing.T) {
 	s := newTestServer(t)
 	s.SetAutoLoad(func(string) (string, bool) { return "model loading", true })

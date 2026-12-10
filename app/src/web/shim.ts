@@ -15,6 +15,24 @@ if ((globalThis as any).mygo === undefined) {
     return h;
   };
 
+  async function verifyKey(candidate: string): Promise<boolean> {
+    try {
+      const r = await fetch("/rpc", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${candidate}`,
+        },
+        body: JSON.stringify({ method: "API.ApiConfig", args: [] }),
+      });
+      if (!r.ok) return false;
+      const d = await r.json().catch(() => null);
+      return d?.ok === true;
+    } catch {
+      return false;
+    }
+  }
+
   async function rpc(method: string, args: unknown[]): Promise<unknown> {
     const doFetch = () =>
       fetch("/rpc", {
@@ -27,6 +45,7 @@ if ((globalThis as any).mygo === undefined) {
       const k = await login();
       if (k) {
         key = k;
+        sessionStorage.setItem("sm_key", k);
         sessionStorage.setItem("sm_key", k);
         connect();
         r = await doFetch();
@@ -71,18 +90,39 @@ if ((globalThis as any).mygo === undefined) {
       const go = document.createElement("button");
       go.textContent = "Connect";
       go.style.cssText = "margin-top:10px;width:100%;padding:8px;border:0;border-radius:6px;background:#0071e3;color:#fff;font-size:13px;cursor:pointer";
+      const err = document.createElement("p");
+      err.textContent = "";
+      err.style.cssText = "margin:8px 0 0;font-size:12px;color:#c0392b";
       let done = false;
       const finish = (k: string | null) => {
         if (done) return;
-        done = true;
-        wrap.remove();
-        res(k);
+        if (!k) {
+          res(null);
+          done = true;
+          wrap.remove();
+          return;
+        }
+        go.disabled = true;
+        go.textContent = "Verifying…";
+        void verifyKey(k).then((valid) => {
+          if (!valid) {
+            go.disabled = false;
+            go.textContent = "Connect";
+            err.textContent = "Invalid API key";
+            inp.select();
+            return;
+          }
+          done = true;
+          wrap.remove();
+          res(k);
+        });
       };
       go.onclick = () => finish(inp.value.trim() || null);
       inp.addEventListener("keydown", (e) => {
         if (e.key === "Enter") finish(inp.value.trim() || null);
       });
-      box.append(h3, p, inp, go);
+      inp.addEventListener("input", () => { err.textContent = ""; });
+      box.append(h3, p, inp, go, err);
       wrap.append(box);
       document.body.append(wrap);
       inp.focus();
@@ -124,11 +164,17 @@ if ((globalThis as any).mygo === undefined) {
   void (async () => {
     try {
       const a = (await (await fetch("/auth")).json()) as { required: boolean };
-      if (a.required && !key) {
-        const k = await login();
-        if (!k) return;
-        key = k;
-        sessionStorage.setItem("sm_key", k);
+      if (a.required) {
+        let valid = false;
+        if (key) valid = await verifyKey(key);
+        if (!valid) {
+          sessionStorage.removeItem("sm_key");
+          key = null;
+          const k = await login();
+          if (!k) return;
+          key = k;
+          sessionStorage.setItem("sm_key", k);
+        }
       }
     } catch {
       /* relay without /auth or offline: proceed, calls will surface errors */
