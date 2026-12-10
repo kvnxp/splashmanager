@@ -797,6 +797,12 @@ type RowSpec = { key: string; label: string; desc: string; kind: RowKind; option
 
 const GENERAL_CARDS: { title: string; rows: RowSpec[] }[] = [
   {
+    title: "Resident models",
+    rows: [
+      { key: "resident_models", label: "Resident models", desc: "Maximum models kept resident for API switching. Splash/llama.cpp keep 1 model; mlx-serve can keep 1–10.", kind: "select", choices: ["1","2","3","4","5","6","7","8","9","10"].map((v) => ({ value: v, label: v })), defaultLabel: "1 · Default" },
+    ],
+  },
+  {
     title: "Server · Splash only",
     rows: [
       { key: "max_memory", label: "Memory limit (Splash)", desc: "Memory budget for the server process (--max-memory). Auto uses the engine's default; the presets and Custom are exact bytes.", kind: "choice", placeholder: "bytes (e.g. 17179869184)", choices: [
