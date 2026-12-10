@@ -309,16 +309,6 @@ export interface ModelCapsEntry {
  * ModelEntry is one model from a download provider's list (HuggingFace or
  * ModelScope); the Download view renders it.
  */
-export interface ModelUpdate {
-  id: string;
-  provider: string;
-  repo: string;
-  revision: string;
-  current_revision: string;
-  available: boolean;
-  error?: string;
-}
-
 export interface ModelEntry {
   id: string;
   sub: string;
@@ -357,6 +347,17 @@ export interface ModelInfoCard {
   /** plain text, trimmed */
   readme: string;
   page_url: string;
+}
+
+/** ModelUpdate describes a provider-backed model update. */
+export interface ModelUpdate {
+  id: string;
+  provider: string;
+  repo: string;
+  revision: string;
+  current_revision: string;
+  available: boolean;
+  error?: string;
 }
 
 /**
@@ -538,6 +539,11 @@ export const API = {
    */
   cancelEngineInstallFor: bind<[EngineKind], void>("API.CancelEngineInstallFor", (kind: EngineKind) => [kind]),
   /**
+   * CheckModelUpdates compares provider remote revisions with local revision
+   * metadata. Models without a provider repo ID are skipped.
+   */
+  checkModelUpdates: bind<[], ModelUpdate[]>("API.CheckModelUpdates", () => []),
+  /**
    * ClearCache removes app-managed cache files only. The managed engine must
    * be stopped because cache files may be in active use.
    */
@@ -581,8 +587,6 @@ export const API = {
    * the job id; progress rides API.Downloads.
    */
   downloadFiles: bind<[string, string, string, string, string[]], string>("API.DownloadFiles", (provider: string, repo: string, destFolder: string, revision: string, paths: string[]) => [provider, repo, destFolder, revision, paths]),
-  /** CheckModelUpdates compares provider revisions with local model metadata. */
-  checkModelUpdates: bind<[], ModelUpdate[]>("API.CheckModelUpdates", () => []),
   /** DownloadKeys returns the stored provider tokens (empty when unset). */
   downloadKeys: bind<[], DownloadKeys>("API.DownloadKeys", () => []),
   /** Downloads returns every download job (progress included). */

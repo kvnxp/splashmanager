@@ -6,7 +6,7 @@ import { Toast } from "../components/toast";
 import { editorModal } from "./profiles";
 import type { Profile } from "../mygo";
 import { bytes, stageLabel } from "../format";
-import type { EngineKind, Model, ModelCapsEntry, ModelInfo, MemoryMeta, ModelUpdate } from "../mygo";
+import type { EngineKind, Model, ModelCapsEntry, ModelInfo, MemoryMeta, ModelUpdate, ProviderFile } from "../mygo";
 import { API } from "../mygo";
 
 // isDraft marks a DFlash2 draft (the same pattern the detail modal uses
@@ -189,6 +189,40 @@ async function doUnload(m?: Model) {
 // models with provider updates
 const modelUpdates = new Map<string, ModelUpdate>();
 
+function quantToken(m: Model): string {
+  const quant = (m.quant || "").toUpperCase();
+  const quantMatch = quant.match(/IQ[0-9]+_[A-Z0-9]+|Q[0-9]+(?:_[A-Z0-9]+)+|BF16|F16|F32|Q[0-9]+/);
+  if (quantMatch?.[0]) return quantMatch[0];
+  const name = `${m.id} ${m.path}`.toUpperCase();
+  const match = name.match(/(?:^|[-_.])(IQ[0-9]+_[A-Z0-9]+|Q[0-9]+(?:_[A-Z0-9]+)+|BF16|F16|F32|Q[0-9]+)(?:$|[-_.])/);
+  return match?.[1] ?? "";
+}
+
+function updateWeightPaths(m: Model, files: ProviderFile[]): string[] {
+  if (m.format === "gguf") {
+    const quant = quantToken(m);
+    const selected = quant
+      ? files.filter((f) => /\.(gguf)$/i.test(f.Path) &&
+          f.Path.toUpperCase().includes(quant))
+      : [];
+    const aux = files.filter((f) => !/\.(gguf)$/i.test(f.Path));
+    return [...selected.map((f) => f.Path), ...aux.map((f) => f.Path)];
+  }
+  // MLX/safetensors: keep the repo family and quant family, exclude sibling
+  // quant packs. Without a token, select auxiliary files and the first pack.
+  const quant = quantToken(m);
+  if (quant) {
+    const selected = files.filter((f) => /\.(safetensors)$/i.test(f.Path) &&
+      f.Path.toUpperCase().includes(quant));
+    if (selected.length > 0) {
+      const aux = files.filter((f) => !/\.(safetensors)$/i.test(f.Path));
+      return [...selected.map((f) => f.Path), ...aux.map((f) => f.Path)];
+    }
+  }
+  const aux = files.filter((f) => !/\.(safetensors)$/i.test(f.Path));
+  return aux.map((f) => f.Path);
+}
+
 async function updateModel(m: Model) {
   const u = modelUpdates.get(m.id);
   if (!u) return;
@@ -198,7 +232,7 @@ async function updateModel(m: Model) {
     const dest = folders.find((f) => f.default)?.path ?? folders[0]?.path;
     if (!dest) throw new Error("no model folder configured");
     const files = await API.listProviderFiles(u.provider, u.repo, u.revision || "main");
-    const paths = files.map((f) => f.Path);
+    const paths = updateWeightPaths(m, files);
     if (paths.length === 0) throw new Error("provider lists no model weight files");
     await API.downloadFiles(u.provider, u.repo, dest, u.revision || "main", paths);
     Toast(`Updating ${m.id} — see Downloads`);
