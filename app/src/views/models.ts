@@ -333,10 +333,9 @@ function rowActions(m: Model, refresh: () => void): HTMLElement {
     return actions;
   }
   const failed = serving && state.procStatus === "failed";
+  actions.append(h("button", { class: "btn btn-primary", "aria-label": `Load ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void doLoad(m); } }, failed ? "Retry" : "Load"));
   if (modelUpdates.has(m.id)) {
-    actions.append(h("button", { class: "btn btn-primary", "aria-label": `Update ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void updateModel(m); } }, "Update"));
-  } else {
-    actions.append(h("button", { class: "btn btn-primary", "aria-label": `Load ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void doLoad(m); } }, failed ? "Retry" : "Load"));
+    actions.append(h("button", { class: "btn", "aria-label": `Update ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void updateModel(m); } }, "Update"));
   }
   actions.append(h("button", { class: "btn", title: `Delete ${m.id}`, "aria-label": `Delete ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void confirmDelete(m, refresh); } }, trashIcon()));
   return actions;

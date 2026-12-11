@@ -14,3 +14,5 @@ GGUF quant or every unrelated safetensors variant.
       quant packs.
 - [x] 4. Update opens the existing repo download modal, preselecting the
       installed quantization and requiring an explicit Update confirmation.
+- [x] 5. Update never replaces Load: model rows show Load and, when an update is
+      available, a separate Update action.
