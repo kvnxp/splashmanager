@@ -336,6 +336,10 @@ type Service struct {
 	// (set by main via SetRouterSync; the 2 s poll loop covers the rest).
 	routerSync func()
 
+	// appExit quits the app (set by main via SetExit; API.ExitApp runs it
+	// after the optional unload — the tray and the web UI route through it).
+	appExit func()
+
 	dlm *DownloadManager
 	// authKey is the engine --api-key (llama.cpp); the client re-applies
 	// it on every base change
@@ -436,6 +440,24 @@ func (s *Service) SetRouterSync(fn func()) {
 func (s *Service) syncRouter() {
 	s.mu.RLock()
 	fn := s.routerSync
+	s.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// SetExit registers the hook that quits the app (main installs it so the
+// tray menu and the web UI's Exit button run the real quit sequence).
+func (s *Service) SetExit(fn func()) {
+	s.mu.Lock()
+	s.appExit = fn
+	s.mu.Unlock()
+}
+
+// runExit runs the app-exit hook if one is registered.
+func (s *Service) runExit() {
+	s.mu.RLock()
+	fn := s.appExit
 	s.mu.RUnlock()
 	if fn != nil {
 		fn()
@@ -908,6 +930,19 @@ func (a API) UnloadModel() (string, error) {
 		return "", err
 	}
 	return pm.Status(), nil
+}
+
+// ExitApp quits the app. complete=false is "exit front": the app closes and
+// the engine keeps serving in the background. complete=true is "exit
+// complete": the model unloads first, then the app quits.
+func (a API) ExitApp(complete bool) (string, error) {
+	if complete {
+		if _, err := a.UnloadModel(); err != nil {
+			return "", err
+		}
+	}
+	a.svc.runExit()
+	return "ok", nil
 }
 
 // UnloadResidentModel frees one mlx-serve resident model. With limit 1 it

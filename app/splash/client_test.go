@@ -224,3 +224,28 @@ func TestMissingLoadPaths(t *testing.T) {
 		t.Fatalf("missing paths = %v, want only %s", got, gone)
 	}
 }
+
+func TestExitApp(t *testing.T) {
+	svc := NewService("http://127.0.0.1:1")
+	api := svc.API()
+
+	// exit front: no unload, the quit hook runs
+	var exited bool
+	svc.SetExit(func() { exited = true })
+	if _, err := api.ExitApp(false); err != nil {
+		t.Fatalf("ExitApp(false): %v", err)
+	}
+	if !exited {
+		t.Fatal("exit front did not run the quit hook")
+	}
+
+	// exit complete with no process manager: the unload fails and the
+	// quit hook must not run
+	exited = false
+	if _, err := api.ExitApp(true); err == nil {
+		t.Fatal("ExitApp(true) without a process manager should fail")
+	}
+	if exited {
+		t.Fatal("exit complete quit despite the failed unload")
+	}
+}

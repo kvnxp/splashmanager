@@ -21,6 +21,7 @@ import { LogsView } from "./views/logs";
 import { IntegrationsView } from "./views/integrations";
 import { SettingsView, type SettingsSection } from "./views/settings";
 import { Toast } from "./components/toast";
+import { Modal, openModal } from "./components/modal";
 import { API } from "./mygo";
 
 interface Window {
@@ -38,7 +39,8 @@ const ICONS: Record<string, string> = {
   profiles: '<path d="M2.5 5h7M12.5 5h1M2.5 11h1M6.5 11h7"/><circle cx="10.7" cy="5" r="1.7"/><circle cx="4.7" cy="11" r="1.7"/>',
   logs: '<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5 6h6M5 8.5h6M5 11h3.5"/>',
   integrations: '<path d="M6.5 9.5 3 6.5a2.2 2.2 0 0 1 3-3l3 3.2M9.5 6.5 13 9.5a2.2 2.2 0 0 1-3 3l-3-3.2"/>',
-  settings: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4"/>',
+  settings: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4-1.4"/>',
+  exit: '<path d="M9 2.5H3.5v11H9"/><path d="M10 5.5 12.5 8 10 10.5"/><path d="M12.5 8H6"/>',
 };
 
 const GROUPS: { label: string; items: { id: string; label: string; view: () => HTMLElement }[] }[] = [
@@ -143,6 +145,27 @@ export function App(root: HTMLElement) {
   }, 2500);
   pollDownloads();
 
+  // Exit offers both close modes: front keeps the engine serving in the
+  // background; complete unloads the model first. Both run the real quit
+  // sequence on the Go side (the router stops when no engine runs).
+  const runExit = (complete: boolean) => {
+    void API.exitApp(complete).catch((e: unknown) => {
+      Toast(`Exit failed: ${e instanceof Error ? e.message : String(e)}`);
+    });
+  };
+  const openExitDialog = () => {
+    const body = h("div", {},
+      h("p", { style: "margin:0 0 4px" }, "Exit SplashManager"),
+      h("p", { class: "muted", style: "margin:0 0 12px" }, state.model ? `Model loaded: ${state.model}` : "No model loaded"),
+      h("div", { class: "row", style: "justify-content:flex-end;gap:8px" },
+        h("button", { class: "btn btn-primary", onclick: () => { dlg.close(); runExit(false); } }, "Exit front"),
+        h("button", { class: "btn", onclick: () => { dlg.close(); runExit(true); } }, "Exit complete"),
+      ),
+    );
+    const dlg = Modal("Exit", body);
+    openModal(dlg);
+  };
+
   const renderNav = () => {
     const settingsOpen = active === "settings";
     sidebar.replaceChildren(
@@ -163,6 +186,12 @@ export function App(root: HTMLElement) {
           },
         }, c.label),
       ) : []),
+      h("button", {
+        class: "sidebar-item sidebar-exit",
+        title: "Exit",
+        "aria-label": "Exit",
+        onclick: openExitDialog,
+      }, h("span", { class: "sidebar-icon" }, icon("exit")), "Exit"),
     );
   };
 

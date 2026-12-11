@@ -146,6 +146,13 @@ func main() {
 	}()
 
 	quitting := false
+	// The tray submenu and the web UI's Exit button both quit through
+	// API.ExitApp, which unloads the model first on "exit complete" and
+	// then runs this hook.
+	svc.SetExit(func() {
+		quitting = true
+		mygo.App.Quit()
+	})
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:           "SplashManager",
@@ -207,6 +214,17 @@ func main() {
 					}
 				}()
 			}
+			exitApp := func(complete bool) func(*mygo.MenuItem, *mygo.Window) {
+				return func(*mygo.MenuItem, *mygo.Window) {
+					// the unload (exit complete) runs off the main thread;
+					// App.Quit posts to the main loop itself
+					go func() {
+						if _, err := svc.API().ExitApp(complete); err != nil {
+							log.Println("exit from menu:", err)
+						}
+					}()
+				}
+			}
 			modelSettings := func(*mygo.MenuItem, *mygo.Window) {
 				if !win.IsVisible() {
 					win.Show()
@@ -236,12 +254,12 @@ func main() {
 					{ID: "models", Label: "Models", Click: openView("models")},
 					{ID: "settings", Label: "Settings", Click: openView("settings")},
 					mygo.Separator(),
-					{ID: "quit", Label: "Quit", Click: func(*mygo.MenuItem, *mygo.Window) {
-						// Quit() runs the quit sequence — OnBeforeQuit unloads
-						// the model; Exit() would terminate the process without
-						// any quit events and orphan the engine
-						quitting = true
-						mygo.App.Quit()
+					{ID: "quit", Label: "Quit", Submenu: []*mygo.MenuItem{
+						// both run the quit sequence (OnBeforeQuit → the
+						// router stops when no engine runs); exit complete
+						// unloads the model first
+						{ID: "quit-front", Label: "Exit front", Subtitle: "keep the model loaded", Click: exitApp(false)},
+						{ID: "quit-complete", Label: "Exit complete", Subtitle: "unload the model and exit", Click: exitApp(true)},
 					}},
 				})
 			}

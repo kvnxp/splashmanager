@@ -622,6 +622,12 @@ export const API = {
   engineReleaseErrorFor: bind<[EngineKind], string>("API.EngineReleaseErrorFor", (kind: EngineKind) => [kind]),
   /** Engines lists the engines the app can run, in display order. */
   engines: bind<[], EngineDef[]>("API.Engines", () => []),
+  /**
+   * ExitApp quits the app. complete=false is "exit front": the app closes and
+   * the engine keeps serving in the background. complete=true is "exit
+   * complete": the model unloads first, then the app quits.
+   */
+  exitApp: bind<[boolean], string>("API.ExitApp", (complete: boolean) => [complete]),
   /** Folders returns the configured model folders. */
   folders: bind<[], Folder[]>("API.Folders", () => []),
   /**
