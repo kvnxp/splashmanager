@@ -521,6 +521,7 @@ export function DashboardView(): HTMLElement {
       window.clearInterval(timer);
       return;
     }
+    refreshCache();
     if (state.engineKind === "llama-cpp") {
       lcppLoading = true;
       void API.llamaRequestMetrics().then((r) => { lcppReq = r; }).catch(() => { lcppReq = null; });
