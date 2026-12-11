@@ -26,6 +26,17 @@ export interface ActiveRequest {
   age_ms: number;
 }
 
+/**
+ * AutoLoadResult is the load-on-demand answer: Served = proxy now,
+ * Retry = the model is loading and the caller should keep waiting,
+ * Reason = why it cannot be served yet.
+ */
+export interface AutoLoadResult {
+  served: boolean;
+  retry: boolean;
+  reason: string;
+}
+
 /** CacheStats describes app-managed disk cache usage. */
 export interface CacheStats {
   files: number;
@@ -411,6 +422,27 @@ export interface ProviderList {
   total: number;
 }
 
+/**
+ * RequestRecord is one captured /v1/* API request from the router's ring
+ * buffer (the Logs view shows them while the toggle is on).
+ */
+export interface RequestRecord {
+  seq: number;
+  /** unix milliseconds when the request arrived */
+  at: number;
+  method: string;
+  path: string;
+  model: string;
+  status: number;
+  dur_ms: number;
+  req_bytes: number;
+  res_bytes: number;
+  /** truncated, opt-in */
+  req_body?: string;
+  /** truncated, opt-in */
+  res_body?: string;
+}
+
 /** Session is one saved slot-state file in <DataDir>/slots. */
 export interface Session {
   name: string;
@@ -492,6 +524,11 @@ export const API = {
    * standalone router, api_key authenticates both it and the relay.
    */
   apiConfig: bind<[], APIConfig>("API.APIConfig", () => []),
+  /**
+   * APIRequests polls the router's /v1/* request ring (oldest first). An
+   * unreachable router is an error — the Logs view keeps what it has.
+   */
+  apiRequests: bind<[], RequestRecord[]>("API.APIRequests", () => []),
   /** AddCustomLlamaRunner imports a custom llama.cpp build and registers it. */
   addCustomLlamaRunner: bind<[string, string], CustomLlamaRunner>("API.AddCustomLlamaRunner", (tag: string, source: string) => [tag, source]),
   /**
@@ -510,6 +547,13 @@ export const API = {
    * them besides 127.0.0.1).
    */
   addedInterfaces: bind<[], Iface[]>("API.AddedInterfaces", () => []),
+  /**
+   * AutoLoad wraps the relay's load-on-demand hook for external callers: the
+   * standalone router asks through the RPC bridge so a generation request for
+   * a registered but unloaded model triggers the load instead of failing with
+   * the engine's 404. Same semantics as Service.AutoLoad.
+   */
+  autoLoad: bind<[string], AutoLoadResult>("API.AutoLoad", (modelID: string) => [modelID]),
   /** AutoUpdateEngine reports whether auto-update checks run on startup. */
   autoUpdateEngine: bind<[], boolean>("API.AutoUpdateEngine", () => []),
   /**
@@ -546,6 +590,8 @@ export const API = {
    * metadata. Models without a provider repo ID are skipped.
    */
   checkModelUpdates: bind<[], ModelUpdate[]>("API.CheckModelUpdates", () => []),
+  /** ClearAPIRequests empties the router's request ring. */
+  clearAPIRequests: bind<[], void>("API.ClearAPIRequests", () => []),
   /**
    * ClearCache removes app-managed cache files only. The managed engine must
    * be stopped because cache files may be in active use.
@@ -757,6 +803,16 @@ export const API = {
    */
   loadProgress: bind<[], LoadProgress>("API.LoadProgress", () => []),
   /**
+   * LogRequestBodies reports whether the router captures request/response
+   * bodies in the ring (setting log_request_bodies).
+   */
+  logRequestBodies: bind<[], boolean>("API.LogRequestBodies", () => []),
+  /**
+   * LogRequests reports whether the Logs view shows the captured /v1/*
+   * requests (setting log_requests).
+   */
+  logRequests: bind<[], boolean>("API.LogRequests", () => []),
+  /**
    * MachineMemory returns the machine's total RAM in bytes (sysctl
    * hw.memsize), 0 when it cannot be read — used for the Memory-limit presets.
    */
@@ -941,6 +997,16 @@ export const API = {
   setLlamaOptions: bind<[Record<string, string>], void>("API.SetLlamaOptions", (o: Record<string, string>) => [o]),
   /** SetLlamaRunnerOverride persists a per-model llama.cpp runner ID. */
   setLlamaRunnerOverride: bind<[string, string], void>("API.SetLlamaRunnerOverride", (modelID: string, runnerID: string) => [modelID, runnerID]),
+  /**
+   * SetLogRequestBodies persists the toggle and syncs the router so it starts
+   * (or stops) capturing bodies within a second, no restart needed.
+   */
+  setLogRequestBodies: bind<[boolean], void>("API.SetLogRequestBodies", (on: boolean) => [on]),
+  /**
+   * SetLogRequests persists the toggle — app-side display only, the router
+   * keeps capturing regardless.
+   */
+  setLogRequests: bind<[boolean], void>("API.SetLogRequests", (on: boolean) => [on]),
   /** SetMlxOptions persists the mlx-serve engine-level options map. */
   setMlxOptions: bind<[Record<string, string>], void>("API.SetMlxOptions", (o: Record<string, string>) => [o]),
   /** SetModelProfile assigns (or clears, with ""/"general") a model's profile. */

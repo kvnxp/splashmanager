@@ -402,6 +402,9 @@ body {
 .log-engine .log-src { color: #bf5af2; }
 .log-api .log-src { color: var(--ok); }
 .log-app .log-src { color: var(--muted); }
+.log-requests .log-src { color: #64d2ff; }
+.log-requests .log-text { cursor: pointer; }
+.log-err .log-text { color: var(--error); }
 
 /* ---------- Modal (native <dialog>) ---------- */
 .modal-sheet {

@@ -35,6 +35,9 @@ type State struct {
 	// DevURL is the Vite dev server the router proxies GET / to when it
 	// is reachable ("" or unreachable = 404).
 	DevURL string `json:"dev_url"`
+	// CaptureBodies makes the router keep truncated request/response
+	// bodies in the /v1/* request ring (opt-in from the app settings).
+	CaptureBodies bool `json:"capture_bodies"`
 	// UIPort is the embedded relay (ui_port): the router proxies the
 	// browser bridge paths (/rpc, /events, /auth, /shim.js) there so the
 	// Vite page works in a regular browser.

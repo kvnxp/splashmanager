@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"log"
 	"os"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 
 	"splashmanager/apiserver"
 	"splashmanager/logbuf"
+	"splashmanager/routerd"
+	"splashmanager/routerstate"
 	"splashmanager/splash"
 	"splashmanager/store"
 )
@@ -26,6 +29,20 @@ var LogLineEvent = mygo.NewEvent[logbuf.Line]("logLine")
 var NavigateEvent = mygo.NewEvent[string]("navigate")
 
 func main() {
+	// Hidden router mode: RouterCtl spawns this same binary with
+	// --splashrouter so the daemon always exists — a production .app bundle
+	// has no bin/ directory next to it, and a file search for the router
+	// binary fails there. The daemon code lives in the routerd package.
+	if len(os.Args) > 1 && os.Args[1] == "--splashrouter" {
+		fs := flag.NewFlagSet("splashrouter", flag.ExitOnError)
+		statePath := fs.String("state", routerstate.Path(), "router state file")
+		dbPath := fs.String("db", routerd.DefaultDBPath(), "SQLite registry (read-only)")
+		_ = fs.Parse(os.Args[2:])
+		if err := routerd.Run(*statePath, *dbPath); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	svc := splash.NewService("http://127.0.0.1:8000")
 	st, err := store.Open(store.DataDir())
 	if err != nil {

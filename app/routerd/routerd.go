@@ -1,0 +1,958 @@
+// Package routerd is the standalone API router: a small background daemon
+// decoupled from the SplashManager app. It owns the API port (setting
+// api_port) and survives app quit while an engine is active. The app
+// binary re-execs itself with --splashrouter to run this daemon (see
+// RouterCtl.spawn), so the router ships inside the app and the spawn works
+// from any working directory; cmd/splashrouter stays as a thin standalone
+// binary over the same code.
+//
+// Routes:
+//
+//	GET  /            → the Vite dev server when it runs (HTML responses get
+//	                    the browser bridge shim injected), else the relay's
+//	                    built UI (production)
+//	GET  /health      → liveness (answers even with no engine)
+//	GET  /ready       → the managed engine's readiness
+//	GET  /models,
+//	     /v1/models   → the app's SQLite registry (read-only)
+//	/rpc, /events,
+//	/auth, /shim.js   → the embedded relay (ui_port): the web bridge that
+//	                    lets the Vite page talk to Go in a regular browser
+//	/logs/requests    → the captured /v1/* request ring (Bearer-authed);
+//	/.../clear        → empties it
+//	everything else   → streamed to the managed engine (OpenAI + Anthropic
+//	                    dialects), with the model-id rewrite and profile
+//	                    injection the embedded relay performs
+//
+// Lifecycle: the app writes routerstate (~/splashmanager/router.json) and
+// spawns this binary detached. The router re-reads the state file every
+// second (engine base, API key, port, extra addrs, Vite URL) and rebinds
+// when the port changes. It exits when the engine is unreachable AND the
+// app process that last wrote the state is gone — so closing the app with
+// no engine closes the router, while closing it with a live engine keeps
+// the API serving.
+package routerd
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"splashmanager/routerstate"
+)
+
+// Run builds the daemon for the given state and DB paths and runs it until
+// the exit rule fires or a signal arrives.
+func Run(statePath, dbPath string) error {
+	r := &Router{statePath: statePath, dbPath: dbPath}
+	return r.Run()
+}
+
+// DefaultDBPath is the SQLite registry the router reads the model list
+// from (read-only).
+func DefaultDBPath() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "splashmanager", "splashmanager.db")
+}
+
+// Router is the running daemon.
+type Router struct {
+	statePath string
+	dbPath    string
+
+	mu      sync.Mutex
+	st      routerstate.State
+	servers []*http.Server
+	bound   []string // the addresses currently bound
+
+	devMu    sync.Mutex
+	devOK    bool
+	devSince time.Time
+
+	engMu      sync.Mutex
+	engFails   int
+	engFailsAt time.Time
+
+	// reqMu guards the /v1/* request ring the Logs view reads back.
+	reqMu  sync.Mutex
+	reqs   []apiRecord
+	reqSeq int64
+}
+
+// Run loads the state, binds, and serves until the exit rule fires or a
+// signal arrives.
+func (r *Router) Run() error {
+	st, err := routerstate.ReadFrom(r.statePath)
+	if err != nil {
+		return fmt.Errorf("read state %s: %w", r.statePath, err)
+	}
+	r.mu.Lock()
+	r.st = st
+	r.mu.Unlock()
+	r.bind()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	go r.watch()
+	go r.exitWatch()
+	<-stop
+	r.shutdown()
+	return nil
+}
+
+// shutdown closes the listeners.
+func (r *Router) shutdown() {
+	r.mu.Lock()
+	servers := r.servers
+	r.servers = nil
+	r.mu.Unlock()
+	for _, srv := range servers {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srv.Shutdown(ctx)
+		cancel()
+	}
+}
+
+// watch re-reads the state file every second and rebinds when the listen
+// addresses change.
+func (r *Router) watch() {
+	var lastMod time.Time
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for range tick.C {
+		info, err := os.Stat(r.statePath)
+		if err != nil {
+			continue
+		}
+		if !info.ModTime().After(lastMod) {
+			continue
+		}
+		lastMod = info.ModTime()
+		st, err := routerstate.ReadFrom(r.statePath)
+		if err != nil {
+			continue
+		}
+		r.mu.Lock()
+		rebind := !sameAddrs(r.bound, addrsFor(st))
+		r.st = st
+		r.mu.Unlock()
+		if rebind {
+			r.shutdown()
+			r.bind()
+		}
+	}
+}
+
+// exitWatch applies the lifecycle rule: when the engine is unreachable and
+// the app that wrote the state is gone, the router exits. Engine
+// unreachability is probed directly (the app may be dead, so the state
+// file's engine flag is stale by definition).
+func (r *Router) exitWatch() {
+	tick := time.NewTicker(3 * time.Second)
+	defer tick.Stop()
+	for range tick.C {
+		r.mu.Lock()
+		st := r.st
+		r.mu.Unlock()
+		if st.AppPID == 0 || !processAlive(st.AppPID) {
+			// the app is gone: judge by the engine itself
+			if r.engineUnreachable(st) {
+				log.Println("router: app gone and engine unreachable — exiting")
+				r.shutdown()
+				os.Exit(0)
+			}
+			continue
+		}
+		// app alive: reset the failure streak when the engine answers
+		r.engMu.Lock()
+		r.engFails = 0
+		r.engMu.Unlock()
+	}
+}
+
+// engineUnreachable reports whether the engine has failed enough probes in
+// a row to count as down (3 consecutive failures).
+func (r *Router) engineUnreachable(st routerstate.State) bool {
+	if st.EngineBase == "" {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, st.EngineBase+"/health", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err == nil {
+		resp.Body.Close()
+		if resp.StatusCode == 200 {
+			r.engMu.Lock()
+			r.engFails = 0
+			r.engMu.Unlock()
+			return false
+		}
+	}
+	r.engMu.Lock()
+	defer r.engMu.Unlock()
+	if time.Since(r.engFailsAt) > 30*time.Second {
+		r.engFails = 0 // a long gap restarts the streak
+	}
+	r.engFailsAt = time.Now()
+	r.engFails++
+	return r.engFails >= 3
+}
+
+func processAlive(pid int) bool {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	return p.Signal(syscall.Signal(0)) == nil
+}
+
+func addrsFor(st routerstate.State) []string {
+	port := st.Port
+	if port == 0 {
+		port = 8080
+	}
+	out := []string{fmt.Sprintf("127.0.0.1:%d", port)}
+	for _, ip := range st.Addrs {
+		out = append(out, fmt.Sprintf("%s:%d", ip, port))
+	}
+	return out
+}
+
+func sameAddrs(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// bind starts listeners on every state address.
+func (r *Router) bind() {
+	r.mu.Lock()
+	st := r.st
+	addrs := addrsFor(st)
+	handler := r.authed(r.mux())
+	r.mu.Unlock()
+
+	r.mu.Lock()
+	r.servers = nil
+	r.bound = nil
+	for _, addr := range addrs {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			log.Println("router listen", addr, ":", err)
+			continue
+		}
+		srv := &http.Server{Addr: addr, Handler: handler}
+		r.servers = append(r.servers, srv)
+		r.bound = append(r.bound, addr)
+		go func() {
+			if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+				log.Println("router serve:", err)
+			}
+		}()
+		log.Println("router on", addr)
+	}
+	r.mu.Unlock()
+}
+
+// ---- HTTP surface ----
+
+func (r *Router) mux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Splashrouter", "splashrouter")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("GET /ready", r.ready)
+	mux.HandleFunc("GET /models", r.appModels)
+	mux.HandleFunc("GET /v1/models", r.appModels)
+	mux.HandleFunc("GET /logs/requests", r.listRequests)
+	mux.HandleFunc("POST /logs/requests/clear", r.clearRequests)
+	// single catch-all: "GET /" would be a subtree pattern and swallow every
+	// GET path, so the root dispatch lives inside the handler
+	mux.HandleFunc("/", r.handle)
+	return mux
+}
+
+// isAPIPath reports whether a path belongs to the engine's API surface
+// (authed, proxied to the engine). Everything else is web: served by the
+// Vite dev server when it runs, 404 otherwise — browsers cannot send
+// Bearer headers, so web paths are never authed.
+func isAPIPath(p string) bool {
+	switch p {
+	case "/health", "/ready", "/status", "/metrics", "/models", "/tokenize", "/apply-template":
+		return true
+	}
+	return strings.HasPrefix(p, "/v1/")
+}
+
+// isBridgePath reports whether a path belongs to the web bridge the
+// embedded relay serves (RPC calls, SSE events, auth status, the shim
+// itself). The router proxies these to the relay — it enforces its own
+// Bearer auth (the shim's login overlay handles the 401) — so the Vite
+// page works in a regular browser, not only inside the app window.
+func isBridgePath(p string) bool {
+	switch p {
+	case "/rpc", "/events", "/auth", "/shim.js":
+		return true
+	}
+	return false
+}
+
+// requiresAuth reports whether a path is guarded by the Bearer check: the
+// engine's API surface plus the request-log endpoints the app backend polls
+// with the same key.
+func requiresAuth(p string) bool {
+	return p != "/health" && (isAPIPath(p) || strings.HasPrefix(p, "/logs/"))
+}
+
+// authed wraps the mux with the Bearer check for API paths only (key read
+// live from the state, so a key change applies without a restart).
+// /health and all web paths stay public. Errors use each path's dialect
+// shape.
+func (r *Router) authed(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, rec *http.Request) {
+		p := rec.URL.Path
+		if requiresAuth(p) {
+			r.mu.Lock()
+			key := r.st.APIKey
+			r.mu.Unlock()
+			if key != "" && rec.Header.Get("Authorization") != "Bearer "+key {
+				writeErr(w, p, http.StatusUnauthorized, "invalid api key", "authentication_error")
+				return
+			}
+		}
+		next.ServeHTTP(w, rec)
+	})
+}
+
+func writeErr(w http.ResponseWriter, path string, code int, msg, errType string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	body := map[string]any{}
+	if strings.HasPrefix(path, "/v1/messages") {
+		body = map[string]any{
+			"type":  "error",
+			"error": map[string]string{"type": errType, "message": msg},
+		}
+	} else {
+		body = map[string]any{
+			"error": map[string]string{"message": msg, "type": "server_error", "code": "internal_error"},
+		}
+	}
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// ready reflects the engine, not the router.
+func (r *Router) ready(w http.ResponseWriter, rec *http.Request) {
+	r.mu.Lock()
+	base := r.st.EngineBase
+	r.mu.Unlock()
+	if base == "" {
+		w.WriteHeader(503)
+		_, _ = w.Write([]byte("no engine"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(rec.Context(), 2*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/ready", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		w.WriteHeader(503)
+		_, _ = w.Write([]byte("engine not ready"))
+		return
+	}
+	resp.Body.Close()
+	w.WriteHeader(200)
+	_, _ = w.Write([]byte("ready"))
+}
+
+// handle is the catch-all: bridge paths go to the embedded relay, API
+// paths stream to the engine (generation bodies get the model's profile
+// injected); every other path is web — proxied to the Vite dev server when
+// it runs (whole site: pages, assets, HMR, with the browser shim injected
+// into HTML), else to the relay's built UI (production). With no engine the
+// API answers the same 503 model_not_served the embedded relay uses.
+func (r *Router) handle(w http.ResponseWriter, rec *http.Request) {
+	p := rec.URL.Path
+	if isBridgePath(p) {
+		proxyTo(r.relayBase(), "relay unavailable")(w, rec)
+		return
+	}
+	if !isAPIPath(p) {
+		r.mu.Lock()
+		dev := r.st.DevURL
+		r.mu.Unlock()
+		if dev != "" && r.devReachable() {
+			proxyDev(dev)(w, rec)
+			return
+		}
+		// No dev server: the relay serves the built UI (production).
+		proxyTo(r.relayBase(), "relay unavailable")(w, rec)
+		return
+	}
+	r.mu.Lock()
+	st := r.st
+	r.mu.Unlock()
+	if st.EngineBase == "" {
+		w.Header().Set("Retry-After", "5")
+		writeErr(w, p, 503, "model_not_served: no engine", "server_error")
+		return
+	}
+	if strings.HasPrefix(p, "/v1/") {
+		r.proxyLogged(w, rec, st)
+		return
+	}
+	proxyTo(st.EngineBase, "model_not_served: engine unreachable")(w, rec)
+}
+
+// bodyCap caps each captured body side (request or response) in the ring.
+const bodyCap = 16 << 10
+
+// reqRingCap bounds the in-memory request ring the Logs view reads back.
+const reqRingCap = 500
+
+// apiRecord is one captured /v1/* request in the ring.
+type apiRecord struct {
+	Seq      int64  `json:"seq"`
+	At       int64  `json:"at"` // unix milliseconds when the request arrived
+	Method   string `json:"method"`
+	Path     string `json:"path"`
+	Model    string `json:"model"` // the id the client asked for
+	Status   int    `json:"status"`
+	DurMS    int64  `json:"dur_ms"`
+	ReqBytes int64  `json:"req_bytes"`
+	ResBytes int64  `json:"res_bytes"`
+	ReqBody  string `json:"req_body,omitempty"` // truncated, opt-in
+	ResBody  string `json:"res_body,omitempty"` // truncated, opt-in
+}
+
+func truncateForLog(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	if len(b) > bodyCap {
+		return string(b[:bodyCap]) + "…"
+	}
+	return string(b)
+}
+
+// addRequest appends one record, keeping the ring bounded.
+func (r *Router) addRequest(rec apiRecord) {
+	r.reqMu.Lock()
+	defer r.reqMu.Unlock()
+	r.reqSeq++
+	rec.Seq = r.reqSeq
+	r.reqs = append(r.reqs, rec)
+	if len(r.reqs) > reqRingCap {
+		r.reqs = r.reqs[len(r.reqs)-reqRingCap:]
+	}
+}
+
+// statusRecorder captures the response status, byte count and (opt-in) a
+// capped prefix of the body. It forwards Flush and unwraps so SSE streaming
+// and http.ResponseController keep working through it.
+type statusRecorder struct {
+	http.ResponseWriter
+	status  int
+	bytes   int64
+	buf     []byte
+	capture bool
+	maxBody int
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	if sr.status == 0 {
+		sr.status = code
+	}
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+func (sr *statusRecorder) Write(b []byte) (int, error) {
+	if sr.status == 0 {
+		sr.status = http.StatusOK
+	}
+	if sr.capture && len(sr.buf) < sr.maxBody {
+		room := sr.maxBody - len(sr.buf)
+		if len(b) > room {
+			sr.buf = append(sr.buf, b[:room]...)
+		} else {
+			sr.buf = append(sr.buf, b...)
+		}
+	}
+	n, err := sr.ResponseWriter.Write(b)
+	sr.bytes += int64(n)
+	return n, err
+}
+
+func (sr *statusRecorder) Flush() {
+	if f, ok := sr.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (sr *statusRecorder) Unwrap() http.ResponseWriter { return sr.ResponseWriter }
+
+// proxyLogged streams a /v1/* request to the engine while recording it in
+// the request ring: the model the client asked for (applyProfile rewrites
+// the body), the response status and timing, byte counts, and — when the
+// app enabled it — truncated request/response bodies.
+func (r *Router) proxyLogged(w http.ResponseWriter, rec *http.Request, st routerstate.State) {
+	p := rec.URL.Path
+	model, reqBody := "", []byte(nil)
+	if rec.Method == http.MethodPost && genPaths[p] &&
+		strings.Contains(rec.Header.Get("Content-Type"), "json") {
+		model, reqBody = r.applyProfile(rec, st)
+	}
+	// load-on-demand: a generation request for a registered but unloaded
+	// model waits for the app to load it, like the embedded relay does.
+	if model != "" {
+		if reason, retry := r.awaitModel(rec, model); reason != "" {
+			if retry {
+				w.Header().Set("Retry-After", "10")
+			}
+			writeErr(w, p, 503, "model_not_served: "+reason, "server_error")
+			return
+		}
+	}
+	// bodies (both sides) are opt-in: the request body is only kept when
+	// the app enabled capture, like the response stream below
+	reqLog := []byte(nil)
+	if st.CaptureBodies {
+		reqLog = reqBody
+	}
+	start := time.Now()
+	sr := &statusRecorder{ResponseWriter: w, capture: st.CaptureBodies, maxBody: bodyCap}
+	proxyTo(st.EngineBase, "model_not_served: engine unreachable")(sr, rec)
+	r.addRequest(apiRecord{
+		At:       start.UnixMilli(),
+		Method:   rec.Method,
+		Path:     p,
+		Model:    model,
+		Status:   sr.status,
+		DurMS:    time.Since(start).Milliseconds(),
+		ReqBytes: int64(len(reqBody)),
+		ResBytes: sr.bytes,
+		ReqBody:  truncateForLog(reqLog),
+		ResBody:  truncateForLog(sr.buf),
+	})
+}
+
+// loadWait bounds how long a generation request holds on a model that is
+// still loading, mirroring the embedded relay.
+const loadWait = 15 * time.Minute
+
+// autoLoadResult mirrors the app's API.AutoLoad answer.
+type autoLoadResult struct {
+	Served bool   `json:"served"`
+	Retry  bool   `json:"retry"`
+	Reason string `json:"reason"`
+}
+
+// awaitModel holds a generation request while its model loads, mirroring
+// the embedded relay's load-on-demand: it asks the app through the relay's
+// RPC bridge (loopback, Bearer-authed like every bridge call), which
+// triggers the load and reports whether the request can be proxied yet.
+// When the app is unreachable (quit with a live engine) the request falls
+// through to the engine's own answer.
+func (r *Router) awaitModel(rec *http.Request, modelID string) (string, bool) {
+	r.mu.Lock()
+	key := r.st.APIKey
+	uiPort := r.st.UIPort
+	r.mu.Unlock()
+	if uiPort == 0 {
+		uiPort = 8090
+	}
+	deadline := time.Now().Add(loadWait)
+	for {
+		served, retry, reason, err := autoLoadRPC(rec.Context(), key, uiPort, modelID)
+		if err != nil {
+			return "", false // app unreachable: the engine answers as before
+		}
+		if served || !retry || time.Now().After(deadline) || rec.Context().Err() != nil {
+			return reason, retry
+		}
+		select {
+		case <-rec.Context().Done():
+			return reason, retry
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// autoLoadRPC makes one API.AutoLoad call against the relay's RPC bridge.
+func autoLoadRPC(ctx context.Context, key string, uiPort int, modelID string) (bool, bool, string, error) {
+	body, err := json.Marshal(map[string]any{
+		"method": "API.AutoLoad",
+		"args":   []any{modelID},
+	})
+	if err != nil {
+		return false, false, "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		fmt.Sprintf("http://127.0.0.1:%d/rpc", uiPort), strings.NewReader(string(body)))
+	if err != nil {
+		return false, false, "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return false, false, "", err
+	}
+	defer resp.Body.Close()
+	var envelope struct {
+		OK    bool           `json:"ok"`
+		Value autoLoadResult `json:"value"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
+		return false, false, "", err
+	}
+	if !envelope.OK {
+		return false, false, "", fmt.Errorf("rpc call failed")
+	}
+	return envelope.Value.Served, envelope.Value.Retry, envelope.Value.Reason, nil
+}
+
+// listRequests answers the ring buffer (oldest first) for the app backend.
+func (r *Router) listRequests(w http.ResponseWriter, _ *http.Request) {
+	r.reqMu.Lock()
+	out := append([]apiRecord(nil), r.reqs...)
+	r.reqMu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// clearRequests empties the ring (the Logs view's Clear button).
+func (r *Router) clearRequests(w http.ResponseWriter, _ *http.Request) {
+	r.reqMu.Lock()
+	r.reqs = nil
+	r.reqMu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"ok":true}`))
+}
+
+// devReachable probes the Vite URL, caching the result for 2 s.
+func (r *Router) devReachable() bool {
+	r.mu.Lock()
+	dev := r.st.DevURL
+	r.mu.Unlock()
+	if dev == "" {
+		return false
+	}
+	parsed, err := url.Parse(dev)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	r.devMu.Lock()
+	if time.Since(r.devSince) < 2*time.Second {
+		ok := r.devOK
+		r.devMu.Unlock()
+		return ok
+	}
+	r.devMu.Unlock()
+	conn, err := net.DialTimeout("tcp", parsed.Host, 300*time.Millisecond)
+	ok := err == nil
+	if ok {
+		conn.Close()
+	}
+	r.devMu.Lock()
+	r.devOK, r.devSince = ok, time.Now()
+	r.devMu.Unlock()
+	return ok
+}
+
+// relayBase returns the embedded relay's loopback URL: the bridge target and
+// the web fallback for when no Vite dev server runs (the relay serves the
+// built frontend in production).
+func (r *Router) relayBase() string {
+	r.mu.Lock()
+	uiPort := r.st.UIPort
+	r.mu.Unlock()
+	if uiPort == 0 {
+		uiPort = 8090
+	}
+	return fmt.Sprintf("http://127.0.0.1:%d", uiPort)
+}
+
+// generation paths whose JSON bodies get the model's profile injected.
+var genPaths = map[string]bool{
+	"/v1/chat/completions": true,
+	"/v1/completions":      true,
+	"/v1/messages":         true,
+}
+
+// fields the Anthropic dialect accepts (everything else in a profile is
+// OpenAI-only and skipped for /v1/messages).
+var anthropicFields = map[string]bool{"temperature": true, "top_p": true, "top_k": true}
+
+// proxyTo builds a streaming reverse proxy for one target base URL. errMsg
+// shapes the 503 when the target is unreachable.
+func proxyTo(base, errMsg string) func(http.ResponseWriter, *http.Request) {
+	return func(w http.ResponseWriter, rec *http.Request) {
+		target, err := url.Parse(base)
+		if err != nil {
+			writeErr(w, rec.URL.Path, 503, errMsg, "server_error")
+			return
+		}
+		proxy := &httputil.ReverseProxy{
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.SetURL(target)
+				pr.Out.Host = target.Host
+			},
+			FlushInterval: 50 * time.Millisecond, // stream SSE chunks promptly
+			ErrorHandler: func(w http.ResponseWriter, rec *http.Request, err error) {
+				w.Header().Set("Retry-After", "5")
+				writeErr(w, rec.URL.Path, 503, errMsg, "server_error")
+			},
+		}
+		proxy.ServeHTTP(w, rec)
+	}
+}
+
+// proxyDev proxies the web to the Vite dev server and injects the browser
+// bridge shim into HTML responses, so the page works in a regular browser
+// (inside the app window the host already provides globalThis.mygo and the
+// shim is a no-op).
+func proxyDev(base string) func(http.ResponseWriter, *http.Request) {
+	return func(w http.ResponseWriter, rec *http.Request) {
+		target, err := url.Parse(base)
+		if err != nil {
+			http.NotFound(w, rec)
+			return
+		}
+		proxy := &httputil.ReverseProxy{
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.SetURL(target)
+				pr.Out.Host = target.Host
+			},
+			FlushInterval:  50 * time.Millisecond,
+			ModifyResponse: injectShim,
+			ErrorHandler:   func(w http.ResponseWriter, rec *http.Request, err error) { http.NotFound(w, rec) },
+		}
+		proxy.ServeHTTP(w, rec)
+	}
+}
+
+// injectShim rewrites HTML responses to load the browser bridge before the
+// app bundle: a classic script runs before the deferred module scripts, so
+// globalThis.mygo is installed by the time the app calls it.
+func injectShim(resp *http.Response) error {
+	if !strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
+		return nil
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		return err
+	}
+	html := string(body)
+	if !strings.Contains(html, "/shim.js") {
+		html = strings.Replace(html, "</head>", `<script src="/shim.js"></script></head>`, 1)
+	}
+	resp.Body = io.NopCloser(strings.NewReader(html))
+	resp.ContentLength = int64(len(html))
+	resp.Header.Set("Content-Length", strconv.Itoa(len(html)))
+	return nil
+}
+
+// applyProfile rewrites the bare registry model id to the engine's id and
+// injects the model's profile fields the client omitted. Any error, or
+// nothing to change, leaves the request untouched. It returns the model id
+// the client asked for ("" when the body was not parseable JSON) and the
+// original body bytes, for the request log.
+func (r *Router) applyProfile(rec *http.Request, st routerstate.State) (string, []byte) {
+	body, err := io.ReadAll(io.LimitReader(rec.Body, 32<<20))
+	closeErr := rec.Body.Close()
+	if err != nil || closeErr != nil {
+		rec.Body = io.NopCloser(strings.NewReader(string(body)))
+		return "", body
+	}
+	restore := func() { rec.Body = io.NopCloser(strings.NewReader(string(body))) }
+
+	var obj map[string]any
+	if json.Unmarshal(body, &obj) != nil || obj == nil {
+		restore()
+		return "", body
+	}
+	modelID, _ := obj["model"].(string)
+	rewrote := false
+	if modelID != "" && modelID == st.LoadedModel && st.EngineID != "" {
+		obj["model"] = st.EngineID
+		rewrote = true
+	} else if modelID != "" && !strings.HasPrefix(modelID, "local/") {
+		obj["model"] = "local/" + modelID
+		rewrote = true
+	}
+	injected := []string{}
+	if prof := r.profileFor(modelID); len(prof) > 0 {
+		anthropic := strings.HasPrefix(rec.URL.Path, "/v1/messages")
+		for k, v := range prof {
+			if v == nil || v == "" {
+				continue
+			}
+			if anthropic && !anthropicFields[k] {
+				continue
+			}
+			if _, exists := obj[k]; exists {
+				continue
+			}
+			obj[k] = v
+			injected = append(injected, k)
+		}
+	}
+	if !rewrote && len(injected) == 0 {
+		restore()
+		return modelID, body
+	}
+	newBody, err := json.Marshal(obj)
+	if err != nil {
+		restore()
+		return modelID, body
+	}
+	rec.Body = io.NopCloser(strings.NewReader(string(newBody)))
+	rec.ContentLength = int64(len(newBody))
+	rec.Header.Set("Content-Length", strconv.Itoa(len(newBody)))
+	return modelID, body
+}
+
+// ---- read-only SQLite registry ----
+
+type modelRow struct {
+	ID     string
+	Family string
+	Quant  string
+	Path   string
+	Served bool
+	Format string
+}
+
+// appModels lists the registry in a shape that answers both dialects on
+// the same path (each client ignores the other's fields). Drafts and
+// auxiliary weights are omitted, as in the embedded relay.
+func (r *Router) appModels(w http.ResponseWriter, _ *http.Request) {
+	rows, err := r.queryModels()
+	if err != nil {
+		writeErr(w, "/models", 503, "registry unavailable: "+err.Error(), "server_error")
+		return
+	}
+	now := time.Now().Unix()
+	data := make([]map[string]any, 0, len(rows))
+	for _, m := range rows {
+		s := strings.ToLower(m.ID + " " + m.Path)
+		if strings.Contains(s, "dflash2") || strings.Contains(s, "draft") {
+			continue
+		}
+		family := strings.ToLower(m.Family)
+		if strings.Contains(family, "tokenizer") || strings.Contains(family, "audioencoder") {
+			continue
+		}
+		data = append(data, map[string]any{
+			"id": m.ID, "object": "model", "created": now, "owned_by": "splashmanager",
+			"type": "model", "display_name": m.ID, "created_at": time.Unix(now, 0).UTC().Format(time.RFC3339),
+			"served": m.Served, "family": m.Family, "quant": m.Quant, "format": m.Format,
+		})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+}
+
+func (r *Router) openRO() (*sql.DB, error) {
+	db, err := sql.Open("sqlite", "file:"+r.dbPath+"?mode=ro")
+	if err != nil {
+		return nil, err
+	}
+	return db, nil
+}
+
+func (r *Router) queryModels() ([]modelRow, error) {
+	db, err := r.openRO()
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	rows, err := db.Query("select id, family, quant, path, served, format from models order by id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []modelRow
+	for rows.Next() {
+		var m modelRow
+		var served int
+		if err := rows.Scan(&m.ID, &m.Family, &m.Quant, &m.Path, &served, &m.Format); err != nil {
+			return nil, err
+		}
+		m.Served = served != 0
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// profileFor resolves the generation profile a model uses (assignment, else
+// default, else none — the "__none" sentinel wins) and returns its fields.
+func (r *Router) profileFor(modelID string) map[string]any {
+	db, err := r.openRO()
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+	setting := func(key string) string {
+		var v string
+		_ = db.QueryRow("select value from meta where key = ?", key).Scan(&v)
+		return v
+	}
+	pid := ""
+	if modelID != "" {
+		var assigns map[string]string
+		if raw := setting("model_profiles"); raw != "" {
+			_ = json.Unmarshal([]byte(raw), &assigns)
+		}
+		pid = assigns[modelID]
+		if pid == "__none" {
+			return nil
+		}
+	}
+	if pid == "" {
+		pid = setting("default_profile")
+	}
+	if pid == "" {
+		return nil
+	}
+	var raw string
+	if err := db.QueryRow("select fields from profiles where id = ?", pid).Scan(&raw); err != nil || raw == "" {
+		return nil
+	}
+	var fields map[string]any
+	_ = json.Unmarshal([]byte(raw), &fields)
+	return fields
+}

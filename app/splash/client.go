@@ -945,6 +945,153 @@ func (a API) ExitApp(complete bool) (string, error) {
 	return "ok", nil
 }
 
+// RequestRecord is one captured /v1/* API request from the router's ring
+// buffer (the Logs view shows them while the toggle is on).
+type RequestRecord struct {
+	Seq      int64  `json:"seq"`
+	At       int64  `json:"at"` // unix milliseconds when the request arrived
+	Method   string `json:"method"`
+	Path     string `json:"path"`
+	Model    string `json:"model"`
+	Status   int    `json:"status"`
+	DurMS    int64  `json:"dur_ms"`
+	ReqBytes int64  `json:"req_bytes"`
+	ResBytes int64  `json:"res_bytes"`
+	ReqBody  string `json:"req_body,omitempty"` // truncated, opt-in
+	ResBody  string `json:"res_body,omitempty"` // truncated, opt-in
+}
+
+// AutoLoadResult is the load-on-demand answer: Served = proxy now,
+// Retry = the model is loading and the caller should keep waiting,
+// Reason = why it cannot be served yet.
+type AutoLoadResult struct {
+	Served bool   `json:"served"`
+	Retry  bool   `json:"retry"`
+	Reason string `json:"reason"`
+}
+
+// AutoLoad wraps the relay's load-on-demand hook for external callers: the
+// standalone router asks through the RPC bridge so a generation request for
+// a registered but unloaded model triggers the load instead of failing with
+// the engine's 404. Same semantics as Service.AutoLoad.
+func (a API) AutoLoad(modelID string) AutoLoadResult {
+	reason, retry := a.svc.AutoLoad(modelID)
+	return AutoLoadResult{Served: reason == "", Retry: retry, Reason: reason}
+}
+
+func boolSetting(on bool) string {
+	if on {
+		return "1"
+	}
+	return ""
+}
+
+// LogRequests reports whether the Logs view shows the captured /v1/*
+// requests (setting log_requests).
+func (a API) LogRequests() bool {
+	st, err := a.store()
+	if err != nil {
+		return false
+	}
+	v, _ := st.GetSetting("log_requests")
+	return v == "1"
+}
+
+// SetLogRequests persists the toggle — app-side display only, the router
+// keeps capturing regardless.
+func (a API) SetLogRequests(on bool) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	return st.SetSetting("log_requests", boolSetting(on))
+}
+
+// LogRequestBodies reports whether the router captures request/response
+// bodies in the ring (setting log_request_bodies).
+func (a API) LogRequestBodies() bool {
+	st, err := a.store()
+	if err != nil {
+		return false
+	}
+	v, _ := st.GetSetting("log_request_bodies")
+	return v == "1"
+}
+
+// SetLogRequestBodies persists the toggle and syncs the router so it starts
+// (or stops) capturing bodies within a second, no restart needed.
+func (a API) SetLogRequestBodies(on bool) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	if err := st.SetSetting("log_request_bodies", boolSetting(on)); err != nil {
+		return err
+	}
+	a.svc.syncRouter()
+	return nil
+}
+
+// routerRequest calls one /logs/* endpoint on the router with the API key.
+func (a API) routerRequest(method, path string) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	base := fmt.Sprintf("http://127.0.0.1:%d", apiPort(st))
+	req, err := http.NewRequest(method, base+path, nil)
+	if err != nil {
+		return err
+	}
+	if key, _ := st.GetSetting("api_key"); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("router returned %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// APIRequests polls the router's /v1/* request ring (oldest first). An
+// unreachable router is an error — the Logs view keeps what it has.
+func (a API) APIRequests() ([]RequestRecord, error) {
+	st, err := a.store()
+	if err != nil {
+		return nil, err
+	}
+	base := fmt.Sprintf("http://127.0.0.1:%d", apiPort(st))
+	req, err := http.NewRequest(http.MethodGet, base+"/logs/requests", nil)
+	if err != nil {
+		return nil, err
+	}
+	if key, _ := st.GetSetting("api_key"); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("router returned %d", resp.StatusCode)
+	}
+	var out []RequestRecord
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ClearAPIRequests empties the router's request ring.
+func (a API) ClearAPIRequests() error {
+	return a.routerRequest(http.MethodPost, "/logs/requests/clear")
+}
+
 // UnloadResidentModel frees one mlx-serve resident model. With limit 1 it
 // performs the normal full process unload.
 func (a API) UnloadResidentModel(modelID string) (string, error) {
@@ -2099,9 +2246,14 @@ func (a API) SetAPIPort(port int) error {
 	if st == nil {
 		return fmt.Errorf("store not ready")
 	}
+	if port <= 0 {
+		port = 8080
+	}
+	old := apiPort(st)
 	if err := st.SetSetting("api_port", fmt.Sprintf("%d", port)); err != nil {
 		return err
 	}
+	a.svc.logs.Push("app", fmt.Sprintf("API port changed: %d → %d", old, port))
 	a.svc.syncRouter()
 	return nil
 }

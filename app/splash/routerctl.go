@@ -95,6 +95,9 @@ func (rc *RouterCtl) State() routerstate.State {
 	out.Port = apiPort(st)
 	out.UIPort = uiPort(st)
 	out.DevURL = devURL(st)
+	if v, _ := st.GetSetting("log_request_bodies"); v == "1" {
+		out.CaptureBodies = true
+	}
 	var ifaces []Iface
 	if raw, _ := st.GetSetting("api_interfaces"); raw != "" {
 		_ = json.Unmarshal([]byte(raw), &ifaces)
@@ -162,15 +165,17 @@ func (rc *RouterCtl) Sync() {
 }
 
 // EnsureRunning adopts a router left by a previous session or spawns a
-// fresh one, then syncs the state. Missing binary: logged, not fatal —
-// the app keeps running (the API port simply has no listener).
+// fresh one (by re-executing this binary with --splashrouter), then syncs
+// the state. Spawn failures are logged, not fatal — the app keeps running
+// (the API port simply has no listener).
 func (rc *RouterCtl) EnsureRunning() {
 	rc.Sync()
 	rc.mu.Lock()
 	rc.lastEnsure = time.Now()
 	rc.mu.Unlock()
 	if rc.adoptExisting() {
-		rc.pushLog("router: adopted the router left by a previous session")
+		rc.pushLog(fmt.Sprintf("router: adopted the router left by a previous session — API on port %d",
+			rc.State().Port))
 		return
 	}
 	rc.spawn()
@@ -217,18 +222,20 @@ func (rc *RouterCtl) EnsurePeriodic() {
 	rc.spawn()
 }
 
-// spawn starts a fresh router daemon (detached, own process group). Its
-// output goes to <DataDir>/router.log instead of the app's pipes: the
-// daemon outlives the app, and inheriting a dead pipe would lose (or, on
-// a full write error, take down) its logs.
+// spawn starts a fresh router daemon (detached, own process group) by
+// re-executing this same binary with --splashrouter: the daemon code ships
+// inside the app (package routerd), so the spawn works from any working
+// directory — a production .app bundle has no bin/ next to it. Its output
+// goes to <DataDir>/router.log instead of the app's pipes: the daemon
+// outlives the app, and inheriting a dead pipe would lose (or, on a
+// full write error, take down) its logs.
 func (rc *RouterCtl) spawn() {
-	bin, err := rc.resolveBin()
+	self, err := os.Executable()
 	if err != nil {
-		rc.pushLog("router: " + err.Error() +
-			" — build it with `go build -o bin/splashrouter ./cmd/splashrouter`")
+		rc.pushLog("router: spawn failed: " + err.Error())
 		return
 	}
-	cmd := exec.Command(bin, "-state", routerstate.Path())
+	cmd := exec.Command(self, "--splashrouter", "-state", routerstate.Path())
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if f, err := os.OpenFile(filepath.Join(store.DataDir(), "router.log"),
 		os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
@@ -244,7 +251,8 @@ func (rc *RouterCtl) spawn() {
 	rc.mu.Lock()
 	rc.cmd, rc.owned, rc.done = cmd, true, done
 	rc.mu.Unlock()
-	rc.pushLog("router: started " + bin + " (pid " + strconv.Itoa(cmd.Process.Pid) + ")")
+	rc.pushLog(fmt.Sprintf("router: started (pid %d) — API on port %d",
+		cmd.Process.Pid, rc.State().Port))
 }
 
 // StopIfIdle applies the quit rule: with no engine running, the router
@@ -281,35 +289,6 @@ func (rc *RouterCtl) adoptExisting() bool {
 	}
 	defer resp.Body.Close()
 	return resp.Header.Get("X-Splashrouter") == "splashrouter"
-}
-
-// resolveBin finds the router binary: the router_path setting, then
-// ./bin/splashrouter under the working dir, then <DataDir>/bin, then PATH.
-func (rc *RouterCtl) resolveBin() (string, error) {
-	s := rc.svc
-	s.mu.RLock()
-	st := s.st
-	s.mu.RUnlock()
-	if st != nil {
-		if p, _ := st.GetSetting("router_path"); p != "" {
-			if _, err := os.Stat(p); err == nil {
-				return p, nil
-			}
-		}
-	}
-	cwd, _ := os.Getwd()
-	for _, cand := range []string{
-		filepath.Join(cwd, "bin", "splashrouter"),
-		filepath.Join(store.DataDir(), "bin", "splashrouter"),
-	} {
-		if _, err := os.Stat(cand); err == nil {
-			return cand, nil
-		}
-	}
-	if p, err := exec.LookPath("splashrouter"); err == nil {
-		return p, nil
-	}
-	return "", fmt.Errorf("splashrouter binary not found")
 }
 
 func (rc *RouterCtl) pushLog(line string) {
