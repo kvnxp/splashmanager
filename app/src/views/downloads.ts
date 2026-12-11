@@ -405,11 +405,19 @@ function quantOf(label: string): string {
 
 // weightGroups splits repo files into auxiliary files and weight groups
 // (same base name across shards/quant variants download together).
-function weightGroups(files: ProviderFile[]): { aux: ProviderFile[]; groups: { key: string; label: string; files: ProviderFile[] }[] } {
+function weightGroups(files: ProviderFile[]): { aux: ProviderFile[]; optional: ProviderFile[]; groups: { key: string; label: string; files: ProviderFile[] }[] } {
   const aux: ProviderFile[] = [];
+  const optional: ProviderFile[] = [];
   const byKey = new Map<string, ProviderFile[]>();
   for (const f of files) {
     if (!WEIGHT_RE.test(f.Path)) { aux.push(f); continue; }
+    const lower = f.Path.toLowerCase();
+    if (lower.includes("engram") || lower.includes("ngram") ||
+        lower.includes("dflash") || lower.includes("dspark") ||
+        lower.includes("mmproj") || lower.includes("imatrix")) {
+      optional.push(f);
+      continue;
+    }
     const base = f.Path.split("/").pop() ?? f.Path;
     let key = base.replace(SHARD_RE, "").replace(/\.(gguf|safetensors)$/i, "");
     // the key keeps the quant: each quantization is its own group (shards of one quant stay together)
@@ -421,7 +429,7 @@ function weightGroups(files: ProviderFile[]): { aux: ProviderFile[]; groups: { k
     label: (fs[0]?.Path.split("/").pop() ?? key).replace(SHARD_RE, "").replace(/\.(gguf|safetensors)$/i, ""),
     files: fs,
   }));
-  return { aux, groups };
+  return { aux, optional, groups };
 }
 
 // preferredGroup picks the "recommended" weight group: the first whose
@@ -635,9 +643,17 @@ export function openRepoDetail(tab: TabID, repo: string, revisionArg = "", quant
   // weight groups: same base name across shards/quant variants
   const weightGroups = (fs: ProviderFile[]) => {
     const aux: ProviderFile[] = [];
+    const optional: ProviderFile[] = [];
     const byKey = new Map<string, ProviderFile[]>();
     for (const f of fs) {
       if (!/\.(gguf|safetensors)$/i.test(f.Path)) { aux.push(f); continue; }
+      const lower = f.Path.toLowerCase();
+      if (lower.includes("engram") || lower.includes("ngram") ||
+          lower.includes("dflash") || lower.includes("dspark") ||
+          lower.includes("mmproj") || lower.includes("imatrix")) {
+        optional.push(f);
+        continue;
+      }
       const base = f.Path.split("/").pop() ?? f.Path;
       let key = base.replace(/-(\d{5}-of-\d{5}|\d+-of-\d+)\.(gguf|safetensors)$/i, "").replace(/\.(gguf|safetensors)$/i, "");
       // the key keeps the quant: each quantization is its own group
@@ -649,7 +665,7 @@ export function openRepoDetail(tab: TabID, repo: string, revisionArg = "", quant
       label: (fs2[0]?.Path.split("/").pop() ?? key).replace(/-(\d{5}-of-\d{5}|\d+-of-\d+)\.(gguf|safetensors)$/i, "").replace(/\.(gguf|safetensors)$/i, ""),
       files: fs2,
     }));
-    return { aux, groups };
+    return { aux, optional, groups };
   };
   const preferredGroup = (groups: { key: string; files: ProviderFile[] }[]) => {
     for (const re of [/q4_k_m/i, /q6_k/i, /q5_k_m/i, /q4_0/i, /q8_0/i]) {
@@ -673,12 +689,12 @@ export function openRepoDetail(tab: TabID, repo: string, revisionArg = "", quant
     // subtitle: size badge (+params/task/tags/features when the card is in)
     subtitle.replaceChildren();
     if (card && card.params) subtitle.append(badge(card.params, "parameters"));
-    subtitle.append(badge(bytes(files.reduce((a, f) => a + f.Size, 0)), "full repo at this revision"));
+    if (!quantArg) subtitle.append(badge(bytes(files.reduce((a, f) => a + f.Size, 0)), "full repo at this revision"));
     if (card && card.pipeline) subtitle.append(badge(card.pipeline, "task"));
     for (const t of (card?.tags ?? []).slice(0, 5)) subtitle.append(badge(t));
     for (const f of card?.features ?? []) subtitle.append(badge(f, "", "ok"));
 
-    const { aux, groups } = weightGroups(files);
+    const { aux, optional, groups } = weightGroups(files);
     const addFiles = (fs: ProviderFile[], on: boolean) => {
       for (const f of fs) { if (on) chosen.add(f.Path); else chosen.delete(f.Path); }
     };
@@ -698,10 +714,11 @@ export function openRepoDetail(tab: TabID, repo: string, revisionArg = "", quant
     const recommendedPaths = new Set(recommended?.files.map((f) => f.Path) ?? []);
     const fileRows = files.map((f) => {
       const isAux = aux.some((item) => item.Path === f.Path);
+      const isOptional = optional.some((item) => item.Path === f.Path);
       const selected = chosen.has(f.Path);
       const status = h("span", {
         class: `download-file-status${isAux ? " included" : ""}`,
-      }, isAux ? "Required" : selected ? "Selected" : "");
+      }, isAux ? "Required" : isOptional ? "Optional" : selected ? "Selected" : "");
       const row = h("label", { class: `download-file-row${selected ? " selected" : ""}` },
         h("input", {
           type: "checkbox",
