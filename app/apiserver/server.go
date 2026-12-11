@@ -72,10 +72,12 @@ func (s *Server) RPC() *RPC { return s.rpc }
 // Publish fans an event to web-UI clients (splashState, logLine, ...).
 func (s *Server) Publish(name string, payload any) { s.hub.Publish(name, payload) }
 
-// Config reads the settings table.
+// Config reads the settings table. The relay serves the web UI, the RPC
+// bridge and the load-on-demand proxy on ui_port (default 8090); the
+// public API port (api_port) belongs to the standalone splashrouter.
 func (s *Server) Config() Config {
-	portS, _ := s.st.GetSetting("api_port")
-	port := 8080
+	portS, _ := s.st.GetSetting("ui_port")
+	port := 8090
 	fmt.Sscanf(portS, "%d", &port)
 	key, _ := s.st.GetSetting("api_key")
 	bind, _ := s.st.GetSetting("api_bind")

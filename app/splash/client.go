@@ -332,6 +332,10 @@ type Service struct {
 	autoMu sync.Mutex
 	autoID string // model id whose on-demand load is in flight, "" when idle
 
+	// routerSync rewrites the standalone router's state file immediately
+	// (set by main via SetRouterSync; the 2 s poll loop covers the rest).
+	routerSync func()
+
 	dlm *DownloadManager
 	// authKey is the engine --api-key (llama.cpp); the client re-applies
 	// it on every base change
@@ -419,6 +423,24 @@ func (s *Service) SetRelay(r *apiserver.Server) error {
 
 // RelayBase returns the Splash base URL the relay proxies to.
 func (s *Service) RelayBase() string { return s.client.base }
+
+// SetRouterSync registers the hook that rewrites the standalone router's
+// state file right after an API setting changes.
+func (s *Service) SetRouterSync(fn func()) {
+	s.mu.Lock()
+	s.routerSync = fn
+	s.mu.Unlock()
+}
+
+// syncRouter runs the router-sync hook if one is registered.
+func (s *Service) syncRouter() {
+	s.mu.RLock()
+	fn := s.routerSync
+	s.mu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
 
 // SetBase points the client at another Splash server URL (no persist).
 func (s *Service) SetBase(base string) {
@@ -735,7 +757,11 @@ func (a API) AddInterface(ip, name string) error {
 	if err := st.SetSetting("api_interfaces", string(raw)); err != nil {
 		return err
 	}
-	return srv.Start(srv.Config())
+	if err := srv.Start(srv.Config()); err != nil {
+		return err
+	}
+	a.svc.syncRouter()
+	return nil
 }
 
 // RemoveInterface drops an added interface and restarts the listeners.
@@ -757,7 +783,11 @@ func (a API) RemoveInterface(ip string) error {
 	if err := st.SetSetting("api_interfaces", string(raw)); err != nil {
 		return err
 	}
-	return srv.Start(srv.Config())
+	if err := srv.Start(srv.Config()); err != nil {
+		return err
+	}
+	a.svc.syncRouter()
+	return nil
 }
 
 // ListInterfaces returns the machine's interfaces with their IPs (for the
@@ -1993,7 +2023,8 @@ func (a API) SetOverride(modelID string, flags map[string]any) error {
 	return st.SetOverride(store.Override{ModelID: modelID, Flags: flags})
 }
 
-// APIConfig returns the embedded relay's settings.
+// APIConfig returns the public API settings: api_port belongs to the
+// standalone router, api_key authenticates both it and the relay.
 func (a API) APIConfig() (store.APIConfig, error) {
 	a.svc.mu.RLock()
 	srv, st := a.svc.relay, a.svc.st
@@ -2001,11 +2032,12 @@ func (a API) APIConfig() (store.APIConfig, error) {
 	if st == nil || srv == nil {
 		return store.APIConfig{}, fmt.Errorf("api server not ready")
 	}
-	cfg := srv.Config()
-	return store.APIConfig{Port: cfg.Port, HasKey: cfg.APIKey != "", Key: cfg.APIKey}, nil
+	key, _ := st.GetSetting("api_key")
+	return store.APIConfig{Port: apiPort(st), HasKey: key != "", Key: key}, nil
 }
 
-// SetAPIKey sets (or clears, empty) the relay's Bearer key and applies it.
+// SetAPIKey sets (or clears, empty) the Bearer key and applies it to the
+// relay and the router.
 func (a API) SetAPIKey(key string) error {
 	a.svc.mu.RLock()
 	srv, st := a.svc.relay, a.svc.st
@@ -2016,21 +2048,27 @@ func (a API) SetAPIKey(key string) error {
 	if err := st.SetSetting("api_key", key); err != nil {
 		return err
 	}
-	return srv.Start(srv.Config())
+	if err := srv.Start(srv.Config()); err != nil {
+		return err
+	}
+	a.svc.syncRouter()
+	return nil
 }
 
-// SetAPIPort changes the relay port (0 = default) and restarts the listener.
+// SetAPIPort changes the router's public API port (0 = default 8080) and
+// rewrites the router state so it rebinds. The relay stays on ui_port.
 func (a API) SetAPIPort(port int) error {
 	a.svc.mu.RLock()
-	srv, st := a.svc.relay, a.svc.st
+	st := a.svc.st
 	a.svc.mu.RUnlock()
-	if st == nil || srv == nil {
-		return fmt.Errorf("api server not ready")
+	if st == nil {
+		return fmt.Errorf("store not ready")
 	}
 	if err := st.SetSetting("api_port", fmt.Sprintf("%d", port)); err != nil {
 		return err
 	}
-	return srv.Start(srv.Config())
+	a.svc.syncRouter()
+	return nil
 }
 
 // poll runs one probe and updates the snapshot.

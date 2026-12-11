@@ -487,7 +487,10 @@ export interface TestResult {
  * Service and is not bound.
  */
 export const API = {
-  /** APIConfig returns the embedded relay's settings. */
+  /**
+   * APIConfig returns the public API settings: api_port belongs to the
+   * standalone router, api_key authenticates both it and the relay.
+   */
   apiConfig: bind<[], APIConfig>("API.APIConfig", () => []),
   /** AddCustomLlamaRunner imports a custom llama.cpp build and registers it. */
   addCustomLlamaRunner: bind<[string, string], CustomLlamaRunner>("API.AddCustomLlamaRunner", (tag: string, source: string) => [tag, source]),
@@ -892,9 +895,15 @@ export const API = {
    * is loopback, no-op otherwise).
    */
   setAPIBind: bind<[string], void>("API.SetAPIBind", (bind_: string) => [bind_]),
-  /** SetAPIKey sets (or clears, empty) the relay's Bearer key and applies it. */
+  /**
+   * SetAPIKey sets (or clears, empty) the Bearer key and applies it to the
+   * relay and the router.
+   */
   setAPIKey: bind<[string], void>("API.SetAPIKey", (key: string) => [key]),
-  /** SetAPIPort changes the relay port (0 = default) and restarts the listener. */
+  /**
+   * SetAPIPort changes the router's public API port (0 = default 8080) and
+   * rewrites the router state so it rebinds. The relay stays on ui_port.
+   */
   setAPIPort: bind<[number], void>("API.SetAPIPort", (port: number) => [port]),
   /** SetAutoUpdateEngine persists whether auto-update checks run on startup. */
   setAutoUpdateEngine: bind<[boolean], void>("API.SetAutoUpdateEngine", (on: boolean) => [on]),

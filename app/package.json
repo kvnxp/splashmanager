@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "mygo dev",
+    "dev": "mkdir -p bin && go build -o bin/splashrouter ./cmd/splashrouter && mygo dev",
     "dev:ios": "mygo dev -platform ios",
     "dev:android": "mygo dev -platform android",
     "build": "mygo build",

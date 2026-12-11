@@ -4,3 +4,6 @@
 engine/mlx-serve/
 *.heapsnapshot
 start.sh
+
+# Build artifacts
+app/bin/

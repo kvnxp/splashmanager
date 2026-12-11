@@ -87,6 +87,31 @@ func main() {
 	if err := svc.SetRelay(relay); err != nil {
 		log.Println("api relay:", err) // app still runs; UI shows the error
 	}
+	// The standalone router owns the public API port and survives quit while
+	// an engine is active. Sync it from the poll loop; stop it on quit when
+	// no engine is running. A dedicated ticker re-spawns it if it dies
+	// mid-session (independent of engine ticks, which stop when no engine
+	// runs — exactly when the router must still serve).
+	routerCtl := splash.NewRouterCtl(svc, logs.Push)
+	routerCtl.EnsureRunning()
+	svc.SetRouterSync(routerCtl.Sync)
+	go func() {
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		for range t.C {
+			routerCtl.EnsurePeriodic()
+		}
+	}()
+	// Self-heal: the router is a detached daemon, but if it dies mid-session
+	// (crash, external kill) the API port must not stay dead. A dedicated
+	// ticker runs even when the engine is idle (no poll ticks).
+	go func() {
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		for range t.C {
+			routerCtl.EnsurePeriodic()
+		}
+	}()
 	mygo.Bind(svc.API())
 
 	// First scan of the configured folders (models upsert into the registry
@@ -246,6 +271,7 @@ func main() {
 		go func() {
 			for st := range tick {
 				relay.Publish("splashState", st) // web-UI clients
+				routerCtl.Sync()                 // keep the router state fresh
 				// menu-bar status line (in-memory calls, no network)
 				if modelSync != nil {
 					modelSync(st)
@@ -291,8 +317,11 @@ func main() {
 		// OnBeforeQuit also runs when macOS is shutting down. Mark the app as
 		// quitting before the window's OnClose handler runs, otherwise the
 		// menu-bar window can cancel the system's quit request. Do not unload:
-		// the engine is independent and must remain in the background.
+		// the engine is independent and must remain in the background. The
+		// router follows the same rule: it stays while the engine lives and
+		// is killed here only when no engine is running.
 		quitting = true
+		routerCtl.StopIfIdle()
 	})
 	mygo.App.OnQuitCanceled(func() {
 		quitting = false
