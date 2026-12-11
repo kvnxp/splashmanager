@@ -5,7 +5,8 @@
 // Routes:
 //
 //	GET  /            → the Vite dev server when it runs (HTML responses get
-//	                    the browser bridge shim injected), else 404
+//	                    the browser bridge shim injected), else the relay's
+//	                    built UI (production)
 //	GET  /health      → liveness (answers even with no engine)
 //	GET  /ready       → the managed engine's readiness
 //	GET  /models,
@@ -380,18 +381,12 @@ func (r *Router) ready(w http.ResponseWriter, rec *http.Request) {
 // paths stream to the engine (generation bodies get the model's profile
 // injected); every other path is web — proxied to the Vite dev server when
 // it runs (whole site: pages, assets, HMR, with the browser shim injected
-// into HTML), 404 otherwise. With no engine the API answers the same
-// 503 model_not_served the embedded relay uses.
+// into HTML), else to the relay's built UI (production). With no engine the
+// API answers the same 503 model_not_served the embedded relay uses.
 func (r *Router) handle(w http.ResponseWriter, rec *http.Request) {
 	p := rec.URL.Path
 	if isBridgePath(p) {
-		r.mu.Lock()
-		uiPort := r.st.UIPort
-		r.mu.Unlock()
-		if uiPort == 0 {
-			uiPort = 8090
-		}
-		proxyTo(fmt.Sprintf("http://127.0.0.1:%d", uiPort), "relay unavailable")(w, rec)
+		proxyTo(r.relayBase(), "relay unavailable")(w, rec)
 		return
 	}
 	if !isAPIPath(p) {
@@ -402,7 +397,8 @@ func (r *Router) handle(w http.ResponseWriter, rec *http.Request) {
 			proxyDev(dev)(w, rec)
 			return
 		}
-		http.NotFound(w, rec)
+		// No dev server: the relay serves the built UI (production).
+		proxyTo(r.relayBase(), "relay unavailable")(w, rec)
 		return
 	}
 	r.mu.Lock()
@@ -448,6 +444,19 @@ func (r *Router) devReachable() bool {
 	r.devOK, r.devSince = ok, time.Now()
 	r.devMu.Unlock()
 	return ok
+}
+
+// relayBase returns the embedded relay's loopback URL: the bridge target and
+// the web fallback for when no Vite dev server runs (the relay serves the
+// built frontend in production).
+func (r *Router) relayBase() string {
+	r.mu.Lock()
+	uiPort := r.st.UIPort
+	r.mu.Unlock()
+	if uiPort == 0 {
+		uiPort = 8090
+	}
+	return fmt.Sprintf("http://127.0.0.1:%d", uiPort)
 }
 
 // generation paths whose JSON bodies get the model's profile injected.
