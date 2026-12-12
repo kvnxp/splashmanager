@@ -37,6 +37,43 @@ export interface AutoLoadResult {
   reason: string;
 }
 
+/**
+ * BenchmarkRequest is one configurable benchmark test: phase "prefill"
+ * (the prompt is processed, no output budget) or "decode" (the prompt is
+ * processed and up to MaxTokens are generated at Temperature).
+ * ID identifies the saved benchmark (the UI keeps a list of these).
+ */
+export interface BenchmarkRequest {
+  /** client-chosen id for saved benchmarks */
+  id: string;
+  /** "prefill" | "decode" */
+  phase: string;
+  prompt: string;
+  /** decode only: max new tokens (0 → 64) */
+  max_tokens: number;
+  /** decode only: (0 → 0.7) */
+  temperature: number;
+}
+
+/**
+ * BenchmarkResult is one benchmark test's outcome: how many prompt tokens
+ * were processed, how many tokens were generated (decode only), the
+ * wall time and tok/s over prompt + generated tokens.
+ */
+export interface BenchmarkResult {
+  /** the request's id, for result → benchmark matching */
+  id: string;
+  phase: string;
+  /** the engine-side model id used */
+  model: string;
+  prompt_tokens: number;
+  generated_tokens: number;
+  tok_s: number;
+  ms: number;
+  text: string;
+  err: string;
+}
+
 /** CacheStats describes app-managed disk cache usage. */
 export interface CacheStats {
   files: number;
@@ -557,6 +594,12 @@ export const API = {
   /** AutoUpdateEngine reports whether auto-update checks run on startup. */
   autoUpdateEngine: bind<[], boolean>("API.AutoUpdateEngine", () => []),
   /**
+   * Benchmark runs the given tests against the served model. Prefill and
+   * decode tests may be mixed and run together (in parallel, results in
+   * request order).
+   */
+  benchmark: bind<[BenchmarkRequest[]], BenchmarkResult[]>("API.Benchmark", (reqs: BenchmarkRequest[]) => [reqs]),
+  /**
    * BrowseArchive opens the native file picker for a Splash release archive
    * and installs the picked one, returning its version.
    */
@@ -748,6 +791,11 @@ export const API = {
   latestLlamaCppVersion: bind<[], string>("API.LatestLlamaCppVersion", () => []),
   /** LaunchOptions returns the general launch options (Settings → General). */
   launchOptions: bind<[], Record<string, string>>("API.LaunchOptions", () => []),
+  /**
+   * ListBenchmarks returns the saved benchmark definitions (the list the
+   * UI keeps; empty when none are saved).
+   */
+  listBenchmarks: bind<[], BenchmarkRequest[]>("API.ListBenchmarks", () => []),
   /**
    * ListHFModels returns one page of HuggingFace models (50 rows), searched
    * by name, optionally filtered to a format tag (gguf/mlx, the way the
@@ -944,6 +992,8 @@ export const API = {
   retryDownload: bind<[string], void>("API.RetryDownload", (id: string) => [id]),
   /** RevealPath shows a file in Finder (macOS open -R). */
   revealPath: bind<[string], void>("API.RevealPath", (path: string) => [path]),
+  /** SaveBenchmarks replaces the saved benchmark definitions. */
+  saveBenchmarks: bind<[BenchmarkRequest[]], void>("API.SaveBenchmarks", (reqs: BenchmarkRequest[]) => [reqs]),
   /** SaveLaunchOptions persists the general launch options. */
   saveLaunchOptions: bind<[Record<string, string>], void>("API.SaveLaunchOptions", (opts: Record<string, string>) => [opts]),
   /** SaveProfile inserts or updates a profile. */

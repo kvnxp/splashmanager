@@ -17,6 +17,7 @@ import { ModelsView, openModelSettings } from "./views/models";
 import { DownloadView } from "./views/downloads";
 import { ProfilesView } from "./views/profiles";
 import { SessionsView } from "./views/sessions";
+import { BenchmarkView } from "./views/benchmark";
 import { LogsView } from "./views/logs";
 import { IntegrationsView } from "./views/integrations";
 import { SettingsView, type SettingsSection } from "./views/settings";
@@ -40,11 +41,12 @@ const ICONS: Record<string, string> = {
   logs: '<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5 6h6M5 8.5h6M5 11h3.5"/>',
   integrations: '<path d="M6.5 9.5 3 6.5a2.2 2.2 0 0 1 3-3l3 3.2M9.5 6.5 13 9.5a2.2 2.2 0 0 1-3 3l-3-3.2"/>',
   settings: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4-1.4"/>',
+  benchmark: '<path d="M8 1.5 13 4v4c0 3.5-2.5 6.5-5 8.5-2.5-2-5-5-5-8.5V4Z"/><path d="M8 6v5"/>',
   exit: '<path d="M9 2.5H3.5v11H9"/><path d="M10 5.5 12.5 8 10 10.5"/><path d="M12.5 8H6"/>',
 };
 
 const GROUPS: { label: string; items: { id: string; label: string; view: () => HTMLElement }[] }[] = [
-  { label: "Server", items: [{ id: "dashboard", label: "Dashboard", view: () => DashboardView() }] },
+  { label: "Server", items: [{ id: "dashboard", label: "Dashboard", view: () => DashboardView() }, { id: "benchmark", label: "Benchmark", view: () => BenchmarkView() }] },
   { label: "Models", items: [{ id: "models", label: "Models", view: () => ModelsView() }, { id: "downloads", label: "Download", view: () => DownloadView() }, { id: "sessions", label: "Sessions", view: () => SessionsView() }, { id: "profiles", label: "Profiles", view: () => ProfilesView() }] },
   {
     label: "App",

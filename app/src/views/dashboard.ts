@@ -26,11 +26,6 @@ function header(s: DashState) {
         }
       },
     }, "Unload model") : null,
-    h("button", {
-      class: "btn", title: "Send one short test completion to the served model",
-      disabled: !s.model,
-      onclick: () => testPromptModal(s.model || "—"),
-    }, "Test prompt"),
     s.online ? h("span", { class: "updated-at muted" }, `updated ${new Date().toTimeString().slice(0, 8)}`) : null,
     StatusDot(s.online), s.online ? Badge("online", "ok") : Badge("offline", "error"));
   if (s.error) right.append(h("span", { class: "muted", title: s.error }, "⚠"));
@@ -381,40 +376,6 @@ function llamaSections(m: LlamaMetrics | null, loading: boolean, llamaReq: Llama
         `${num(m.prompt_tokens_cached_total)} / ${num(cacheTotal)} tokens`),
     ], "diamond"),
   ];
-}
-
-// testPromptModal: one short chat round trip against the served model —
-// a smoke test for drafts, vision, flags and settings without leaving
-// the app. The engine's reply lands with tokens and tok/s.
-function testPromptModal(model: string) {
-  const ta = h("textarea", { class: "input", style: "width:100%;min-height:5.5rem;resize:vertical" }, "Explain why the sky is blue in one sentence.") as HTMLTextAreaElement;
-  const out = h("div", { class: "muted", style: "font-size:0.8rem;margin-top:10px;white-space:pre-wrap;min-height:1rem" }, "");
-  const send = h("button", { class: "btn btn-primary" }) as HTMLButtonElement;
-  send.onclick = async () => {
-    send.disabled = true;
-    out.textContent = "Thinking…";
-    out.style.color = "";
-    try {
-      const r = await API.testPrompt(ta.value.trim());
-      out.style.color = "";
-      out.textContent = `${r.text}\n\n${r.model} · ${r.tokens} tok · ${r.tok_s.toFixed(1)} tok/s · ${(r.ms / 1000).toFixed(1)} s`;
-    } catch (e) {
-      out.style.color = "var(--error, #c0392b)";
-      out.textContent = String(e);
-    } finally {
-      send.disabled = false;
-    }
-  };
-  send.textContent = "Send";
-  const body = h("div", {},
-    h("p", { class: "muted", style: "margin-top:0" }, `One short completion (max 64 tok, temp 0.7) against the served model — ${model}.`),
-    ta,
-    h("div", { class: "row", style: "margin-top:10px" }, send),
-    out,
-  );
-  const m = Modal("Test prompt", body);
-  openModal(m);
-  ta.focus();
 }
 
 function confirmClearCache(stats: CacheStats): Promise<boolean> {
