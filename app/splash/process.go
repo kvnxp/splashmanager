@@ -70,9 +70,12 @@ type ProcessManager struct {
 	pendOvr      map[string]any // per-model flags of the pending load
 	pendGL       map[string]string
 	pendPort     int
-	stopSeq      int              // bumped by stop(); guards the fallback handoff
-	offlineTicks int              // consecutive poll ticks the ready engine did not answer
-	residents    map[string]int64 // mlx-serve resident model IDs → last-used Unix milli
+	stopSeq         int             // bumped by stop(); guards the fallback handoff
+	warmGen         int             // bumped by startChain(); ties the stall watch to one attempt
+	warmStall       *warmStallState // the running attempt's warmup-stall watch
+	stallRetries    int             // warmup-stall retries of the current load (reset on a fresh load)
+	offlineTicks    int             // consecutive poll ticks the ready engine did not answer
+	residents       map[string]int64 // mlx-serve resident model IDs → last-used Unix milli
 }
 
 // LoadProgress is the engine load's progress, parsed from its log lines.
@@ -365,6 +368,39 @@ func parseWarmSteps(line string) (int, int, bool) {
 	return n, m, err1 == nil && err2 == nil
 }
 
+// warmStallWindow is how long the warmup may stay on the same step before
+// the app kills the attempt and retries it: the memory governor denies
+// reservations while the host has no headroom, and the warmup step waits
+// for them — a cold shader compile can take minutes, so the window is
+// generous (the user's stall showed 50+ s without moving).
+var warmStallWindow = 3 * time.Minute
+
+// maxWarmStallRetries bounds the automatic retries of one load: after the
+// engine has stalled this many times mid-warmup, the load fails for real
+// (the user's unload → load stays the manual remedy).
+const maxWarmStallRetries = 2
+
+// warmStallTick is the watch's check interval (tests shorten it).
+var warmStallTick = 10 * time.Second
+
+// warmStallRetryDelay lets the stalled engine's port and memory settle
+// before the retry launches (tests shorten it).
+var warmStallRetryDelay = 2 * time.Second
+
+// warmStallState is one attempt's warmup-stall watch. A goroutine started
+// with the attempt checks, every 10 s, whether the warmup step counter has
+// moved; when it has not for warmStallWindow, it asks the manager to retry
+// the load. The generation ties the watch to its attempt: a new load, a
+// stop, or a retry invalidates it and it stands down.
+type warmStallState struct {
+	gen      int
+	modelID  string
+	lastStep int       // warmN at the last observed change
+	lastMove time.Time
+	kill     bool          // the watch killed the attempt: run() must not restart it
+	done     chan struct{} // closed when the watch stops (retry fired, or superseded)
+}
+
 // LoadModel (re)starts the server with the model id from the registry.
 // Restart-on-failure with backoff, up to 2 consecutive failures before
 // giving up (the docs' quarantine pattern, simplified).
@@ -387,7 +423,14 @@ func (p *ProcessManager) LoadModelWith(modelID string, choice LoadChoice) error 
 func (p *ProcessManager) load(modelID string, choice *LoadChoice) error {
 	p.opMu.Lock()
 	defer p.opMu.Unlock()
+	return p.loadLocked(modelID, choice, false)
+}
 
+// loadLocked is load()'s body; opMu must be held by the caller (the
+// warmup-stall retry calls it under the same lock it already holds).
+// retry marks a warmup-stall retry: the stall-retry counter survives it;
+// a fresh load resets it.
+func (p *ProcessManager) loadLocked(modelID string, choice *LoadChoice, retry bool) error {
 	m, err := p.modelByID(modelID)
 	if err != nil {
 		return err
@@ -504,6 +547,11 @@ func (p *ProcessManager) load(modelID string, choice *LoadChoice) error {
 	}
 	p.chain = chain
 	p.tried = nil
+	if !retry {
+		// a fresh load starts the stall-retry budget over; a warmup-stall
+		// retry keeps its count so the retries stay bounded
+		p.stallRetries = 0
+	}
 	p.curKind = ""
 	p.pendPath = m.Path
 	p.pendFormat = m.Format
@@ -594,7 +642,20 @@ func (p *ProcessManager) launchPlan(kind EngineKind, plan EngineLaunch, modelID,
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cmd, p.cancel, p.quit = nil, cancel, make(chan struct{})
 	quit := p.quit
+	// the warmup-stall watch belongs to this attempt: the generation ties
+	// it to the state it reads, and a superseded watch stands down on its own
+	p.warmGen++
+	p.warmStall = &warmStallState{
+		gen:      p.warmGen,
+		modelID:  modelID,
+		lastStep: 0,
+		lastMove: time.Now(),
+		done:     make(chan struct{}),
+	}
+	watch := p.warmStall
 	p.mu.Unlock()
+
+	go p.watchWarmStall(watch, quit)
 
 	if p.st != nil {
 		_ = p.st.SetSetting("engine_model", modelID)
@@ -604,6 +665,103 @@ func (p *ProcessManager) launchPlan(kind EngineKind, plan EngineLaunch, modelID,
 	go p.run(plan.Bin, plan.Args, plan.Env, deadCh, ctx, quit)
 	if kind == EngineMLXServe {
 		go p.loadMLXModel(ctx, quit, modelID, modelPath, port, seq)
+	}
+}
+
+// watchWarmStall guards one attempt's warmup: while it has not reached
+// ready, it checks every 10 s whether the warmup step counter (warmN of
+// warmM, fed from the engine's "Warming up · N of M steps" lines) has
+// moved. A step that has not moved for warmStallWindow — the memory
+// governor denying reservations while the host has no headroom — kills the
+// attempt and retries the same load, up to maxWarmStallRetries times; past
+// that the load is left to fail for real (the user's unload → load stays
+// the manual remedy). The watch stands down on quit, on a superseded
+// generation, and once the attempt is ready.
+func (p *ProcessManager) watchWarmStall(w *warmStallState, quit chan struct{}) {
+	t := time.NewTicker(warmStallTick)
+	defer t.Stop()
+	for {
+		select {
+		case <-quit:
+			return
+		case <-w.done:
+			return
+		case <-t.C:
+		}
+		p.mu.Lock()
+		if p.warmStall != w || p.warmGen != w.gen {
+			p.mu.Unlock()
+			return // superseded by a newer load or a retry
+		}
+		status := p.status
+		warmN, warmM := p.warmN, p.warmM
+		p.mu.Unlock()
+		if status == "stopped" || status == "ready" {
+			return // the attempt ended (or the app is quitting)
+		}
+		// only a warmup the engine itself announced can stall: without its
+		// "Warming up · N of M steps" lines (warmM 0) the watch has nothing
+		// to watch — a slow start, a cold shader compile, or a slow weight
+		// load are the engine's own business, not a stall to retry
+		if warmM == 0 {
+			w.lastStep, w.lastMove = warmN, time.Now()
+			continue
+		}
+		// the counter moves: re-arm the window
+		if warmN != w.lastStep {
+			w.lastStep = warmN
+			w.lastMove = time.Now()
+			continue
+		}
+		// a step that has not moved: the window runs from the last move
+		if time.Since(w.lastMove) < warmStallWindow {
+			continue
+		}
+		// stalled. Retire this watch (the retry bumps the generation and
+		// starts a fresh one), then retry — same model, same settings.
+		// w.kill tells run() the engine's death is deliberate: its own
+		// restart loop must not race the retry's launch. The retry count
+		// lives on the manager (p.stallRetries): a fresh watch per attempt
+		// would otherwise reset it and retry forever.
+		p.mu.Lock()
+		p.stallRetries++
+		n := p.stallRetries
+		w.kill = true
+		p.warmStall = nil
+		close(w.done)
+		p.mu.Unlock()
+		if n > maxWarmStallRetries {
+			p.logf("warmup stalled at %d of %d steps %d times — giving up on the load", warmN, warmM, n-1)
+			return
+		}
+		p.logf("warmup stalled at %d of %d steps — retrying the load (%d/%d)", warmN, warmM, n, maxWarmStallRetries)
+		p.retryAfterWarmStall(w.modelID)
+		return
+	}
+}
+
+// retryAfterWarmStall relaunches the pending load after a warmup stall:
+// stop() reaps the stalled engine (freeing the memory the governor was
+// denying), then the load re-runs from the top — load() rebuilds the engine
+// chain (startChain consumes it, so a bare startChain would find it empty)
+// and re-reads the model's overrides, so the retry changes nothing the user
+// set: same model, same context, same draft.
+func (p *ProcessManager) retryAfterWarmStall(modelID string) {
+	p.opMu.Lock()
+	defer p.opMu.Unlock()
+	p.mu.Lock()
+	if p.loadID != modelID {
+		p.mu.Unlock()
+		return // unloaded meanwhile
+	}
+	p.mu.Unlock()
+	time.Sleep(warmStallRetryDelay) // let the stalled engine's port and memory settle
+	p.stop()
+	// loadLocked, not load: opMu is already held here (Go mutexes are not
+	// reentrant), and load() would take it again and deadlock. retry=true
+	// keeps the stall-retry counter across attempts.
+	if err := p.loadLocked(modelID, nil, true); err != nil {
+		p.logf("retry after warmup stall failed — %v", err)
 	}
 }
 
@@ -1047,6 +1205,24 @@ func (p *ProcessManager) recoverRunningEngine(pid int, modelID string, kind Engi
 // is this attempt's own channel: closed on reap, never touching a
 // successor's state.
 func (p *ProcessManager) run(bin string, args []string, env []string, deadCh chan struct{}, ctx context.Context, quit chan struct{}) {
+	// the warmup-stall watch of the attempt this run belongs to: when the
+	// watch kills the engine (its step stalled), run() must not restart it —
+	// the watch's retry relaunches the whole attempt instead, and a restart
+	// from here would race that launch for the port and the memory
+	var stall *warmStallState
+	p.mu.Lock()
+	if p.warmStall != nil {
+		stall = p.warmStall
+	}
+	p.mu.Unlock()
+	stalled := func() bool {
+		if stall == nil {
+			return false
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return stall.kill && p.warmGen == stall.gen
+	}
 	pid := 0
 	defer func() {
 		if pid != 0 && p.st != nil {
@@ -1147,6 +1323,12 @@ func (p *ProcessManager) run(bin string, args []string, env []string, deadCh cha
 		<-done
 		if ctx.Err() != nil {
 			return // intentional stop
+		}
+		if stalled() {
+			// the warmup-stall watch killed this engine on purpose: the
+			// retry relaunches the attempt — do not record a failure, do
+			// not fall back, do not restart from here
+			return
 		}
 		out := tail.String()
 		if err != nil {

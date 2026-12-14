@@ -799,6 +799,203 @@ func TestParseWarmSteps(t *testing.T) {
 	}
 }
 
+func TestWatchWarmStallRetries(t *testing.T) {
+	withEnginesRoot(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.UpsertModel(store.Model{ID: "m1", Path: filepath.Join(t.TempDir(), "m1")}); err != nil {
+		t.Fatal(err)
+	}
+	// a free port: the load probe must not hit a real engine
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, free, _ := net.SplitHostPort(ln.Addr().String())
+	ln.Close()
+	s := NewService("http://127.0.0.1:" + free)
+	s.SetStore(st)
+	pm := s.pm
+
+	// the engine prints one warmup step and then stalls forever; the
+	// persistent-cache probe (serve … --model probe/probe) must exit at once
+	// or its CombinedOutput would wait on the sleep
+	wrapper := writeFakeRuntime(t, "case \"$*\" in *probe/probe*) echo probe; exit 0;; esac\necho '11:23:49 Warming up · 1 of 13 steps'\nsleep 300\n")
+	if err := pm.SetBinaryPath(wrapper); err != nil {
+		t.Fatal(err)
+	}
+
+	// shorten the watch so the test does not wait minutes
+	oldWindow, oldTick, oldDelay := warmStallWindow, warmStallTick, warmStallRetryDelay
+	warmStallWindow, warmStallTick, warmStallRetryDelay = 300*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() {
+		warmStallWindow, warmStallTick, warmStallRetryDelay = oldWindow, oldTick, oldDelay
+	})
+
+	var logs []string
+	pm.SetLogSink(func(line string) { logs = append(logs, line) })
+
+	if err := pm.LoadModel("m1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// the stall must trigger a retry: the engine is killed and relaunched
+	// (a second "Warming up" line from the retry's engine)
+	deadline := time.Now().Add(15 * time.Second)
+	relaunched := false
+	for time.Now().Before(deadline) {
+		pm.mu.Lock()
+		status := pm.status
+		pm.mu.Unlock()
+		if status == "stopped" || status == "failed" {
+			break
+		}
+		for _, l := range logs {
+			if strings.Contains(l, "retrying the load (1/") {
+				relaunched = true
+				break
+			}
+		}
+		if relaunched {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !relaunched {
+		t.Fatalf("warmup stall did not trigger a retry; logs=%v status=%q", logs, pm.Status())
+	}
+	pm.stop()
+}
+
+func TestWatchWarmStallGivesUpAfterMaxRetries(t *testing.T) {
+	withEnginesRoot(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.UpsertModel(store.Model{ID: "m1", Path: filepath.Join(t.TempDir(), "m1")}); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, free, _ := net.SplitHostPort(ln.Addr().String())
+	ln.Close()
+	s := NewService("http://127.0.0.1:" + free)
+	s.SetStore(st)
+	pm := s.pm
+
+	wrapper := writeFakeRuntime(t, "case \"$*\" in *probe/probe*) echo probe; exit 0;; esac\necho '11:23:49 Warming up · 1 of 13 steps'\nsleep 300\n")
+	if err := pm.SetBinaryPath(wrapper); err != nil {
+		t.Fatal(err)
+	}
+
+	oldWindow, oldTick, oldDelay := warmStallWindow, warmStallTick, warmStallRetryDelay
+	warmStallWindow, warmStallTick, warmStallRetryDelay = 150*time.Millisecond, 30*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() {
+		warmStallWindow, warmStallTick, warmStallRetryDelay = oldWindow, oldTick, oldDelay
+	})
+
+	var logs []string
+	pm.SetLogSink(func(line string) { logs = append(logs, line) })
+
+	if err := pm.LoadModel("m1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// after maxWarmStallRetries stalls the watch gives up: it logs the
+	// give-up line and never retries again
+	deadline := time.Now().Add(20 * time.Second)
+	gaveUp := false
+	for time.Now().Before(deadline) {
+		for _, l := range logs {
+			if strings.Contains(l, "giving up on the load") {
+				gaveUp = true
+				break
+			}
+		}
+		if gaveUp {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !gaveUp {
+		t.Fatalf("warmup stall never gave up after max retries; logs=%v", logs)
+	}
+	// no retry line beyond the allowed ones
+	retries := 0
+	for _, l := range logs {
+		if strings.Contains(l, "retrying the load") {
+			retries++
+		}
+	}
+	if retries > maxWarmStallRetries {
+		t.Fatalf("more retries (%d) than maxWarmStallRetries (%d)", retries, maxWarmStallRetries)
+	}
+	pm.stop()
+}
+
+func TestWatchWarmStallIgnoresUnannouncedWarmup(t *testing.T) {
+	withEnginesRoot(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.UpsertModel(store.Model{ID: "m1", Path: filepath.Join(t.TempDir(), "m1")}); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, free, _ := net.SplitHostPort(ln.Addr().String())
+	ln.Close()
+	s := NewService("http://127.0.0.1:" + free)
+	s.SetStore(st)
+	pm := s.pm
+
+	// the engine never announces warmup steps (no "Warming up" line): a
+	// slow start is the engine's business — the watch must not retry it
+	wrapper := writeFakeRuntime(t, "case \"$*\" in *probe/probe*) echo probe; exit 0;; esac\necho '11:23:38 Loading · local/m1'\nsleep 300\n")
+	if err := pm.SetBinaryPath(wrapper); err != nil {
+		t.Fatal(err)
+	}
+
+	oldWindow, oldTick, oldDelay := warmStallWindow, warmStallTick, warmStallRetryDelay
+	warmStallWindow, warmStallTick, warmStallRetryDelay = 150*time.Millisecond, 30*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() {
+		warmStallWindow, warmStallTick, warmStallRetryDelay = oldWindow, oldTick, oldDelay
+	})
+
+	var logs []string
+	pm.SetLogSink(func(line string) { logs = append(logs, line) })
+
+	if err := pm.LoadModel("m1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// let several stall windows pass: no retry may fire
+	time.Sleep(700 * time.Millisecond)
+	for _, l := range logs {
+		if strings.Contains(l, "retrying the load") || strings.Contains(l, "giving up on the load") {
+			t.Fatalf("watch retried a load whose warmup never announced steps: %v", logs)
+		}
+	}
+	pm.mu.Lock()
+	status := pm.status
+	pm.mu.Unlock()
+	if status != "starting" {
+		t.Fatalf("the untouched slow load changed status to %q", status)
+	}
+	pm.stop()
+}
+
 func TestRunPersistsEnginePID(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
