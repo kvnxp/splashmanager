@@ -17,10 +17,10 @@ import (
 type LlamaRequest struct {
 	// in-flight request (Task "" when idle)
 	Task     string  `json:"task"`
-	Phase    string  `json:"phase"` // "" | "prefill"
+	Phase    string  `json:"phase"` // "" | "prefill" | "decode"
 	Tokens   int64   `json:"tokens"`
 	Progress float64 `json:"progress"` // 0..1 prefill progress
-	TokS     float64 `json:"tok_s"`    // live prefill rate
+	TokS     float64 `json:"tok_s"`    // live rate (prefill tok/s, or decode tg_3s)
 	// last finished request
 	LastPromptTokens int64     `json:"last_prompt_tokens"`
 	LastPromptTokS   float64   `json:"last_prompt_toks"`
@@ -44,6 +44,11 @@ var (
 	llamaTotalRe = regexp.MustCompile(`total time =\s*([0-9.]+) ms`)
 	// graphs reused =        106
 	llamaGraphsRe = regexp.MustCompile(`graphs reused =\s*(\d+)`)
+	// n_gen =    102, tg =  24.94 t/s, tg_3s =  25.19 t/s
+	// the only log signal during generation: printed every 3 s once the
+	// slot has generated 100 tokens (the /metrics predict counters only
+	// move when the request finishes, so they cannot give a live rate)
+	llamaGenRe = regexp.MustCompile(`n_gen =\s*(\d+), tg =\s*[0-9.]+ t/s, tg_3s =\s*([0-9.]+) t/s`)
 	// launch_slot_: id  0 | task 3 | processing task
 	llamaTaskRe = regexp.MustCompile(`task (\d+) \|`)
 )
@@ -79,10 +84,6 @@ func (p *ProcessManager) noteLlamaLine(line string) {
 		apply(func(v *LlamaRequest) {
 			v.LastPromptTokens, _ = strconv.ParseInt(m[2], 10, 64)
 			v.LastPromptTokS, _ = strconv.ParseFloat(m[3], 64)
-			// the final prompt line closes the prefill: the request moves
-			// on to generation (the banner swaps its prefill bar for the
-			// decode bar)
-			v.Phase = "decode"
 		})
 		return
 	}
@@ -98,12 +99,27 @@ func (p *ProcessManager) noteLlamaLine(line string) {
 		apply(func(v *LlamaRequest) {
 			v.LastTotalMs = ms
 			v.LastAt = time.Now()
+			// the request is done: drop the in-flight view (the Last*
+			// fields keep the finished request's numbers)
+			v.Task, v.Phase, v.Tokens, v.Progress, v.TokS = "", "", 0, 0, 0
 		})
 		return
 	}
 	if m := llamaGraphsRe.FindStringSubmatch(line); m != nil {
 		n, _ := strconv.ParseInt(m[1], 10, 64)
 		apply(func(v *LlamaRequest) { v.LastGraphsReused = n })
+		return
+	}
+	if m := llamaGenRe.FindStringSubmatch(line); m != nil {
+		tokens, _ := strconv.ParseInt(m[1], 10, 64)
+		tg3s, _ := strconv.ParseFloat(m[2], 64)
+		task := ""
+		if tm := llamaTaskRe.FindStringSubmatch(line); tm != nil {
+			task = tm[1]
+		}
+		apply(func(v *LlamaRequest) {
+			v.Task, v.Phase, v.Tokens, v.Progress, v.TokS = task, "decode", tokens, 0, tg3s
+		})
 		return
 	}
 	// a new task taking the slot resets the in-flight view

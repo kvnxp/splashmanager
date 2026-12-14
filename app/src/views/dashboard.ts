@@ -80,7 +80,7 @@ function requestRow(r: ActiveRequest) {
 // active request, stacked). Splash reads its /status rows; mlx-serve and
 // llama.cpp have no per-request status API, so the banner shows what they
 // do report: running/prefilling gauges and the log-parsed prefill.
-function liveBanner(s: DashState, mlx: EngineMetrics | null, lcpp: LlamaMetrics | null, lcppReq: LlamaRequest | null, llamaSessions: Session[] = [], llamaSlots: SlotState[] = []) {
+function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaRequest | null, llamaSessions: Session[] = [], llamaSlots: SlotState[] = []) {
   const st = s.status;
   const loading = s.procStatus === "starting" && !!s.procModel;
   const model = loading ? s.procModel! : s.model || st?.instance?.model?.replace(/^local\//, "") || "—";
@@ -107,13 +107,15 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcpp: LlamaMetrics 
         h("span", { class: "live-stats" },
           `${num(req.tok_s)} tok/s · ${num(req.tokens)} tok · ${pctV}%`)));
     }
-    if (llamaLast.live != null) {
+    if (req && req.phase === "decode") {
+      // live decode from the engine's n_gen/tg_3s log lines — the
+      // /metrics predict counters only move when the request finishes
       rows.push(h("div", { class: "live-row" },
-        Badge("decode", "ok"),
+        Badge(`decode${req.task ? ` #${req.task}` : ""}`, "ok"),
         h("div", { class: "progress live-progress", "aria-label": "decode progress" },
           h("div", { class: "progress-bar indeterminate" })),
         h("span", { class: "live-stats" },
-          `${tok(llamaLast.live)} · ${lcpp ? num(lcpp.predicted_tokens_total) : "?"} tok total`)));
+          `${tok(req.tok_s)} · ${num(req.tokens)} tok generated`)));
     }
     if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, "no active requests"));
     // session quick-restore: with saved sessions and an idle slot, one row
@@ -330,8 +332,8 @@ function mlxSections(m: EngineMetrics | null, loading: boolean): HTMLElement[] {
 // llama.cpp dashboard: llama-server runs with --metrics, serving a
 // Prometheus text exposition at /metrics on the port the app already knows.
 // Averages come from the counters directly (predicted tokens / predicted
-// seconds); the live decode rate is the per-poll token delta.
-const llamaLast = { tok: 0, at: 0, live: null as number | null };
+// seconds); the live decode rate comes from the engine's n_gen/tg_3s log
+// lines — the /metrics predict counters only move when a request finishes.
 function llamaSections(m: LlamaMetrics | null, loading: boolean, llamaReq: LlamaRequest, runnerLabel: string): HTMLElement[] {
   if (loading) return [h("div", { class: "placeholder" }, "Reading /metrics…")];
   if (!m) return [h("div", { class: "placeholder" }, "Metrics unavailable — llama.cpp serves /metrics (Prometheus) when started with --metrics.")];
@@ -340,8 +342,8 @@ function llamaSections(m: LlamaMetrics | null, loading: boolean, llamaReq: Llama
   const cacheTotal = m.prompt_tokens_total + m.prompt_tokens_cached_total;
   const cacheHit = cacheTotal > 0 ? m.prompt_tokens_cached_total / cacheTotal : null;
   const specRate = m.spec_draft_tokens_total > 0 ? m.spec_accepted_tokens_total / m.spec_draft_tokens_total : null;
-  const live = llamaLast.live;
   const req = llamaReq;
+  const live = req.phase === "decode" && req.tok_s > 0 ? req.tok_s : null;
   const liveCards: (HTMLElement | null)[] = [];
   if (req.phase === "prefill") {
     const bar = h("div", { class: "progress live-progress", "aria-label": "Prompt prefill progress" },
@@ -349,6 +351,8 @@ function llamaSections(m: LlamaMetrics | null, loading: boolean, llamaReq: Llama
     liveCards.push(Card("Prefilling", `${num(req.tok_s)} tok/s`,
       `${num(req.tokens)} tok · ${Math.round(req.progress * 100)}%`));
     liveCards.push(bar);
+  } else if (req.phase === "decode") {
+    liveCards.push(Card("Decoding", tok(req.tok_s), `${num(req.tokens)} tok generated`));
   } else if (req.last_prompt_tokens > 0) {
     liveCards.push(Card("Prefill last", tok(req.last_prompt_toks),
       `${num(req.last_prompt_tokens)} prompt tok · ${num(req.last_total_ms / 1000, 1)} s total`));
@@ -366,7 +370,7 @@ function llamaSections(m: LlamaMetrics | null, loading: boolean, llamaReq: Llama
       ...liveCards,
       Card("Processing", num(m.requests_processing),
         `deferred ${num(m.requests_deferred)} · busy slots ${num(m.busy_slots_per_decode)}`),
-    ], "list", right(req.phase === "prefill" ? "prefilling" : `${num(m.requests_processing)} active`)),
+    ], "list", right(req.phase === "prefill" ? "prefilling" : req.phase === "decode" ? "decoding" : `${num(m.requests_processing)} active`)),
     Section("Memory", [
       Card("Resident", m.resident_mb > 0 ? `${num(m.resident_mb)} MB` : "—", "engine process RSS"),
       Card("Runner", runnerLabel || "Managed llama.cpp", "selected llama.cpp build"),
@@ -431,7 +435,7 @@ function cacheSection(stats: CacheStats | null, refreshCache: () => void): HTMLE
 }
 
 export function DashboardView(): HTMLElement {
-  let banner = liveBanner(state, null, null, null);
+  let banner = liveBanner(state, null, null);
   const body = h("div", { class: "dashboard-body" }, ...sections(state));
   const root = h("section", { class: "view" }, header(state), banner, body);
   let cacheStats: CacheStats | null = null;
@@ -469,7 +473,7 @@ export function DashboardView(): HTMLElement {
   refreshLlamaRunnerLabel();
   refreshCache();
   const render = () => {
-    const b = liveBanner(state, mlx, lcpp, lcppReq, lcppSessions, lcppSlots);
+    const b = liveBanner(state, mlx, lcppReq, lcppSessions, lcppSlots);
     root.replaceChild(b, banner);
     banner = b;
     if (state.engineKind === "mlx-serve") body.replaceChildren(...mlxSections(mlx, mlxLoading), cacheSection(cacheStats, refreshCache));
@@ -489,21 +493,9 @@ export function DashboardView(): HTMLElement {
       void API.listSessions().then((ss) => { lcppSessions = ss ?? []; }).catch(() => { lcppSessions = []; });
       void API.slots().then((sl) => { lcppSlots = sl ?? []; }).catch(() => { lcppSlots = []; });
       void API.llamaMetrics().then((m) => {
-        // live decode tok/s: token delta over the poll interval; counters
-        // move only while generation runs, so idle polls read as null
-        const now = Date.now();
-        if (llamaLast.at && m.predicted_tokens_total > llamaLast.tok) {
-          const dt = (now - llamaLast.at) / 1000;
-          if (dt > 0) llamaLast.live = (m.predicted_tokens_total - llamaLast.tok) / dt;
-        } else {
-          llamaLast.live = null;
-        }
-        llamaLast.tok = m.predicted_tokens_total;
-        llamaLast.at = now;
         lcpp = m;
       }).catch(() => {
         lcpp = null;
-        llamaLast.live = null;
       }).finally(() => {
         lcppLoading = false;
         render();

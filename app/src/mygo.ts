@@ -259,12 +259,12 @@ export interface LlamaMetrics {
 export interface LlamaRequest {
   /** in-flight request (Task "" when idle) */
   task: string;
-  /** "" | "prefill" */
+  /** "" | "prefill" | "decode" */
   phase: string;
   tokens: number;
   /** 0..1 prefill progress */
   progress: number;
-  /** live prefill rate */
+  /** live rate (prefill tok/s, or decode tg_3s) */
   tok_s: number;
   /** last finished request */
   last_prompt_tokens: number;
