@@ -390,7 +390,7 @@ function confirmClearCache(stats: CacheStats): Promise<boolean> {
     const dlg = Modal("Clear cache?", h("div", {},
       h("p", { style: "margin:0 0 8px" }, `Remove ${num(stats.files)} cache files (${bytes(stats.bytes)})?`),
       dirs,
-      h("p", { class: "muted", style: "margin:0 0 12px;font-size:0.75rem" }, "Unload the model first. Downloaded models and model folders are not removed."),
+      h("p", { class: "muted", style: "margin:0 0 12px;font-size:0.75rem" }, "Downloaded models and model folders are not removed."),
       h("div", { class: "row", style: "justify-content:flex-end" },
         h("button", { class: "btn", onclick: () => { dlg.close(); resolve(false); } }, "Cancel"),
         h("button", { class: "btn btn-danger", onclick: () => { dlg.close(); resolve(true); } }, "Clear cache"))));
@@ -412,8 +412,7 @@ function cacheSection(stats: CacheStats | null, refreshCache: () => void): HTMLE
   const clearButton = h("button", {
     class: "btn btn-danger",
     style: "padding:2px 8px",
-    disabled: state.procStatus === "starting" || state.procStatus === "ready",
-    title: state.procStatus === "starting" || state.procStatus === "ready" ? "Unload the model before clearing cache" : "Clear app cache",
+    title: "Clear app cache",
     onclick: async () => {
       if (!stats) return;
       if (!(await confirmClearCache(stats))) return;

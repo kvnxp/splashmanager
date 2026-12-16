@@ -851,7 +851,7 @@ const GENERAL_CARDS: { title: string; rows: RowSpec[] }[] = [
         { value: "214748364800", label: "200 GB" },
       ], defaultLabel: "No limit · Default (0)" },
       { key: "persistent_cache", label: "Persistent cache", desc: "Keep the SSD prefix cache across restarts, under the app data dir. On by default — off moves the cache to the system temp dir, where the engine has no flag to relocate it.", kind: "select", choices: [{ value: "on", label: "On" }, { value: "off", label: "Off (system temp)" }], defaultLabel: "On · App default" },
-      { key: "cache_dir", label: "Cache dir", desc: "Where the SSD prefix cache lives (applies with Persistent cache on; with it off the engine uses its system temp). Empty = ~/splashmanager/cache (the app data dir, next to the database).", kind: "text", placeholder: "/path/to/cache" },
+      { key: "cache_dir", label: "Cache dir", desc: "Root of the SSD prefix cache — a subfolder per model is created inside it (applies with Persistent cache on; with it off the engine uses its system temp). Empty = ~/splashmanager/cache (the app data dir, next to the database).", kind: "text", placeholder: "/path/to/cache" },
     ],
   },
 ];

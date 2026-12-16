@@ -1546,6 +1546,27 @@ func persistentCacheTakesValue(bin string, launchArgs []string) bool {
 // first (launcher prepares target/ + draft/), then general and per-model
 // flags in the serve options' vocabulary. modelID becomes the API model name
 // as local/<id>.
+// modelCacheDirName flattens a model id into a single cache subfolder name
+// ("unsloth/Qwen4…" → "unsloth__Qwen4…"); any character outside
+// [A-Za-z0-9._-] becomes "_".
+func modelCacheDirName(modelID string) string {
+	var b strings.Builder
+	for _, r := range modelID {
+		switch {
+		case r == '/':
+			b.WriteString("__")
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "model"
+	}
+	return b.String()
+}
+
 func buildServeArgs(modelID, modelPath string, overrideFlags map[string]any, launchOpts map[string]string, port int, persistentTakesValue bool) []string {
 	args := []string{
 		"serve",
@@ -1619,6 +1640,8 @@ func buildServeArgs(modelID, modelPath string, overrideFlags map[string]any, lau
 			if v == "" {
 				v = filepath.Join(store.DataDir(), "cache") // next to the database
 			}
+			// one cache folder per model under the cache root
+			v = filepath.Join(v, modelCacheDirName(modelID))
 		}
 		if k == "persistent_cache" && v == "" {
 			v = appPersistent // app default

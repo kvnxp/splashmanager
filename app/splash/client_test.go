@@ -36,10 +36,7 @@ func TestCacheStatsAndClear(t *testing.T) {
 	}
 	pm := s.pm
 	pm.status = "ready"
-	if err := s.API().ClearCache(); err == nil {
-		t.Fatal("cache clear must refuse while a model is loaded")
-	}
-	pm.status = "stopped"
+	// clearing works while a model is loaded
 	if err := s.API().ClearCache(); err != nil {
 		t.Fatal(err)
 	}

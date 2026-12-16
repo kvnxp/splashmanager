@@ -1608,20 +1608,15 @@ func (a API) CacheStats() CacheStats {
 	return out
 }
 
-// ClearCache removes app-managed cache files only. The managed engine must
-// be stopped because cache files may be in active use.
+// ClearCache removes app-managed cache files only. It works while the
+// engine is loaded: cache files are unlinked and the engine recreates the
+// ones it needs.
 func (a API) ClearCache() error {
 	a.svc.mu.RLock()
-	st, pm := a.svc.st, a.svc.pm
+	st := a.svc.st
 	a.svc.mu.RUnlock()
 	if st == nil {
 		return fmt.Errorf("store not ready")
-	}
-	if pm != nil {
-		status := pm.Status()
-		if status == "starting" || status == "ready" {
-			return fmt.Errorf("unload the model before clearing cache")
-		}
 	}
 	for _, root := range cacheRoots(st) {
 		if err := os.RemoveAll(root); err != nil {

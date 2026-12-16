@@ -670,8 +670,9 @@ export const API = {
   /** ClearBenchmarkHistory deletes all stored test results. */
   clearBenchmarkHistory: bind<[], void>("API.ClearBenchmarkHistory", () => []),
   /**
-   * ClearCache removes app-managed cache files only. The managed engine must
-   * be stopped because cache files may be in active use.
+   * ClearCache removes app-managed cache files only. It works while the
+   * engine is loaded: cache files are unlinked and the engine recreates the
+   * ones it needs.
    */
   clearCache: bind<[], void>("API.ClearCache", () => []),
   /**

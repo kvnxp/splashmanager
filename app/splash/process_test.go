@@ -84,7 +84,7 @@ func TestBuildServeArgs(t *testing.T) {
 		"--activations bf16",
 		"--prefill-bound-ms 2000",
 		"--persistent-cache",
-		"--cache-dir " + filepath.Join(store.DataDir(), "cache"),
+		"--cache-dir " + filepath.Join(store.DataDir(), "cache", "gemma-test"),
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in %s", want, joined)
@@ -105,7 +105,7 @@ func TestBuildServeArgsDefaults(t *testing.T) {
 	for _, want := range []string{
 		"serve --model local/m --model-dir /models/y --port 8123 --offline",
 		"--persistent-cache",
-		"--cache-dir " + filepath.Join(store.DataDir(), "cache"),
+		"--cache-dir " + filepath.Join(store.DataDir(), "cache", "m"),
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in %q", want, args)
@@ -129,6 +129,29 @@ func TestBuildServeArgsCacheOff(t *testing.T) {
 	args := buildServeArgs("m", "/models/y", nil, map[string]string{"persistent_cache": "off"}, 8000, false)
 	if strings.Contains(strings.Join(args, " "), "--cache-dir") {
 		t.Errorf("cache dir passed with persistent cache off: %q", args)
+	}
+}
+
+func TestBuildServeArgsCachePerModel(t *testing.T) {
+	// a custom cache root still gets one subfolder per model
+	args := buildServeArgs("unsloth/Qwen4-35B", "/models/y", nil,
+		map[string]string{"cache_dir": "/tmp/cache-root"}, 8000, false)
+	want := "--cache-dir /tmp/cache-root/unsloth__Qwen4-35B"
+	if joined := strings.Join(args, " "); !strings.Contains(joined, want) {
+		t.Errorf("missing %q in %s", want, joined)
+	}
+}
+
+func TestModelCacheDirName(t *testing.T) {
+	for in, want := range map[string]string{
+		"unsloth/Qwen4-35B-A3B-MLX-4bit": "unsloth__Qwen4-35B-A3B-MLX-4bit",
+		"plain-name":                     "plain-name",
+		"we:ird name!":                   "we_ird_name_",
+		"":                               "model",
+	} {
+		if got := modelCacheDirName(in); got != want {
+			t.Errorf("modelCacheDirName(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
