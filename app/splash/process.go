@@ -660,6 +660,11 @@ func (p *ProcessManager) launchPlan(kind EngineKind, plan EngineLaunch, modelID,
 	if p.st != nil {
 		_ = p.st.SetSetting("engine_model", modelID)
 		_ = p.st.SetSetting("engine_kind", string(kind))
+		// the session library reads slot state files from the running
+		// model's slot-save directory
+		if kind == EngineLlamaCpp {
+			_ = p.st.SetSetting("slot_save_dir", filepath.Join(store.DataDir(), "slots", modelCacheDirName(modelID)))
+		}
 	}
 
 	go p.run(plan.Bin, plan.Args, plan.Env, deadCh, ctx, quit)

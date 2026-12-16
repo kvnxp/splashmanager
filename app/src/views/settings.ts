@@ -500,6 +500,8 @@ async function engineSection() {
     settingRow("Log level", "Engine log verbosity.", selectInput("log_level", "info · Default", [["warn", "warn"], ["error", "error"], ["debug", "debug"]])),
     settingRow("Max resident models", "How many models stay loaded in memory at once — empty = engine default (3).", numInput("max_resident_models", { min: 1, placeholder: "3" })),
     settingRow("Prefix cache entries", "LRU capacity of the hot prefix cache (KV reuse across prompts) — empty = engine default (32), 0 = no reuse.", numInput("prefix_cache_entries", { min: 0, placeholder: "32" })),
+    settingRow("Prefix cache disk", "SSD tier of the prefix cache — cached prompt prefixes persist across restarts (~/.mlx-serve/kv-cache). Empty = app default (4G), 0 = disabled, or a size like 8G.", textInput("prefix_cache_disk", "4G · 0 · e.g. 8G")),
+    settingRow("Shutdown persist (s)", "How long the engine may flush the cache to disk on shutdown — empty = engine default (45).", numInput("shutdown_persist_secs", { min: 0, placeholder: "45" })),
   );
 
   // Allow downloads
@@ -690,8 +692,12 @@ async function engineSection() {
     verb.onchange = () => void save("llama_log_verbosity", verb.value);
     lcppOpts.replaceChildren(
       h("div", { class: "sidebar-section", style: "padding-left:0" }, "ENGINE OPTIONS"),
-      sw("llama_slots_save", o.llama_slots_save === "on", "Slot save/restore",
-        "Serves --slots --slot-save-path: the /slots endpoint plus per-slot state save/restore actions (KV state persists under the app data dir)."),
+      (() => {
+        const t = h("input", { class: "switch", type: "checkbox" }) as HTMLInputElement;
+        t.checked = o.llama_slots_save !== "off";
+        t.onchange = () => void save("llama_slots_save", t.checked ? "on" : "off");
+        return settingRow("Slot save/restore", "Default on: serves --slots --slot-save-path and persists per-slot KV state under the app data dir, so sessions and prompt prefixes survive engine restarts. Off disables it.", t);
+      })(),
       sw("llama_no_cont_batching", neg("llama_no_cont_batching", true), "Continuous batching",
         "Decode multiple requests together (the llama.cpp default). Off serializes requests — lower memory per request, worse throughput."),
       sw("llama_context_shift", o.llama_context_shift === "on", "Context shift",

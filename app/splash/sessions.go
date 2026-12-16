@@ -17,12 +17,11 @@ func contextWithTimeout(d time.Duration) (ctx context.Context, cancel context.Ca
 	return context.WithTimeout(context.Background(), d)
 }
 
-// Slot sessions: llama.cpp's slot save/restore (engine option "Slot
-// save/restore") persists a slot's KV state — a conversation or long
-// context in progress — to disk under <DataDir>/slots and restores it
-// later. The app wraps the engine's /slots endpoints with a session
-// library: save the current slot, list saved sessions, restore into a
-// slot, delete.
+// Slot sessions: llama.cpp's slot save/restore persists a slot's KV state —
+// a conversation or long context in progress — to disk under the model's
+// slot-save directory (<DataDir>/slots/<model>, default on) and restores it
+// later. The app wraps the engine's /slots endpoints with a session library:
+// save the current slot, list saved sessions, restore into a slot, delete.
 
 // SlotState is one engine slot's live view from GET /slots.
 type SlotState struct {
@@ -40,8 +39,22 @@ type Session struct {
 	ModTime time.Time `json:"mod_time"`
 }
 
-// sessionsDir is overridable for tests.
+// sessionsDir resolves the saved-session directory: the running model's
+// slot-save path (recorded as the slot_save_dir setting at launch — the
+// engine writes its state files there), falling back to the legacy flat
+// <DataDir>/slots directory. Overridable for tests.
 var sessionsDir = func() string { return filepath.Join(store.DataDir(), "slots") }
+
+// currentSessionsDir reads the running model's slot-save directory from
+// the settings, falling back to the legacy flat dir.
+func (a API) currentSessionsDir() string {
+	if a.svc != nil && a.svc.st != nil {
+		if v, err := a.svc.st.GetSetting("slot_save_dir"); err == nil && v != "" {
+			return v
+		}
+	}
+	return sessionsDir()
+}
 
 var sessionNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
@@ -123,7 +136,7 @@ func (a API) slotAction(slot int, action string, name string) error {
 
 // ListSessions returns the saved session files (newest first).
 func (a API) ListSessions() ([]Session, error) {
-	entries, err := os.ReadDir(sessionsDir())
+	entries, err := os.ReadDir(a.currentSessionsDir())
 	if err != nil {
 		if os.IsNotExist(err) {
 			return []Session{}, nil
@@ -155,7 +168,7 @@ func (a API) DeleteSession(name string) error {
 	if err := checkSessionName(name); err != nil {
 		return err
 	}
-	return os.Remove(filepath.Join(sessionsDir(), name))
+	return os.Remove(filepath.Join(a.currentSessionsDir(), name))
 }
 
 // slotEngine guards the kind and the engine's own endpoint flag.
@@ -170,7 +183,7 @@ func (a API) slotEngine() error {
 	kind := pm.curKind
 	pm.mu.Unlock()
 	if kind != EngineLlamaCpp {
-		return fmt.Errorf("sessions need llama.cpp serving (Slot save/restore engine option)")
+		return fmt.Errorf("sessions need llama.cpp serving (slot persistence is on by default)")
 	}
 	return nil
 }

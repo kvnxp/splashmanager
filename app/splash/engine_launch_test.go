@@ -76,6 +76,7 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 		"--log-level debug",
 		"--max-resident-models 2",
 		"--prefix-cache-entries 64",
+		"--prefix-cache-disk 4G",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in %q", want, joined)
@@ -184,6 +185,23 @@ func TestLaunchEngineMLXServeDefaultsOmit(t *testing.T) {
 	plan = launchMLXServe(bin, "/models/x", "mlx", map[string]any{"kv_attn_mode": "fused"}, nil, 8000)
 	if strings.Contains(strings.Join(plan.Args, " "), "--kv-attn-mode") {
 		t.Fatalf("kv-attn-mode without kv-quant must be dropped: %v", plan.Args)
+	}
+	// the SSD prefix-cache tier is default-on (4G) so prefixes survive
+	// restarts; an explicit off/0 drops the flag entirely
+	if joined := strings.Join(plan.Args, " "); !strings.Contains(joined, "--prefix-cache-disk 4G") {
+		t.Errorf("default must enable the SSD tier: %q", joined)
+	}
+	plan = launchMLXServe(bin, "/models/x", "mlx", map[string]any{"prefix_cache_disk": "off"}, nil, 8000)
+	if strings.Contains(strings.Join(plan.Args, " "), "--prefix-cache-disk") {
+		t.Errorf("prefix_cache_disk=off must omit the flag: %v", plan.Args)
+	}
+	plan = launchMLXServe(bin, "/models/x", "mlx", map[string]any{"prefix_cache_disk": "8G"}, nil, 8000)
+	if joined := strings.Join(plan.Args, " "); !strings.Contains(joined, "--prefix-cache-disk 8G") {
+		t.Errorf("explicit size must ride: %q", joined)
+	}
+	plan = launchMLXServe(bin, "/models/x", "mlx", nil, map[string]string{"shutdown_persist_secs": "120"}, 8000)
+	if joined := strings.Join(plan.Args, " "); !strings.Contains(joined, "--shutdown-persist-secs 120") {
+		t.Errorf("shutdown_persist_secs must map: %q", joined)
 	}
 }
 
@@ -473,13 +491,29 @@ func TestLaunchLlamaCppEngineOptions(t *testing.T) {
 		"--chat-template custom.jinja",
 		"--threads-http 4",
 		"--log-verbosity 2",
-		"--slots --slot-save-path " + filepath.Join(store.DataDir(), "slots"),
+		"--slots --slot-save-path " + filepath.Join(store.DataDir(), "slots", modelCacheDirName("m")),
 		"--api-key sk-test",
 		"--no-cache-idle-slots",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %q", want, got)
 		}
+	}
+	// slot persistence is default-on: an unset llama_slots_save still
+	// snapshots slot state; only an explicit "off" drops it
+	plan, err = launchLlamaCpp("/bin/llama-server", "m", gguf, "gguf", nil, map[string]string{}, 8000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(plan.Args, " "); !strings.Contains(got, "--slots --slot-save-path "+filepath.Join(store.DataDir(), "slots", modelCacheDirName("m"))) {
+		t.Errorf("default must persist slot state: %q", got)
+	}
+	plan, err = launchLlamaCpp("/bin/llama-server", "m", gguf, "gguf", nil, map[string]string{"llama_slots_save": "off"}, 8000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(plan.Args, " "); strings.Contains(got, "--slots") {
+		t.Errorf("llama_slots_save=off must drop slot persistence: %q", got)
 	}
 }
 

@@ -71,11 +71,14 @@ func TestSlotActionsAndSessions(t *testing.T) {
 	if err := api.SaveSlot(0, "../evil"); err == nil {
 		t.Fatal("path traversal must be refused")
 	}
-	// sessions dir round trip
+	// sessions dir round trip (no store attached → legacy flat dir)
 	dir := t.TempDir()
 	old := sessionsDir
 	sessionsDir = func() string { return dir }
 	defer func() { sessionsDir = old }()
+	if got := api.currentSessionsDir(); got != dir {
+		t.Fatalf("sessions dir: %q", got)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "b.bin"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}

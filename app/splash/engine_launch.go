@@ -185,6 +185,23 @@ func launchMLXServe(binPath, modelPath, format string, overrideFlags map[string]
 	if v := stringDefault(overrideFlags["prefix_cache_entries"], launchOpts["prefix_cache_entries"]); v != "" {
 		args = append(args, "--prefix-cache-entries", v)
 	}
+	// prefix cache SSD tier: the hot prefix cache is RAM-only by default, so
+	// a restart loses every cached prompt prefix. The app defaults the SSD
+	// tier on (4G) — the engine persists it under ~/.mlx-serve/kv-cache and
+	// restores prefixes across restarts. "0"/"off" (or an explicit empty
+	// opt-out) turns it off; a size like 8G sets the budget.
+	prefixDisk := stringDefault(overrideFlags["prefix_cache_disk"], launchOpts["prefix_cache_disk"])
+	if prefixDisk == "" {
+		prefixDisk = "4G"
+	}
+	switch prefixDisk {
+	case "0", "off":
+	default:
+		args = append(args, "--prefix-cache-disk", prefixDisk)
+	}
+	if v := stringDefault(overrideFlags["shutdown_persist_secs"], launchOpts["shutdown_persist_secs"]); v != "" {
+		args = append(args, "--shutdown-persist-secs", v)
+	}
 	return EngineLaunch{Kind: EngineMLXServe, Bin: binPath, Args: args, Env: env}
 }
 
@@ -527,10 +544,12 @@ func launchLlamaCpp(binPath, modelID, modelPath, format string, overrideFlags ma
 			}
 		}
 	}
-	if ovr("llama_slots_save") == "on" {
-		// --slots enables the /slots endpoint; --slot-save-path enables the
-		// save/restore slot actions (state files land in the data dir)
-		dir := filepath.Join(store.DataDir(), "slots")
+	// --slots enables the /slots endpoint and lets idle slots snapshot into
+	// the prompt cache; --slot-save-path persists slot state under the app
+	// data dir (per-model subfolder) so the session library and KV state
+	// survive engine restarts. Default on; an explicit "off" drops both.
+	if ovr("llama_slots_save") != "off" {
+		dir := filepath.Join(store.DataDir(), "slots", modelCacheDirName(modelID))
 		_ = os.MkdirAll(dir, 0o755)
 		args = append(args, "--slots", "--slot-save-path", dir)
 	}

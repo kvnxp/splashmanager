@@ -147,7 +147,7 @@ export function SessionsView(): HTMLElement {
         h("button", { class: "btn", onclick: () => void render() }, "Refresh")),
     ),
     h("p", { class: "muted", style: "font-size:0.75rem;margin:0 0 0.5rem" },
-      "llama.cpp slot sessions: save a slot's KV state (a conversation in progress) to disk and restore it later — even after a model reload. Needs the engine serving with the Slot save/restore option (Settings → Engine → llama.cpp)."),
+      "llama.cpp slot sessions: save a slot's KV state (a conversation in progress) to disk and restore it later — even after a model reload. Slot persistence is on by default; an explicit off lives in Settings → Engine → llama.cpp."),
     h("h3", { style: "margin:0 0 6px" }, "Live slots"),
     slotsBox,
     h("h3", { style: "margin:16px 0 6px" }, "Saved sessions"),
