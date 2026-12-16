@@ -195,7 +195,7 @@ export function BenchmarkView(): HTMLElement {
         if (r && !r.err) {
           const s: BenchmarkHistoryEntry = {
             label: variantLabel(variant),
-            model: r.model,
+            model, // registry id (e.g. unsloth/<repo>), not the engine namespace
             prompt_tokens: r.prompt_tokens,
             generated_tokens: r.generated_tokens,
             ttft_ms: r.ttft_ms,
@@ -287,20 +287,34 @@ export function BenchmarkView(): HTMLElement {
           style: "cursor:pointer;margin-bottom:0.5rem",
           onclick: () => openTestDetail(s),
         },
-          h("div", { class: "card-title" }, `${s.label} — ${fmtClock(s.at)}`),
+          h("div", { class: "card-title" }, `${s.model} — ${s.label} — ${fmtClock(s.at)}`),
           h("div", { class: "card-subtitle muted" },
-            `context ${num(s.prompt_tokens)} tok · generated ${num(s.generated_tokens)} tok · prefill ${s.prefill_tok_s.toFixed(1)} tok/s · decode ${s.decode_tok_s.toFixed(1)} tok/s · all time ${ms(s.total_ms)}`)));
+            `context ${num(s.prompt_tokens)} tok · generated ${num(s.generated_tokens)} tok · prefill ${s.prefill_tok_s.toFixed(1)} tok/s · decode ${s.decode_tok_s.toFixed(1)} tok/s · took ${(s.total_ms / 1000).toFixed(1)} s`)));
       }
       body.append(h("button", {
         class: "btn",
         style: "margin-top:0.25rem",
-        onclick: () => {
-          void API.clearBenchmarkHistory().then(() => {
-            history = [];
-            renderList();
-          }).catch(() => { /* store unavailable */ });
-        },
+        onclick: () => openClearConfirm(),
       }, "Clear history"));
+    };
+    // openClearConfirm asks before deleting every stored test result.
+    const openClearConfirm = () => {
+      const body = h("div", {},
+        h("p", { style: "margin:0 0 8px" }, "Delete all benchmark history?"),
+        h("p", { class: "muted", style: "margin:0 0 10px" },
+          `${history.length} stored test${history.length === 1 ? "" : "s"} will be removed.`),
+        h("div", { class: "row", style: "justify-content:flex-end" },
+          h("button", { class: "btn", onclick: () => cm.close() }, "Cancel"),
+          h("button", { class: "btn btn-danger", onclick: () => {
+            void API.clearBenchmarkHistory().then(() => {
+              history = [];
+              renderList();
+              cm.close();
+            }).catch(() => { /* store unavailable */ });
+          } }, "Clear history"),
+        ));
+      const cm = Modal("Clear history", body);
+      void openModal(cm);
     };
     renderList();
     const m = Modal("Test history", body, { wide: true });
