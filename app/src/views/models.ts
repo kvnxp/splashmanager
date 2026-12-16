@@ -1146,6 +1146,7 @@ async function detailModal(m: Model) {
   const renderDirty = () => {
     for (const k of [...baseline.keys()]) setFlag(k, dirty.has(k));
     footer.style.display = servingNow() && dirty.size > 0 ? "flex" : "none";
+    paintTabDirty();
   };
   const markChange = (k: string) => {
     const cur = k === "draft_path" ? draftPath : SERVE_FIELDS.find(([fk]) => fk === k)?.[1].read();
@@ -1189,6 +1190,7 @@ async function detailModal(m: Model) {
   // custom text input fires on change (blur). Loaded → mark dirty, unloaded
   // → auto-save. Visibility re-evaluates on the fields that gate it.
   let onVisibilityChange: () => void = () => {};
+  let paintTabDirty: () => void = () => {};
   const refreshMemoryMeta = () => {
     void API.modelMemoryMeta(m.id, effEngine(), draftPath).then((mm) => {
       memMeta = mm;
@@ -1317,12 +1319,10 @@ async function detailModal(m: Model) {
   // user tunes against memory
   ctx.input.append(estimateLine);
 
-  // two-column layout on wide screens: identity/engine/profile/draft on
-  // the left, the long serve-options grid on the right (1 column when the
-  // window is narrow)
-  const colA = h(
-    "div",
-    { class: "modal-col" },
+  // General tab content: the former left column (identity metadata +
+  // capability badges, Engine, Profile, Draft) stacked above the General
+  // field grid — the modal is a single tabbed column now
+  const generalHead: HTMLElement[] = [
     // compact identity: one metadata line + capability badges + a
     // reveal-in-Finder button (badges fill in when the caps probe lands)
     h("div", { class: "row", style: "gap:8px;align-items:center;flex-wrap:wrap" },
@@ -1353,12 +1353,6 @@ async function detailModal(m: Model) {
           h("div", { class: "setting-title" }, "Engine"),
           h("div", { class: "setting-desc" }, "Engines follow the model format: Splash serves MLX, MLX-serve serves MLX and GGUF, llama.cpp serves GGUF. Auto = the format's default engine first, falling back to the next installed engine when one fails; picking a specific engine pins it (a pinned failure fails the load).")),
         h("div", { class: "setting-control" }, engine.input),
-      ),
-      h("div", { "data-field": "model_type", class: "setting-row", style: "align-items:flex-start" },
-        h("div", { class: "setting-text" },
-          h("div", { class: "setting-title" }, "Type"),
-          h("div", { class: "setting-desc" }, "What this model is — a pure-text LLM runs on MLX-serve without the vision encoder (--no-vision, saves memory), a VLM keeps vision enabled, embeddings are served for /v1/embeddings. MLX-serve-only: Splash ignores it.")),
-        h("div", { class: "setting-control" }, mtype.input),
       ),
     ),
     h("h3", { style: "margin:16px 0 6px" }, "Profile"),
@@ -1412,77 +1406,140 @@ async function detailModal(m: Model) {
       ),
       );
     })(),
+  ];
+  // Serve options: one tab per category (General / Memory / Performance /
+  // Cache / Speculative / ANE / Advanced). Each panel keeps the same
+  // detail-grid rows and data-field gating as the old single grid; tabs
+  // left with no visible row are hidden, and a dirty field raises its "!"
+  // flag on its tab.
+  const OPT_TABS: { id: string; label: string; keys: string[]; panel: HTMLElement; btn: HTMLElement }[] = [];
+  const tabBar = h("div", { class: "tabs", role: "tablist", style: "flex-wrap:wrap" });
+  const panelsBox = h("div", {});
+  let optTab = "general";
+  const addTab = (id: string, label: string, keys: string[], ...rows: HTMLElement[]) => {
+    const panel = h("div", { style: "display:none" }, h("div", { class: "detail-grid" }, ...rows));
+    const btn = h("button", { class: "tab", role: "tab", "aria-selected": "false", onclick: () => { optTab = id; paintTabs(); } }, label);
+    tabBar.append(btn);
+    panelsBox.append(panel);
+    OPT_TABS.push({ id, label, keys, panel, btn });
+    return panel;
+  };
+  const generalPanel = addTab("general", "General",
+    ["max_context", "idle_release", "kv_format", "kv_quant", "kv_attn_mode", "embedding_max_length"],
+    h("dt", {}, "Max context", infoTip("Max context", "Maximum tokens the server loads for the model. Up to 1,010,000 (K/M suffixes); YaRN beyond the native window. The engine refuses unservable values. Auto = engine default.")), h("dd", {}, ctx.input),
+    h("dt", {}, "Free memory when idle", infoTip("Free memory when idle", "How long the server holds weights while idle, then releases them. Off keeps the weights resident.")), h("dd", {}, idleRelease.input),
+    h("dt", { "data-field": "kv_format" }, "KV cache", infoTip("KV cache (Splash)", "KV cache precision — 8-bit halves the memory of bf16. Splash-only: MLX-serve quantizes with Off/4-bit/8-bit instead.")), h("dd", { "data-field": "kv_format" }, kvFormat.input),
+    h("dt", { "data-field": "kv_quant" }, "KV cache", infoTip("KV cache (MLX-serve)", "KV cache quantization — 4-bit and 8-bit shrink the cache. MLX-serve-only: Splash quantizes with 8-bit/bf16 instead. For GGUF models it maps to the embedded llama.cpp KV quant.")), h("dd", { "data-field": "kv_quant" }, kvQuant.input),
+    h("dt", { "data-field": "kv_attn_mode" }, "KV attention path", infoTip("KV attention path", "Read path for quantized KV — Dense reads it dense, Fused fuses the projections. Only applies with 4-bit/8-bit quantization.")), h("dd", { "data-field": "kv_attn_mode" }, kvAttnMode.input),
+    h("dt", { "data-field": "embedding_max_length" }, "Embedding max length", infoTip("Embedding max length", "Per-input token ceiling for /v1/embeddings — inputs over it answer 400, no truncation. Embeddings-type models only.")), h("dd", { "data-field": "embedding_max_length" }, embeddingMaxLength.input),
   );
-  const colB = h(
-    "div",
-    { class: "modal-col" },
-    h("h3", { style: "margin:16px 0 6px" }, "Serve options"),
-    h("div", { class: "detail-grid" },
-      h("dt", {}, "Max context", infoTip("Max context", "Maximum tokens the server loads for the model. Up to 1,010,000 (K/M suffixes); YaRN beyond the native window. The engine refuses unservable values. Auto = engine default.")), h("dd", {}, ctx.input),
-      h("dt", {}, "Free memory when idle", infoTip("Free memory when idle", "How long the server holds weights while idle, then releases them. Off keeps the weights resident.")), h("dd", {}, idleRelease.input),
-      h("dt", { "data-field": "kv_format" }, "KV cache", infoTip("KV cache (Splash)", "KV cache precision — 8-bit halves the memory of bf16. Splash-only: MLX-serve quantizes with Off/4-bit/8-bit instead.")), h("dd", { "data-field": "kv_format" }, kvFormat.input),
-      h("dt", { "data-field": "ane" }, "ANE", infoTip("ANE (Splash)", "Use the Apple Neural Engine for supported prefill. Off runs prefill on the GPU alone. Splash-only.")), h("dd", { "data-field": "ane" }, splashAne.input),
-      h("dt", { "data-field": "recalibrate_ane" }, "Recalibrate ANE", infoTip("Recalibrate ANE", "Recalibrate the ANE FFN share when the model loads. Splash-only.")), h("dd", { "data-field": "recalibrate_ane" }, recalibrateAne.input),
-      h("dt", { "data-field": "ane_ffn_share" }, "ANE FFN share", infoTip("ANE FFN share", "Fixed Neural Engine share of dense FFN prefill. Splash-only.")), h("dd", { "data-field": "ane_ffn_share" }, aneFfnShare.input),
-      h("dt", { "data-field": "ane_ffn_minimum_rows" }, "ANE minimum rows", infoTip("ANE minimum rows", "Least prefill rows that may use the ANE. Splash-only.")), h("dd", { "data-field": "ane_ffn_minimum_rows" }, aneFfnMinimumRows.input),
-      h("dt", { "data-field": "ane_mlx" }, "ANE", infoTip("ANE (MLX-serve)", "Serve supported MLX dense packages on the ANE instead of the GPU.")), h("dd", { "data-field": "ane_mlx" }, mlxAne.input),
-      h("dt", { "data-field": "ane_prefill" }, "ANE prefill", infoTip("ANE prefill", "Offload supported dense MLP prefill rows to the ANE.")), h("dd", { "data-field": "ane_prefill" }, mlxAnePrefill.input),
-      h("dt", { "data-field": "ane_slots" }, "ANE slots", infoTip("ANE slots", "Concurrent requests using the ANE, from 1 to 4.")), h("dd", { "data-field": "ane_slots" }, mlxAneSlots.input),
-      h("dt", { "data-field": "ane_image" }, "ANE image", infoTip("ANE image", "Use ANE for supported image/DiT blocks.")), h("dd", { "data-field": "ane_image" }, mlxAneImage.input),
-      h("dt", { "data-field": "ane_video" }, "ANE video", infoTip("ANE video", "Use ANE for supported video/DiT blocks.")), h("dd", { "data-field": "ane_video" }, mlxAneVideo.input),
-      h("dt", { "data-field": "ane_audio" }, "ANE audio", infoTip("ANE audio", "Use ANE for supported audio/DiT/ACE-Step blocks.")), h("dd", { "data-field": "ane_audio" }, mlxAneAudio.input),
-      h("dt", { "data-field": "ane_split" }, "ANE split", infoTip("ANE split", "Fraction of media work sent to the ANE.")), h("dd", { "data-field": "ane_split" }, mlxAneSplit.input),
-      h("dt", { "data-field": "state_format" }, "State format", infoTip("State format", "Engine state precision between requests — 32-bit is the default, bf16 is smaller. Splash-only.")), h("dd", { "data-field": "state_format" }, stateFormat.input),
-      h("dt", { "data-field": "expert_memory" }, "Expert memory", infoTip("Expert memory", "MoE routed-expert streaming store — RAM reserved for streaming experts. Default = engine default; Custom = exact bytes. Splash-only.")), h("dd", { "data-field": "expert_memory" }, expert.input),
-      h("dt", { "data-field": "ple_memory" }, "PLe memory", infoTip("PLe memory", "PLE n-gram table RAM (Qwen3.8-Flash-Next). Default = engine default; Custom = exact bytes. Splash-only.")), h("dd", { "data-field": "ple_memory" }, ple.input),
-      h("dt", { "data-field": "kv_quant" }, "KV cache", infoTip("KV cache (MLX-serve)", "KV cache quantization — 4-bit and 8-bit shrink the cache. MLX-serve-only: Splash quantizes with 8-bit/bf16 instead. For GGUF models it maps to the embedded llama.cpp KV quant.")), h("dd", { "data-field": "kv_quant" }, kvQuant.input),
-      h("dt", { "data-field": "kv_attn_mode" }, "KV attention path", infoTip("KV attention path", "Read path for quantized KV — Dense reads it dense, Fused fuses the projections. Only applies with 4-bit/8-bit quantization.")), h("dd", { "data-field": "kv_attn_mode" }, kvAttnMode.input),
-      h("dt", { "data-field": "embedding_max_length" }, "Embedding max length", infoTip("Embedding max length", "Per-input token ceiling for /v1/embeddings — inputs over it answer 400, no truncation. Embeddings-type models only.")), h("dd", { "data-field": "embedding_max_length" }, embeddingMaxLength.input),
-      h("dt", { "data-field": "prefill_chunk" }, "Prefill chunk", infoTip("Prefill chunk", "Maximum tokens processed in each prefill batch for this model (--prefill-chunk). Smaller values reduce temporary compute memory.")), h("dd", { "data-field": "prefill_chunk" }, prefillChunk.input),
-      h("dt", { "data-field": "ple_gpu" }, "PLE on GPU", infoTip("PLE on GPU", "Run this model's PLE path on the GPU (--ple-gpu). Engine default is used when this field is empty.")), h("dd", { "data-field": "ple_gpu" }, pleGpu.input),
-      h("dt", { "data-field": "llama_runner" }, "llama.cpp runner", infoTip("llama.cpp runner", "Choose a custom imported llama.cpp build by tag. Default uses the general llama.cpp runner setting.")), h("dd", { "data-field": "llama_runner" }, llamaRunner.input),
-      h("dt", { "data-field": "llama_parallel" }, "Parallel sequences", infoTip("Parallel sequences", "llama.cpp decodes up to N requests together — each holds a FULL context of KV from load. 1 = lowest memory (the default); raising it multiplies the KV cost. llama.cpp only.")), h("dd", { "data-field": "llama_parallel" }, llamaParallel.input),
-      h("dt", { "data-field": "llama_flash_attn" }, "Flash Attention", infoTip("Flash Attention", "llama.cpp Flash Attention (-fa). Auto lets the engine decide; several models require On to quantize the KV cache. llama.cpp only.")), h("dd", { "data-field": "llama_flash_attn" }, llamaFlashAttn.input),
-      h("dt", { "data-field": "llama_swa_full" }, "SWA cache size", infoTip("SWA cache size", "Full-size sliding-window attention cache instead of the windowed default — better quality at long context but multiplies KV memory on SWA models (e.g. gpt-oss). llama.cpp only.")), h("dd", { "data-field": "llama_swa_full" }, llamaSwaFull.input),
-      h("dt", { "data-field": "llama_gpu_layers" }, "GPU layers", infoTip("GPU layers", "Max layers kept on the GPU (-ngl): All, Auto, or an exact count. Fewer layers offload work to the CPU — slower but lighter. llama.cpp only.")), h("dd", { "data-field": "llama_gpu_layers" }, llamaGpuLayers.input),
-      h("dt", { "data-field": "llama_cpu_moe" }, "MoE experts on CPU", infoTip("MoE experts on CPU", "Keep all Mixture-of-Experts routed-expert weights on the CPU (--cpu-moe) — big memory lever for MoE models, moderate speed cost. llama.cpp only.")), h("dd", { "data-field": "llama_cpu_moe" }, llamaCpuMoe.input),
-      h("dt", { "data-field": "llama_n_cpu_moe" }, "MoE CPU layers", infoTip("MoE CPU layers", "Keep only the first N layers' MoE expert weights on the CPU (--n-cpu-moe N). Set this or the toggle above, not both. llama.cpp only.")), h("dd", { "data-field": "llama_n_cpu_moe" }, llamaNCpuMoe.input),
-      h("dt", { "data-field": "llama_batch_size" }, "Batch size", infoTip("Batch size", "Logical maximum batch size (-b, default 2048) — prefill speed vs RAM. llama.cpp only.")), h("dd", { "data-field": "llama_batch_size" }, llamaBatchSize.input),
-      h("dt", { "data-field": "llama_ubatch_size" }, "Physical batch", infoTip("Physical batch", "Physical maximum batch size (-ub, default 512) — compute buffer size. llama.cpp only.")), h("dd", { "data-field": "llama_ubatch_size" }, llamaUbatchSize.input),
-      h("dt", { "data-field": "llama_kv_unified" }, "Unified KV", infoTip("Unified KV", "Single KV pool shared across all sequences (-kvu / --no-kvu) instead of a full per-sequence cache. Auto follows the engine's slot rule. llama.cpp only.")), h("dd", { "data-field": "llama_kv_unified" }, llamaKvUnified.input),
-      h("dt", { "data-field": "llama_kv_unified_per_slot" }, "Context per slot", infoTip("Context per slot", "Per-slot context limit for the unified KV pool (--kv-unified-per-slot): the shared pool is sized slots × N. llama.cpp only.")), h("dd", { "data-field": "llama_kv_unified_per_slot" }, llamaKvUnifiedPerSlot.input),
-      h("dt", { "data-field": "llama_cache_ram" }, "Cache RAM cap", infoTip("Cache RAM cap", "Maximum prompt-cache size in MiB (--cache-ram, default 8192; 0 disables). llama.cpp only.")), h("dd", { "data-field": "llama_cache_ram" }, llamaCacheRam.input),
-      h("dt", { "data-field": "llama_load_mode" }, "Load mode", infoTip("Load mode", "How the model stays in RAM (-lm): mmap, mlock (pinned, no swap), both, plain read, or DirectIO. llama.cpp only.")), h("dd", { "data-field": "llama_load_mode" }, llamaLoadMode.input),
-      h("dt", { "data-field": "llama_threads" }, "CPU threads", infoTip("CPU threads", "Threads used during generation (-t; default auto). Mostly matters when layers run on the CPU. llama.cpp only.")), h("dd", { "data-field": "llama_threads" }, llamaThreads.input),
-      h("dt", { "data-field": "llama_keep" }, "Keep tokens", infoTip("Keep tokens", "Tokens from the start of the prompt never evicted (--keep; default 0, -1 all). llama.cpp only.")), h("dd", { "data-field": "llama_keep" }, llamaKeep.input),
-      h("dt", { "data-field": "llama_spec_n_max" }, "Draft tokens", infoTip("Draft tokens", "Tokens the draft proposes per step (--spec-draft-n-max). DFlash2 drafts with block size 8 default to 7 here; other llama.cpp setups use the engine default. llama.cpp only.")), h("dd", { "data-field": "llama_spec_n_max" }, llamaSpecNMax.input),
-      h("dt", { "data-field": "llama_spec_type" }, "Speculative decoding", infoTip("Speculative decoding", "MTP uses Qwen4's built-in prediction head. DSpark and DFlash use external draft heads. Ngram uses prompt history. MTP+Ngram combines both strategies. Auto lets llama.cpp detect the draft. llama.cpp only.")), h("dd", { "data-field": "llama_spec_type" }, llamaSpecType.input),
-      h("dt", { "data-field": "llama_spec_ngram_match" }, "Ngram match", infoTip("Ngram match", "Lookup length for Ngram speculative decoding (--spec-ngram-mod-n-match). llama.cpp only.")), h("dd", { "data-field": "llama_spec_ngram_match" }, llamaSpecNgramMatch.input),
-      h("dt", { "data-field": "llama_spec_ngram_min" }, "Ngram draft min", infoTip("Ngram draft minimum", "Minimum Ngram draft tokens (--spec-ngram-mod-n-min). llama.cpp only.")), h("dd", { "data-field": "llama_spec_ngram_min" }, llamaSpecNgramMin.input),
-      h("dt", { "data-field": "llama_spec_ngram_max" }, "Ngram draft max", infoTip("Ngram draft maximum", "Maximum Ngram draft tokens (--spec-ngram-mod-n-max). llama.cpp only.")), h("dd", { "data-field": "llama_spec_ngram_max" }, llamaSpecNgramMax.input),
-      h("dt", { "data-field": "llama_split_mode" }, "Tensor parallelism", infoTip("Tensor parallelism", "Row parallelizes weights by rows and Tensor parallelizes weights and KV across GPUs (experimental). Requires a multi-GPU setup. llama.cpp only.")), h("dd", { "data-field": "llama_split_mode" }, llamaSplitMode.input),
-      h("dt", { "data-field": "llama_reasoning_budget" }, "Reasoning budget", infoTip("Reasoning budget", "Maximum tokens used for thinking (--reasoning-budget). 0 stops thinking immediately; -1 is unrestricted; a positive value limits it. llama.cpp only.")), h("dd", { "data-field": "llama_reasoning_budget" }, llamaReasoningBudget.input),
-      h("dt", { "data-field": "llama_fit" }, "Fit memory", infoTip("Fit memory", "Lets llama.cpp adjust unset arguments to fit GPU memory (--fit). llama.cpp only.")), h("dd", { "data-field": "llama_fit" }, llamaFit.input),
-      h("dt", { "data-field": "llama_fit_target" }, "Fit target", infoTip("Fit target", "Reserved MiB margin per GPU used by llama.cpp memory fitting (--fit-target). llama.cpp only.")), h("dd", { "data-field": "llama_fit_target" }, llamaFitTarget.input),
-      h("dt", { "data-field": "llama_reasoning" }, "Reasoning", infoTip("Reasoning", "Enables or disables thinking/reasoning mode (--reasoning). llama.cpp only.")), h("dd", { "data-field": "llama_reasoning" }, llamaReasoning.input),
-      h("dt", { "data-field": "llama_reasoning_preserve" }, "Preserve reasoning", infoTip("Preserve reasoning", "Keeps the reasoning trace across conversation turns (--reasoning-preserve). llama.cpp only.")), h("dd", { "data-field": "llama_reasoning_preserve" }, llamaReasoningPreserve.input),
-      h("dt", { "data-field": "llama_ple" }, "Engram table", infoTip("Engram table", "Replaces Qwen4's bundled Engram table with a separate downloaded GGUF file (--ple). Choose BF16, Q8_0, Q5_1, or IQ4_NL from the Engram folder. Empty keeps the table embedded in the quant. llama.cpp only.")), h("dd", { "data-field": "llama_ple" }, llamaPle.input),
-      h("dt", { "data-field": "llama_mmproj" }, "Vision projector", infoTip("Vision projector", "Path to the model's .mmproj file for multimodal GGUFs (--mmproj). Auto = only when the repo ships one in the model dir. llama.cpp only.")), h("dd", { "data-field": "llama_mmproj" }, llamaMmproj.input),
-      h("dt", { "data-field": "llama_no_mmproj" }, "Vision", infoTip("Vision", "On loads the multimodal projector when present; Off forbids it (--no-mmproj — saves memory on text-only use). llama.cpp only.")), h("dd", { "data-field": "llama_no_mmproj" }, llamaNoMmproj.input),
-      h("dt", { "data-field": "llama_kv_offload" }, "KV offload", infoTip("KV offload", "Keep the KV cache on the GPU (the default). Off moves it to CPU (-nkvo) — slower decoding but far less GPU memory. llama.cpp only.")), h("dd", { "data-field": "llama_kv_offload" }, llamaKvOffload.input),
-      h("dt", { "data-field": "llama_threads_batch" }, "Prefill threads", infoTip("Prefill threads", "CPU threads during batch/prompt processing (--threads-batch; default = generation threads). llama.cpp only.")), h("dd", { "data-field": "llama_threads_batch" }, llamaThreadsBatch.input),
-      h("dt", { "data-field": "llama_swa_checkpoints" }, "SWA checkpoints", infoTip("SWA checkpoints", "Full SWA cache states kept for revisiting context outside the sliding window (--swa-checkpoints; default 40). Each checkpoint costs memory — the main RAM lever on SWA models like gpt-oss, 0 = context size. llama.cpp only.")), h("dd", { "data-field": "llama_swa_checkpoints" }, llamaSwaCheckpoints.input),
-      h("dt", { "data-field": "llama_defrag_thold" }, "Defrag threshold", infoTip("Defrag threshold", "KV fragmentation level that triggers cache defragmentation (--defrag-thold 0.0–1.0; default 0.1). Higher = less CPU on defrag, more wasted memory. llama.cpp only.")), h("dd", { "data-field": "llama_defrag_thold" }, llamaDefragThold.input),
-      h("dt", { "data-field": "llama_cache_reuse" }, "Cache reuse", infoTip("Cache reuse", "Minimum prompt-cache chunk reused via context shift between requests (--cache-reuse; default 64 tokens). Lower reuses more, higher wastes less. llama.cpp only.")), h("dd", { "data-field": "llama_cache_reuse" }, llamaCacheReuse.input),
-      h("dt", { "data-field": "llama_ctx_checkpoints" }, "Ctx checkpoints", infoTip("Ctx checkpoints", "Per-slot context checkpoints for the slot save/restore actions (--ctx-checkpoints; default 32) — pairs with the engine's Slot save/restore option. llama.cpp only.")), h("dd", { "data-field": "llama_ctx_checkpoints" }, llamaCtxCheckpoints.input),
-      h("dt", { "data-field": "llama_lora" }, "LoRA adapters", infoTip("LoRA adapters", "Comma-separated adapters: \"path=0.8\" scales (--lora-scaled), a bare path applies at scale 1 (--lora). Must match the base model's architecture. llama.cpp only.")), h("dd", { "data-field": "llama_lora" }, llamaLora.input),
-      h("dt", { "data-field": "llama_control_vector" }, "Control vectors", infoTip("Control vectors", "Comma-separated .gguf control-vector files (--control-vector) steering generation style. Must match the base architecture. llama.cpp only.")), h("dd", { "data-field": "llama_control_vector" }, llamaControlVector.input),
-      h("dt", { "data-field": "llama_override_tensor" }, "Tensor overrides", infoTip("Tensor overrides", "Advanced: regex=buffer rules (--override-tensor), e.g. exps=CPU keeps only expert tensors on the CPU — finer-grained than the MoE toggles. llama.cpp only.")), h("dd", { "data-field": "llama_override_tensor" }, llamaOverrideTensor.input),
-      h("dt", { "data-field": "gguf_engine" }, "GGUF engine", infoTip("GGUF engine", "Which mlx-serve backend runs GGUF: ds4, llama.cpp or Auto. Independent from MLX GGUF.")), h("dd", { "data-field": "gguf_engine" }, ggufEngine.input),
-      h("dt", { "data-field": "mlx_gguf" }, "MLX GGUF", infoTip("MLX GGUF", "Serve GGUF files on the MLX path with --mlx-gguf instead of llama.cpp/DS4. Experimental; No keeps mlx-serve's normal GGUF routing.")), h("dd", { "data-field": "mlx_gguf" }, mlxGGUF.input),
-    ),
+  generalPanel.prepend(...generalHead);
+  addTab("memory", "Memory",
+    ["state_format", "expert_memory", "ple_memory", "llama_parallel", "llama_gpu_layers", "llama_cpu_moe", "llama_n_cpu_moe", "llama_kv_offload", "llama_load_mode", "llama_fit", "llama_fit_target", "llama_kv_unified", "llama_kv_unified_per_slot"],
+    h("dt", { "data-field": "state_format" }, "State format", infoTip("State format", "Engine state precision between requests — 32-bit is the default, bf16 is smaller. Splash-only.")), h("dd", { "data-field": "state_format" }, stateFormat.input),
+    h("dt", { "data-field": "expert_memory" }, "Expert memory", infoTip("Expert memory", "MoE routed-expert streaming store — RAM reserved for streaming experts. Default = engine default; Custom = exact bytes. Splash-only.")), h("dd", { "data-field": "expert_memory" }, expert.input),
+    h("dt", { "data-field": "ple_memory" }, "PLe memory", infoTip("PLe memory", "PLE n-gram table RAM (Qwen3.8-Flash-Next). Default = engine default; Custom = exact bytes. Splash-only.")), h("dd", { "data-field": "ple_memory" }, ple.input),
+    h("dt", { "data-field": "llama_parallel" }, "Parallel sequences", infoTip("Parallel sequences", "llama.cpp decodes up to N requests together — each holds a FULL context of KV from load. 1 = lowest memory (the default); raising it multiplies the KV cost. llama.cpp only.")), h("dd", { "data-field": "llama_parallel" }, llamaParallel.input),
+    h("dt", { "data-field": "llama_gpu_layers" }, "GPU layers", infoTip("GPU layers", "Max layers kept on the GPU (-ngl): All, Auto, or an exact count. Fewer layers offload work to the CPU — slower but lighter. llama.cpp only.")), h("dd", { "data-field": "llama_gpu_layers" }, llamaGpuLayers.input),
+    h("dt", { "data-field": "llama_cpu_moe" }, "MoE experts on CPU", infoTip("MoE experts on CPU", "Keep all Mixture-of-Experts routed-expert weights on the CPU (--cpu-moe) — big memory lever for MoE models, moderate speed cost. llama.cpp only.")), h("dd", { "data-field": "llama_cpu_moe" }, llamaCpuMoe.input),
+    h("dt", { "data-field": "llama_n_cpu_moe" }, "MoE CPU layers", infoTip("MoE CPU layers", "Keep only the first N layers' MoE expert weights on the CPU (--n-cpu-moe N). Set this or the toggle above, not both. llama.cpp only.")), h("dd", { "data-field": "llama_n_cpu_moe" }, llamaNCpuMoe.input),
+    h("dt", { "data-field": "llama_kv_offload" }, "KV offload", infoTip("KV offload", "Keep the KV cache on the GPU (the default). Off moves it to CPU (-nkvo) — slower decoding but far less GPU memory. llama.cpp only.")), h("dd", { "data-field": "llama_kv_offload" }, llamaKvOffload.input),
+    h("dt", { "data-field": "llama_load_mode" }, "Load mode", infoTip("Load mode", "How the model stays in RAM (-lm): mmap, mlock (pinned, no swap), both, plain read, or DirectIO. llama.cpp only.")), h("dd", { "data-field": "llama_load_mode" }, llamaLoadMode.input),
+    h("dt", { "data-field": "llama_fit" }, "Fit memory", infoTip("Fit memory", "Lets llama.cpp adjust unset arguments to fit GPU memory (--fit). llama.cpp only.")), h("dd", { "data-field": "llama_fit" }, llamaFit.input),
+    h("dt", { "data-field": "llama_fit_target" }, "Fit target", infoTip("Fit target", "Reserved MiB margin per GPU used by llama.cpp memory fitting (--fit-target). llama.cpp only.")), h("dd", { "data-field": "llama_fit_target" }, llamaFitTarget.input),
+    h("dt", { "data-field": "llama_kv_unified" }, "Unified KV", infoTip("Unified KV", "Single KV pool shared across all sequences (-kvu / --no-kvu) instead of a full per-sequence cache. Auto follows the engine's slot rule. llama.cpp only.")), h("dd", { "data-field": "llama_kv_unified" }, llamaKvUnified.input),
+    h("dt", { "data-field": "llama_kv_unified_per_slot" }, "Context per slot", infoTip("Context per slot", "Per-slot context limit for the unified KV pool (--kv-unified-per-slot): the shared pool is sized slots × N. llama.cpp only.")), h("dd", { "data-field": "llama_kv_unified_per_slot" }, llamaKvUnifiedPerSlot.input),
   );
-  const body = h("div", { class: "modal-cols" }, colA, colB);
+  addTab("performance", "Performance",
+    ["llama_flash_attn", "llama_batch_size", "llama_ubatch_size", "llama_threads", "llama_threads_batch", "prefill_chunk", "ple_gpu", "llama_keep", "llama_split_mode"],
+    h("dt", { "data-field": "llama_flash_attn" }, "Flash Attention", infoTip("Flash Attention", "llama.cpp Flash Attention (-fa). Auto lets the engine decide; several models require On to quantize the KV cache. llama.cpp only.")), h("dd", { "data-field": "llama_flash_attn" }, llamaFlashAttn.input),
+    h("dt", { "data-field": "llama_batch_size" }, "Batch size", infoTip("Batch size", "Logical maximum batch size (-b, default 2048) — prefill speed vs RAM. llama.cpp only.")), h("dd", { "data-field": "llama_batch_size" }, llamaBatchSize.input),
+    h("dt", { "data-field": "llama_ubatch_size" }, "Physical batch", infoTip("Physical batch", "Physical maximum batch size (-ub, default 512) — compute buffer size. llama.cpp only.")), h("dd", { "data-field": "llama_ubatch_size" }, llamaUbatchSize.input),
+    h("dt", { "data-field": "llama_threads" }, "CPU threads", infoTip("CPU threads", "Threads used during generation (-t; default auto). Mostly matters when layers run on the CPU. llama.cpp only.")), h("dd", { "data-field": "llama_threads" }, llamaThreads.input),
+    h("dt", { "data-field": "llama_threads_batch" }, "Prefill threads", infoTip("Prefill threads", "CPU threads during batch/prompt processing (--threads-batch; default = generation threads). llama.cpp only.")), h("dd", { "data-field": "llama_threads_batch" }, llamaThreadsBatch.input),
+    h("dt", { "data-field": "prefill_chunk" }, "Prefill chunk", infoTip("Prefill chunk", "Maximum tokens processed in each prefill batch for this model (--prefill-chunk). Smaller values reduce temporary compute memory.")), h("dd", { "data-field": "prefill_chunk" }, prefillChunk.input),
+    h("dt", { "data-field": "ple_gpu" }, "PLE on GPU", infoTip("PLE on GPU", "Run this model's PLE path on the GPU (--ple-gpu). Engine default is used when this field is empty.")), h("dd", { "data-field": "ple_gpu" }, pleGpu.input),
+    h("dt", { "data-field": "llama_keep" }, "Keep tokens", infoTip("Keep tokens", "Tokens from the start of the prompt never evicted (--keep; default 0, -1 all). llama.cpp only.")), h("dd", { "data-field": "llama_keep" }, llamaKeep.input),
+    h("dt", { "data-field": "llama_split_mode" }, "Tensor parallelism", infoTip("Tensor parallelism", "Row parallelizes weights by rows and Tensor parallelizes weights and KV across GPUs (experimental). Requires a multi-GPU setup. llama.cpp only.")), h("dd", { "data-field": "llama_split_mode" }, llamaSplitMode.input),
+  );
+  addTab("cache", "Cache",
+    ["llama_cache_ram", "llama_cache_reuse", "llama_swa_full", "llama_swa_checkpoints", "llama_ctx_checkpoints", "llama_defrag_thold"],
+    h("dt", { "data-field": "llama_cache_ram" }, "Cache RAM cap", infoTip("Cache RAM cap", "Maximum prompt-cache size in MiB (--cache-ram, default 8192; 0 disables). llama.cpp only.")), h("dd", { "data-field": "llama_cache_ram" }, llamaCacheRam.input),
+    h("dt", { "data-field": "llama_cache_reuse" }, "Cache reuse", infoTip("Cache reuse", "Minimum prompt-cache chunk reused via context shift between requests (--cache-reuse; default 64 tokens). Lower reuses more, higher wastes less. llama.cpp only.")), h("dd", { "data-field": "llama_cache_reuse" }, llamaCacheReuse.input),
+    h("dt", { "data-field": "llama_swa_full" }, "SWA cache size", infoTip("SWA cache size", "Full-size sliding-window attention cache instead of the windowed default — better quality at long context but multiplies KV memory on SWA models (e.g. gpt-oss). llama.cpp only.")), h("dd", { "data-field": "llama_swa_full" }, llamaSwaFull.input),
+    h("dt", { "data-field": "llama_swa_checkpoints" }, "SWA checkpoints", infoTip("SWA checkpoints", "Full SWA cache states kept for revisiting context outside the sliding window (--swa-checkpoints; default 40). Each checkpoint costs memory — the main RAM lever on SWA models like gpt-oss, 0 = context size. llama.cpp only.")), h("dd", { "data-field": "llama_swa_checkpoints" }, llamaSwaCheckpoints.input),
+    h("dt", { "data-field": "llama_ctx_checkpoints" }, "Ctx checkpoints", infoTip("Ctx checkpoints", "Per-slot context checkpoints for the slot save/restore actions (--ctx-checkpoints; default 32) — pairs with the engine's Slot save/restore option. llama.cpp only.")), h("dd", { "data-field": "llama_ctx_checkpoints" }, llamaCtxCheckpoints.input),
+    h("dt", { "data-field": "llama_defrag_thold" }, "Defrag threshold", infoTip("Defrag threshold", "KV fragmentation level that triggers cache defragmentation (--defrag-thold 0.0–1.0; default 0.1). Higher = less CPU on defrag, more wasted memory. llama.cpp only.")), h("dd", { "data-field": "llama_defrag_thold" }, llamaDefragThold.input),
+  );
+  addTab("speculative", "Speculative",
+    ["llama_spec_n_max", "llama_spec_type", "llama_spec_ngram_match", "llama_spec_ngram_min", "llama_spec_ngram_max"],
+    h("dt", { "data-field": "llama_spec_n_max" }, "Draft tokens", infoTip("Draft tokens", "Tokens the draft proposes per step (--spec-draft-n-max). DFlash2 drafts with block size 8 default to 7 here; other llama.cpp setups use the engine default. llama.cpp only.")), h("dd", { "data-field": "llama_spec_n_max" }, llamaSpecNMax.input),
+    h("dt", { "data-field": "llama_spec_type" }, "Speculative decoding", infoTip("Speculative decoding", "MTP uses Qwen4's built-in prediction head. DSpark and DFlash use external draft heads. Ngram uses prompt history. MTP+Ngram combines both strategies. Auto lets llama.cpp detect the draft. llama.cpp only.")), h("dd", { "data-field": "llama_spec_type" }, llamaSpecType.input),
+    h("dt", { "data-field": "llama_spec_ngram_match" }, "Ngram match", infoTip("Ngram match", "Lookup length for Ngram speculative decoding (--spec-ngram-mod-n-match). llama.cpp only.")), h("dd", { "data-field": "llama_spec_ngram_match" }, llamaSpecNgramMatch.input),
+    h("dt", { "data-field": "llama_spec_ngram_min" }, "Ngram draft min", infoTip("Ngram draft minimum", "Minimum Ngram draft tokens (--spec-ngram-mod-n-min). llama.cpp only.")), h("dd", { "data-field": "llama_spec_ngram_min" }, llamaSpecNgramMin.input),
+    h("dt", { "data-field": "llama_spec_ngram_max" }, "Ngram draft max", infoTip("Ngram draft maximum", "Maximum Ngram draft tokens (--spec-ngram-mod-n-max). llama.cpp only.")), h("dd", { "data-field": "llama_spec_ngram_max" }, llamaSpecNgramMax.input),
+  );
+  addTab("ane", "ANE",
+    ["ane", "recalibrate_ane", "ane_ffn_share", "ane_ffn_minimum_rows", "ane_mlx", "ane_prefill", "ane_slots", "ane_image", "ane_video", "ane_audio", "ane_split"],
+    h("dt", { "data-field": "ane" }, "ANE", infoTip("ANE (Splash)", "Use the Apple Neural Engine for supported prefill. Off runs prefill on the GPU alone. Splash-only.")), h("dd", { "data-field": "ane" }, splashAne.input),
+    h("dt", { "data-field": "recalibrate_ane" }, "Recalibrate ANE", infoTip("Recalibrate ANE", "Recalibrate the ANE FFN share when the model loads. Splash-only.")), h("dd", { "data-field": "recalibrate_ane" }, recalibrateAne.input),
+    h("dt", { "data-field": "ane_ffn_share" }, "ANE FFN share", infoTip("ANE FFN share", "Fixed Neural Engine share of dense FFN prefill. Splash-only.")), h("dd", { "data-field": "ane_ffn_share" }, aneFfnShare.input),
+    h("dt", { "data-field": "ane_ffn_minimum_rows" }, "ANE minimum rows", infoTip("ANE minimum rows", "Least prefill rows that may use the ANE. Splash-only.")), h("dd", { "data-field": "ane_ffn_minimum_rows" }, aneFfnMinimumRows.input),
+    h("dt", { "data-field": "ane_mlx" }, "ANE", infoTip("ANE (MLX-serve)", "Serve supported MLX dense packages on the ANE instead of the GPU.")), h("dd", { "data-field": "ane_mlx" }, mlxAne.input),
+    h("dt", { "data-field": "ane_prefill" }, "ANE prefill", infoTip("ANE prefill", "Offload supported dense MLP prefill rows to the ANE.")), h("dd", { "data-field": "ane_prefill" }, mlxAnePrefill.input),
+    h("dt", { "data-field": "ane_slots" }, "ANE slots", infoTip("ANE slots", "Concurrent requests using the ANE, from 1 to 4.")), h("dd", { "data-field": "ane_slots" }, mlxAneSlots.input),
+    h("dt", { "data-field": "ane_image" }, "ANE image", infoTip("ANE image", "Use ANE for supported image/DiT blocks.")), h("dd", { "data-field": "ane_image" }, mlxAneImage.input),
+    h("dt", { "data-field": "ane_video" }, "ANE video", infoTip("ANE video", "Use ANE for supported video/DiT blocks.")), h("dd", { "data-field": "ane_video" }, mlxAneVideo.input),
+    h("dt", { "data-field": "ane_audio" }, "ANE audio", infoTip("ANE audio", "Use ANE for supported audio/DiT/ACE-Step blocks.")), h("dd", { "data-field": "ane_audio" }, mlxAneAudio.input),
+    h("dt", { "data-field": "ane_split" }, "ANE split", infoTip("ANE split", "Fraction of media work sent to the ANE.")), h("dd", { "data-field": "ane_split" }, mlxAneSplit.input),
+  );
+  addTab("advanced", "Advanced",
+    ["model_type", "llama_runner", "gguf_engine", "mlx_gguf", "llama_reasoning", "llama_reasoning_budget", "llama_reasoning_preserve", "llama_ple", "llama_mmproj", "llama_no_mmproj", "llama_lora", "llama_control_vector", "llama_override_tensor"],
+    h("dt", { "data-field": "model_type" }, "Type", infoTip("Type", "What this model is — a pure-text LLM runs on MLX-serve without the vision encoder (--no-vision, saves memory), a VLM keeps vision enabled, embeddings are served for /v1/embeddings. MLX-serve-only: Splash ignores it.")), h("dd", { "data-field": "model_type" }, mtype.input),
+    h("dt", { "data-field": "llama_runner" }, "llama.cpp runner", infoTip("llama.cpp runner", "Choose a custom imported llama.cpp build by tag. Default uses the general llama.cpp runner setting.")), h("dd", { "data-field": "llama_runner" }, llamaRunner.input),
+    h("dt", { "data-field": "gguf_engine" }, "GGUF engine", infoTip("GGUF engine", "Which mlx-serve backend runs GGUF: ds4, llama.cpp or Auto. Independent from MLX GGUF.")), h("dd", { "data-field": "gguf_engine" }, ggufEngine.input),
+    h("dt", { "data-field": "mlx_gguf" }, "MLX GGUF", infoTip("MLX GGUF", "Serve GGUF files on the MLX path with --mlx-gguf instead of llama.cpp/DS4. Experimental; No keeps mlx-serve's normal GGUF routing.")), h("dd", { "data-field": "mlx_gguf" }, mlxGGUF.input),
+    h("dt", { "data-field": "llama_reasoning" }, "Reasoning", infoTip("Reasoning", "Enables or disables thinking/reasoning mode (--reasoning). llama.cpp only.")), h("dd", { "data-field": "llama_reasoning" }, llamaReasoning.input),
+    h("dt", { "data-field": "llama_reasoning_budget" }, "Reasoning budget", infoTip("Reasoning budget", "Maximum tokens used for thinking (--reasoning-budget). 0 stops thinking immediately; -1 is unrestricted; a positive value limits it. llama.cpp only.")), h("dd", { "data-field": "llama_reasoning_budget" }, llamaReasoningBudget.input),
+    h("dt", { "data-field": "llama_reasoning_preserve" }, "Preserve reasoning", infoTip("Preserve reasoning", "Keeps the reasoning trace across conversation turns (--reasoning-preserve). llama.cpp only.")), h("dd", { "data-field": "llama_reasoning_preserve" }, llamaReasoningPreserve.input),
+    h("dt", { "data-field": "llama_ple" }, "Engram table", infoTip("Engram table", "Replaces Qwen4's bundled Engram table with a separate downloaded GGUF file (--ple). Choose BF16, Q8_0, Q5_1, or IQ4_NL from the Engram folder. Empty keeps the table embedded in the quant. llama.cpp only.")), h("dd", { "data-field": "llama_ple" }, llamaPle.input),
+    h("dt", { "data-field": "llama_mmproj" }, "Vision projector", infoTip("Vision projector", "Path to the model's .mmproj file for multimodal GGUFs (--mmproj). Auto = only when the repo ships one in the model dir. llama.cpp only.")), h("dd", { "data-field": "llama_mmproj" }, llamaMmproj.input),
+    h("dt", { "data-field": "llama_no_mmproj" }, "Vision", infoTip("Vision", "On loads the multimodal projector when present; Off forbids it (--no-mmproj — saves memory on text-only use). llama.cpp only.")), h("dd", { "data-field": "llama_no_mmproj" }, llamaNoMmproj.input),
+    h("dt", { "data-field": "llama_lora" }, "LoRA adapters", infoTip("LoRA adapters", "Comma-separated adapters: \"path=0.8\" scales (--lora-scaled), a bare path applies at scale 1 (--lora). Must match the base model's architecture. llama.cpp only.")), h("dd", { "data-field": "llama_lora" }, llamaLora.input),
+    h("dt", { "data-field": "llama_control_vector" }, "Control vectors", infoTip("Control vectors", "Comma-separated .gguf control-vector files (--control-vector) steering generation style. Must match the base architecture. llama.cpp only.")), h("dd", { "data-field": "llama_control_vector" }, llamaControlVector.input),
+    h("dt", { "data-field": "llama_override_tensor" }, "Tensor overrides", infoTip("Tensor overrides", "Advanced: regex=buffer rules (--override-tensor), e.g. exps=CPU keeps only expert tensors on the CPU — finer-grained than the MoE toggles. llama.cpp only.")), h("dd", { "data-field": "llama_override_tensor" }, llamaOverrideTensor.input),
+  );
+  const paintTabs = () => {
+    for (const t of OPT_TABS) {
+      const active = t.id === optTab;
+      t.btn.classList.toggle("tab-active", active);
+      t.btn.setAttribute("aria-selected", active ? "true" : "false");
+      t.panel.style.display = active ? "" : "none";
+    }
+  };
+  // tabs whose rows are all gated away by the engine disappear; the active
+  // tab moves to the first visible one when it disappears
+  const refreshTabs = () => {
+    let fallback = "";
+    for (const t of OPT_TABS) {
+      const visible = Array.from(t.panel.querySelectorAll("dt")).some((dt) => (dt as HTMLElement).style.display !== "none");
+      t.btn.style.display = visible ? "" : "none";
+      if (visible && !fallback) fallback = t.id;
+    }
+    const cur = OPT_TABS.find((t) => t.id === optTab);
+    if (cur && cur.btn.style.display === "none") optTab = fallback;
+    paintTabs();
+  };
+  paintTabDirty = () => {
+    for (const t of OPT_TABS) {
+      const flag = t.btn.querySelector(".restart-flag");
+      const on = t.keys.some((k) => dirty.has(k));
+      if (on && !flag) t.btn.append(flagEl());
+      else if (!on && flag) flag.remove();
+    }
+  };
+
+  const body = h("div", { class: "modal-col" }, tabBar, panelsBox);
   const capsLine = body.querySelector("#caps-badges") as HTMLElement | null;
   const renderCaps = (caps: { vision: boolean; mmproj: string } | null) => {
     if (!capsLine) return;
@@ -1553,6 +1610,7 @@ async function detailModal(m: Model) {
     show("ple_gpu", mlx);
     show("llama_runner", lcpp);
     refreshDraftOptions();
+    refreshTabs();
   };
   onVisibilityChange = updateVisibility;
   updateVisibility();

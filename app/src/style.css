@@ -430,10 +430,8 @@ body {
 .modal-wide { inline-size: min(42rem, 94vw); }
 .modal-full { inline-size: min(92rem, 96vw); max-block-size: 94vh; }
 
-/* Model modal two-column layout (collapses to one on narrow windows).
-   Setting rows inside the columns stack: full-width controls, readable
-   descriptions — the side-by-side layout starves the left column. */
-.modal-cols { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 0 1.25rem; align-items: start; }
+/* Model modal body: single tabbed column; setting rows stack with
+   full-width controls and readable descriptions. */
 .modal-col { min-width: 0; }
 .modal-col .setting-row { display: flex; flex-direction: column; align-items: stretch; gap: 0.375rem; }
 .modal-col .setting-control { align-self: stretch; }
@@ -444,9 +442,6 @@ body {
 .modal-col .card-select { width: 100%; }
 .modal-col .draft-control { max-width: 100%; }
 .modal-col .draft-control .select { width: min(18.75rem, 100%); }
-@media (max-width: 64rem) {
-  .modal-cols { grid-template-columns: 1fr; }
-}
 
 .modal-head {
   display: flex;
