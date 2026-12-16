@@ -159,6 +159,44 @@ func TestBenchmarkNoModel(t *testing.T) {
 	}
 }
 
+// TestBenchmarkDefaults: with an empty store the three seed benchmarks
+// are listed (prefill speed, decode speed, long context); once a list
+// is saved it is returned unchanged — no seeding on top of it.
+func TestBenchmarkDefaults(t *testing.T) {
+	api := newEngineTestService(t)
+	got, err := api.ListBenchmarks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("defaults: %d", len(got))
+	}
+	if got[0].ID != "default-prefill" || got[0].Phase != "prefill" || got[0].MaxTokens != 0 {
+		t.Errorf("prefill default: %+v", got[0])
+	}
+	if got[1].ID != "default-decode" || got[1].Phase != "decode" || got[1].MaxTokens != 64 || got[1].Temperature != 0.7 {
+		t.Errorf("decode default: %+v", got[1])
+	}
+	if got[2].ID != "default-longctx" || got[2].Phase != "decode" {
+		t.Errorf("long-context default: %+v", got[2])
+	}
+	// the long prompts must actually be long (they stress prefill)
+	if len(got[0].Prompt) < 500 || len(got[2].Prompt) < 500 {
+		t.Errorf("default prompts too short: %d / %d", len(got[0].Prompt), len(got[2].Prompt))
+	}
+	// a saved list wins over the seeds
+	if err := api.SaveBenchmarks([]BenchmarkRequest{{ID: "mine", Phase: "decode", Prompt: "x"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = api.ListBenchmarks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "mine" {
+		t.Fatalf("saved list must not be seeded: %+v", got)
+	}
+}
+
 // TestBenchmarkSaveList: saved benchmark definitions round-trip
 // through the store (SaveBenchmarks replaces the list, ListBenchmarks
 // returns it).

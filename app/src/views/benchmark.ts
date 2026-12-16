@@ -18,10 +18,14 @@ interface TestSummary {
 // genId builds a client-chosen id for saved benchmarks.
 const genId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
+// preview truncates a prompt for display (the default prefill/long-
+// context prompts are long paragraphs).
+const preview = (s: string, n = 72) => (s.length > n ? `${s.slice(0, n).trimEnd()}…` : s);
+
 // summaryLine renders the last test as one line:
 // "Última prueba realizada: <prompt> · model: <model> · context: <n> tok · prefill: <ms> · decode: <ms> · all time: <ms>"
 const summaryLine = (s: TestSummary) =>
-  `Última prueba realizada: ${s.prompt} · model: ${s.model} · context: ${s.context} tok · prefill: ${s.prefillMs} ms · decode: ${s.decodeMs} ms · all time: ${s.allMs} ms`;
+  `Última prueba realizada: ${preview(s.prompt)} · model: ${s.model} · context: ${s.context} tok · prefill: ${s.prefillMs} ms · decode: ${s.decodeMs} ms · all time: ${s.allMs} ms`;
 
 export function BenchmarkView(): HTMLElement {
   let prompts: BenchmarkRequest[] = [];
@@ -116,17 +120,18 @@ export function BenchmarkView(): HTMLElement {
   // summary of the last test (below the title)
   const summary = h("div", {}, last ? summaryLine(last) : "—");
 
-  // prompts list: each row ends with an "Iniciar test" button
-  const promptRow = (p: string) => {
-    const btn = h("button", { class: "btn", disabled: busy, onclick: () => { void runTest(p); } }, "Iniciar test");
-    return h("div", { class: "live-row" }, h("span", { class: "muted" }, p), btn);
+  // prompts list: each row shows the phase and a prompt preview, ending
+  // with an "Iniciar test" button
+  const promptRow = (p: BenchmarkRequest) => {
+    const btn = h("button", { class: "btn", disabled: busy, onclick: () => { void runTest(p.prompt); } }, "Iniciar test");
+    return h("div", { class: "live-row" }, h("span", { class: "muted" }, `${p.phase}: ${preview(p.prompt)}`), btn);
   };
 
   const historialBtn = h("button", { class: "btn", onclick: () => openHistory() }, "Historial");
   const addBtn = h("button", { class: "btn", onclick: () => openAddPrompt() }, "Add prompt");
 
   const promptBox = h("div", {},
-    ...(prompts.map((p) => promptRow(p.prompt))));
+    ...(prompts.map((p) => promptRow(p))));
   if (prompts.length === 0) promptBox.append(h("div", { class: "muted" }, "No prompts yet."));
 
   return h("section", { class: "view" },

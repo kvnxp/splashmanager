@@ -793,7 +793,8 @@ export const API = {
   launchOptions: bind<[], Record<string, string>>("API.LaunchOptions", () => []),
   /**
    * ListBenchmarks returns the saved benchmark definitions (the list the
-   * UI keeps; empty when none are saved).
+   * UI keeps). When nothing has been saved yet it returns the three seed
+   * benchmarks.
    */
   listBenchmarks: bind<[], BenchmarkRequest[]>("API.ListBenchmarks", () => []),
   /**
