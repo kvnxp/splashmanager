@@ -78,6 +78,7 @@ func testBenchmarkService(t *testing.T, srv *httptest.Server) API {
 	api.svc.pm.mu.Lock()
 	api.svc.pm.curKind = EngineLlamaCpp
 	api.svc.pm.loadID = "unsloth/gpt-oss-20b-GGUF"
+	api.svc.pm.status = "ready"
 	api.svc.pm.mu.Unlock()
 	return api
 }
@@ -172,6 +173,40 @@ func TestBenchmarkNoModel(t *testing.T) {
 	api := newEngineTestService(t)
 	if _, err := api.Benchmark([]BenchmarkRequest{{ID: "x"}}); err == nil || err.Error() != "no model served — load one first" {
 		t.Fatalf("want no-model error, got %v", err)
+	}
+}
+
+// TestBenchmarkAfterEngineSwitch: right after an engine switch the poll
+// snapshot (svc.model) is still stale — empty, the old engine just went
+// offline — while the process manager is already ready on the new model.
+// The benchmark must target the process manager's served model (mapped
+// through EngineModelID), not the stale snapshot.
+func TestBenchmarkAfterEngineSwitch(t *testing.T) {
+	var recorded []benchReq
+	srv := fakeBenchmarkEngine(t, &recorded)
+	defer srv.Close()
+	api := newEngineTestService(t)
+	api.svc.SetBase(srv.URL)
+	api.svc.client.SetAuthKey("sk-t")
+	api.svc.mu.Lock()
+	api.svc.model = "" // poll snapshot: the old engine just went offline
+	api.svc.mu.Unlock()
+	api.svc.pm.mu.Lock()
+	api.svc.pm.curKind = EngineMLXServe
+	api.svc.pm.loadID = "unsloth/gpt-oss-20b-GGUF"
+	api.svc.pm.engineID = "gpt-oss-20b-GGUF" // mlx-serve names it by the dir basename
+	api.svc.pm.status = "ready"
+	api.svc.pm.mu.Unlock()
+
+	res, err := api.Benchmark([]BenchmarkRequest{{ID: "s1", Prompt: "hi"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 || res[0].Err != "" || res[0].Model != "gpt-oss-20b-GGUF" {
+		t.Fatalf("result: %+v", res)
+	}
+	if len(recorded) != 1 || recorded[0].Model != "gpt-oss-20b-GGUF" {
+		t.Fatalf("requests: %+v", recorded)
 	}
 }
 

@@ -43,20 +43,49 @@ type BenchmarkResult struct {
 	Err             string  `json:"err"`
 }
 
+// servedModel returns the model id to benchmark against. The poll loop
+// refreshes svc.model every 2 s, so right after an engine switch — when
+// AutoLoad already reports the model served — the snapshot can still be
+// empty (the poll Health check fails against the dying old engine) or the
+// previous model. The process manager is the authority: when it is ready,
+// its loadID is the served registry id.
+func (a API) servedModel() string {
+	a.svc.mu.RLock()
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if pm != nil && pm.Status() == "ready" {
+		if id := pm.Serving(); id != "" {
+			return id
+		}
+	}
+	a.svc.mu.RLock()
+	defer a.svc.mu.RUnlock()
+	return a.svc.model
+}
+
+// pushBenchmarkLog records a benchmark failure in the app logs so the Logs
+// view shows what happened when a test never reaches the engine.
+func (a API) pushBenchmarkLog(text string) {
+	if a.svc.logs != nil {
+		a.svc.logs.Push("app", "benchmark: "+text)
+	}
+}
+
 // Benchmark runs the given tests against the served model, sequentially,
 // results in request order.
 func (a API) Benchmark(reqs []BenchmarkRequest) ([]BenchmarkResult, error) {
-	a.svc.mu.RLock()
-	model := a.svc.model
-	a.svc.mu.RUnlock()
+	model := a.servedModel()
 	if model == "" {
-		return nil, fmt.Errorf("no model served — load one first")
+		const msg = "no model served — load one first"
+		a.pushBenchmarkLog(msg)
+		return nil, fmt.Errorf("%s", msg)
 	}
 	res := make([]BenchmarkResult, len(reqs))
 	for i := range reqs {
 		tr, err := a.runBenchmarkTask(reqs[i])
 		if err != nil {
 			tr.Err = err.Error()
+			a.pushBenchmarkLog(reqs[i].ID + ": " + err.Error())
 		}
 		res[i] = tr
 	}
@@ -69,8 +98,9 @@ func (a API) Benchmark(reqs []BenchmarkRequest) ([]BenchmarkResult, error) {
 // token counts.
 func (a API) runBenchmarkTask(r BenchmarkRequest) (BenchmarkResult, error) {
 	var res BenchmarkResult
+	res.ID = r.ID
+	model := a.servedModel()
 	a.svc.mu.RLock()
-	model := a.svc.model
 	client := a.svc.client
 	a.svc.mu.RUnlock()
 	if model == "" {
@@ -80,7 +110,6 @@ func (a API) runBenchmarkTask(r BenchmarkRequest) (BenchmarkResult, error) {
 	if engineID == "" {
 		engineID = "local/" + model // splash namespace is the fallback
 	}
-	res.ID = r.ID
 	res.Model = engineID
 	prompt := r.Prompt
 	if strings.TrimSpace(prompt) == "" {
