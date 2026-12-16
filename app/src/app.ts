@@ -241,11 +241,10 @@ export function App(root: HTMLElement) {
   });
 
   // --- Engine update notifications ---
-  // Cuando un motor gestionado tiene una liberación más reciente que la
-  // versión instalada, se muestra un modal flotante una vez por sesión
-  // (los descartes persisten en localStorage). Se comprueba al arrancar y
-  // cada pocos minutos mientras la app está abierta, y nunca interrumpe
-  // una instalación en curso.
+  // When a managed engine has a release newer than the installed one, a
+  // floating notice is shown once per session (dismissals persist in
+  // localStorage). Checked at startup and every few minutes while the app
+  // is open, and never interrupting an install in progress.
   const ENGINE_KINDS: EngineKind[] = ["splash", "mlx-serve", "llama-cpp"];
   const shownUpdates = new Set<string>();
   const updateDismissedKey = (kind: EngineKind, version: string) =>
@@ -256,7 +255,7 @@ export function App(root: HTMLElement) {
   };
   const markUpdateDismissed = (kind: EngineKind, version: string) => {
     try { localStorage.setItem(updateDismissedKey(kind, version), "1"); }
-    catch { /* sin almacenamiento: se vuelve a mostrar una vez por sesión */ }
+    catch { /* no storage: shown again once per session */ }
   };
   const engineLabel = (kind: EngineKind) =>
     kind === "splash" ? "Splash" : kind === "mlx-serve" ? "MLX-serve" : "llama.cpp";
@@ -272,9 +271,9 @@ export function App(root: HTMLElement) {
     return cur ? cur.version : null;
   };
 
-  // Panel de notificaciones de engine: lista flotante esquina inferior derecha,
-  // la más reciente abajo. No bloquea la app; la campanilla del Dashboard
-  // alterna su visibilidad y muestra el contador pendiente.
+  // Engine update notice panel: floating list in the bottom-right corner,
+  // newest at the bottom. It does not block the app; the Dashboard bell
+  // toggles its visibility and shows the pending count.
   const updateContainerStyle =
     "position:fixed;bottom:24px;right:24px;width:min(360px,94vw);max-height:70vh;" +
     "overflow-y:auto;display:flex;flex-direction:column;gap:8px;" +
@@ -310,18 +309,18 @@ export function App(root: HTMLElement) {
       card.innerHTML = `
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
           <div style="min-width:0">
-            <div style="font-weight:600">Actualización de ${engineLabel(kind)} disponible</div>
-            <div style="opacity:0.75;font-size:0.8rem">Actual ${current ?? "desconocida"} → ${latest}</div>
-            <div style="margin-top:6px;font-size:0.78rem;opacity:0.8">Se descarga e aplica automáticamente.</div>
+            <div style="font-weight:600">Update available for ${engineLabel(kind)}</div>
+            <div style="opacity:0.75;font-size:0.8rem">Current ${current ?? "unknown"} → ${latest}</div>
+            <div style="margin-top:6px;font-size:0.78rem;opacity:0.8">Downloads and applies automatically.</div>
           </div>
-          <button aria-label="Cerrar" style="background:none;border:none;font-size:1.2rem;line-height:1;padding:2px 6px;cursor:pointer;opacity:0.5">&times;</button>
+          <button aria-label="Close" style="background:none;border:none;font-size:1.2rem;line-height:1;padding:2px 6px;cursor:pointer;opacity:0.5">&times;</button>
         </div>
         <div style="display:flex;gap:6px;margin-top:8px">
-          <button class="btn btn-ghost" style="flex:1">Descartar</button>
-          <button class="btn btn-primary" style="flex:1">Instalar ahora</button>
+          <button class="btn btn-ghost" style="flex:1">Dismiss</button>
+          <button class="btn btn-primary" style="flex:1">Install now</button>
         </div>
       `;
-      const closeBtn = card.querySelector("button[aria-label='Cerrar']") as HTMLButtonElement | null;
+      const closeBtn = card.querySelector("button[aria-label='Close']") as HTMLButtonElement | null;
       const dismissBtn = card.querySelector("button.btn-ghost") as HTMLButtonElement | null;
       const installBtn = card.querySelector("button.btn-primary") as HTMLButtonElement | null;
 
@@ -345,7 +344,7 @@ export function App(root: HTMLElement) {
         removeNotice();
         try {
           await API.installEngineWebFor(kind, latest);
-          Toast(`Actualización de ${engineLabel(kind)} iniciada — revisa Logs`);
+          Toast(`Update for ${engineLabel(kind)} started — check Logs`);
         } catch (e) { alert(String(e)); }
       });
       card.addEventListener("click", (e) => { if (e.target === card) removeNotice(); });
@@ -373,7 +372,7 @@ export function App(root: HTMLElement) {
     let changed = false;
     for (const kind of ENGINE_KINDS) {
       const status = await API.engineInstallStatusFor(kind).catch(() => "");
-      if (/^(starting|downloading|installing)/.test(status)) continue; // no interrumpir instalaciones
+      if (/^(starting|downloading|installing)/.test(status)) continue; // never interrupt an install in progress
       const latest = await latestVersionFor(kind);
       if (!latest) continue;
       const current = await currentVersionFor(kind);

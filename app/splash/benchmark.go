@@ -1,44 +1,50 @@
 package splash
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"strings"
-	"sync"
 	"time"
 )
 
-// BenchmarkRequest is one configurable benchmark test: phase "prefill"
-// (the prompt is processed, no output budget) or "decode" (the prompt is
-// processed and up to MaxTokens are generated at Temperature).
-// ID identifies the saved benchmark (the UI keeps a list of these).
+// BenchmarkRequest is one unified benchmark test: a single streaming chat
+// completion. An empty Prompt generates the benchmark prompt for the
+// variant (benchmarkPrompt — a random run id defeats any prefix cache):
+// "" / "5k" → ~5,000-token essay prompt, "10k" → ~10,000-token passage
+// ending in a science question. MaxTokens (0 → 256) and Temperature
+// (0 → 0.7) configure the generation. ID identifies the request in the
+// results.
 type BenchmarkRequest struct {
-	ID          string  `json:"id"`    // client-chosen id for saved benchmarks
-	Phase       string  `json:"phase"` // "prefill" | "decode"
-	Prompt      string  `json:"prompt"`
-	MaxTokens   int     `json:"max_tokens"`  // decode only: max new tokens (0 → 64)
-	Temperature float64 `json:"temperature"` // decode only: (0 → 0.7)
+	ID          string  `json:"id"`
+	Variant     string  `json:"variant"`     // "" | "5k" | "10k"
+	Prompt      string  `json:"prompt"`      // "" → generated prompt for the variant
+	MaxTokens   int     `json:"max_tokens"`  // 0 → 256
+	Temperature float64 `json:"temperature"` // 0 → 0.7
 }
 
-// BenchmarkResult is one benchmark test's outcome: how many prompt tokens
-// were processed, how many tokens were generated (decode only), the
-// wall time and tok/s over prompt + generated tokens.
+// BenchmarkResult is one unified test's outcome from a single streaming
+// request: the prompt/generated token counts, the time to the first token
+// (TTFT — the prefill phase), the decode time (first token → stream end),
+// and the two speeds they produce.
 type BenchmarkResult struct {
-	ID              string  `json:"id"` // the request's id, for result → benchmark matching
-	Phase           string  `json:"phase"`
-	Model           string  `json:"model"` // the engine-side model id used
+	ID              string  `json:"id"` // the request's id, for result → request matching
+	Model           string  `json:"model"`
 	PromptTokens    int     `json:"prompt_tokens"`
 	GeneratedTokens int     `json:"generated_tokens"`
-	TokS            float64 `json:"tok_s"`
-	Ms              int64   `json:"ms"`
+	TTFTMs          int64   `json:"ttft_ms"`       // request start → first token
+	PrefillTokS     float64 `json:"prefill_tok_s"` // prompt tokens / TTFT
+	DecodeTokS      float64 `json:"decode_tok_s"`  // (generated − 1) / decode time
+	DecodeMs        int64   `json:"decode_ms"`     // first token → stream end
+	TotalMs         int64   `json:"total_ms"`      // whole request
 	Text            string  `json:"text"`
 	Err             string  `json:"err"`
 }
 
-// Benchmark runs the given tests against the served model. Prefill and
-// decode tests may be mixed and run together (in parallel, results in
-// request order).
+// Benchmark runs the given tests against the served model, sequentially,
+// results in request order.
 func (a API) Benchmark(reqs []BenchmarkRequest) ([]BenchmarkResult, error) {
 	a.svc.mu.RLock()
 	model := a.svc.model
@@ -46,29 +52,21 @@ func (a API) Benchmark(reqs []BenchmarkRequest) ([]BenchmarkResult, error) {
 	if model == "" {
 		return nil, fmt.Errorf("no model served — load one first")
 	}
-	if len(reqs) == 0 {
-		return []BenchmarkResult{}, nil
-	}
 	res := make([]BenchmarkResult, len(reqs))
-	var wg sync.WaitGroup
 	for i := range reqs {
-		wg.Add(1)
-		go func(i int, r BenchmarkRequest) {
-			defer wg.Done()
-			tr, err := a.runBenchmarkTask(r)
-			if err != nil {
-				tr.Err = err.Error()
-			}
-			res[i] = tr
-		}(i, reqs[i])
+		tr, err := a.runBenchmarkTask(reqs[i])
+		if err != nil {
+			tr.Err = err.Error()
+		}
+		res[i] = tr
 	}
-	wg.Wait()
 	return res, nil
 }
 
-// runBenchmarkTask runs one benchmark test: a prefill sends the prompt
-// with no output budget (max_tokens 0); a decode sends the prompt with
-// the configured max_tokens (default 64) and temperature (default 0.7).
+// runBenchmarkTask runs one unified test: one streaming chat completion
+// (max_tokens default 256, temperature default 0.7, usage included) whose
+// SSE body is parsed for the first-token time, the decode window and the
+// token counts.
 func (a API) runBenchmarkTask(r BenchmarkRequest) (BenchmarkResult, error) {
 	var res BenchmarkResult
 	a.svc.mu.RLock()
@@ -78,123 +76,217 @@ func (a API) runBenchmarkTask(r BenchmarkRequest) (BenchmarkResult, error) {
 	if model == "" {
 		return res, fmt.Errorf("no model served — load one first")
 	}
-	if r.Phase != "prefill" && r.Phase != "decode" {
-		return res, fmt.Errorf("unknown phase %q", r.Phase)
-	}
 	engineID := a.svc.EngineModelID(model)
 	if engineID == "" {
 		engineID = "local/" + model // splash namespace is the fallback
 	}
 	res.ID = r.ID
-	res.Phase = r.Phase
 	res.Model = engineID
 	prompt := r.Prompt
 	if strings.TrimSpace(prompt) == "" {
-		prompt = "Explain why the sky is blue in one sentence."
+		prompt = benchmarkPrompt(r.Variant)
+	}
+	maxTokens := r.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = 256
+	}
+	temp := r.Temperature
+	if temp == 0 {
+		temp = 0.7
 	}
 	payload := map[string]any{
-		"model":      engineID,
-		"messages":   []map[string]string{{"role": "user", "content": prompt}},
-		"max_tokens": 0,
-		"stream":     false,
-	}
-	if r.Phase == "decode" {
-		maxTokens := r.MaxTokens
-		if maxTokens <= 0 {
-			maxTokens = 64
-		}
-		temp := r.Temperature
-		if temp == 0 {
-			temp = 0.7
-		}
-		payload["max_tokens"] = maxTokens
-		payload["temperature"] = temp
+		"model":          engineID,
+		"messages":       []map[string]string{{"role": "user", "content": prompt}},
+		"max_tokens":     maxTokens,
+		"temperature":    temp,
+		"stream":         true,
+		"stream_options": map[string]any{"include_usage": true},
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	start := time.Now()
-	var out struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-		Usage struct {
-			PromptTokens     int64 `json:"prompt_tokens"`
-			CompletionTokens int64 `json:"completion_tokens"`
-		} `json:"usage"`
-	}
-	if err := client.doLong(ctx, "POST", "/v1/chat/completions", payload, &out, 70*time.Second); err != nil {
+	resp, err := client.streamPost(ctx, "/v1/chat/completions", payload, 70*time.Second)
+	if err != nil {
 		return res, err
 	}
-	if len(out.Choices) > 0 {
-		res.Text = strings.TrimSpace(out.Choices[0].Message.Content)
+	defer resp.Body.Close()
+
+	var (
+		text   strings.Builder
+		chunks int
+		ttft   time.Duration = -1
+		usage  struct {
+			PromptTokens     int64 `json:"prompt_tokens"`
+			CompletionTokens int64 `json:"completion_tokens"`
+		}
+	)
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
+				} `json:"delta"`
+			} `json:"choices"`
+			Usage *struct {
+				PromptTokens     int64 `json:"prompt_tokens"`
+				CompletionTokens int64 `json:"completion_tokens"`
+			} `json:"usage"`
+		}
+		if json.Unmarshal([]byte(data), &chunk) != nil {
+			continue
+		}
+		if chunk.Usage != nil {
+			usage.PromptTokens = chunk.Usage.PromptTokens
+			usage.CompletionTokens = chunk.Usage.CompletionTokens
+		}
+		for _, ch := range chunk.Choices {
+			delta := ch.Delta.Content
+			if delta == "" {
+				delta = ch.Delta.ReasoningContent
+			}
+			if delta == "" {
+				continue
+			}
+			if ttft < 0 {
+				ttft = time.Since(start)
+			}
+			chunks++
+			text.WriteString(delta)
+		}
 	}
-	res.PromptTokens = int(out.Usage.PromptTokens)
-	res.GeneratedTokens = int(out.Usage.CompletionTokens)
-	if res.GeneratedTokens == 0 && res.Text != "" {
-		// engines without usage: estimate by whitespace chunks
-		res.GeneratedTokens = len(strings.Fields(res.Text))
+	end := time.Now()
+	if err := scanner.Err(); err != nil {
+		return res, err
 	}
-	elapsed := time.Since(start)
-	res.Ms = elapsed.Milliseconds()
-	total := res.PromptTokens + res.GeneratedTokens
-	if total > 0 && elapsed.Seconds() > 0 {
-		res.TokS = float64(total) / elapsed.Seconds()
+
+	res.PromptTokens = int(usage.PromptTokens)
+	if res.PromptTokens == 0 {
+		// engines without usage: estimate by whitespace words
+		res.PromptTokens = len(strings.Fields(prompt))
+	}
+	res.GeneratedTokens = int(usage.CompletionTokens)
+	if res.GeneratedTokens == 0 {
+		res.GeneratedTokens = chunks
+	}
+	res.Text = strings.TrimSpace(text.String())
+	if ttft < 0 {
+		ttft = end.Sub(start)
+	}
+	decodeSec := end.Sub(start).Seconds() - ttft.Seconds()
+	res.TTFTMs = ttft.Milliseconds()
+	res.TotalMs = end.Sub(start).Milliseconds()
+	res.DecodeMs = time.Duration(decodeSec * float64(time.Second)).Milliseconds()
+	if ttft.Seconds() > 0 {
+		res.PrefillTokS = float64(res.PromptTokens) / ttft.Seconds()
+	}
+	if res.GeneratedTokens > 1 && decodeSec > 0 {
+		res.DecodeTokS = float64(res.GeneratedTokens-1) / decodeSec
 	}
 	return res, nil
 }
 
-// benchmarkStoreKey is the store setting holding the saved benchmark
-// definitions as JSON.
-const benchmarkStoreKey = "benchmarks"
-
-// defaultBenchmarks are the three seed benchmarks the view shows before
-// the user saves their own list: a prefill-speed test (long prompt, no
-// output budget), a decode-speed test (short prompt, 64 tokens) and a
-// long-context test (long prompt ending in a question, decoded under
-// load). The ids are stable so the first SaveBenchmarks persists them
-// as-is.
-func defaultBenchmarks() []BenchmarkRequest {
-	const longPassage = "The history of computing stretches far beyond the electronic era. Counting aids such as the abacus served merchants for thousands of years, and in the nineteenth century Charles Babbage designed the Difference Engine and the Analytical Engine, the latter anticipating most of the architecture a modern computer uses: a store of data, a unit that operates on it, and control flow directed by a sequence of instructions. Ada Lovellace wrote what is recognized as the first algorithm intended for such a machine. In the first half of the twentieth century, machines like the ENIAC and later the Colossus solved problems by rewiring their circuits, and the stored-program concept — instructions kept in the same memory as data, first described in the 1945 EDVAC report — made general-purpose machines practical. The invention of the transistor at Bell Labs in 1947 replaced fragile vacuum tubes, and integrated circuits of the following decade put thousands of transistors on a single chip. Miniaturization followed a steep cost curve that Gordon Moore observed in 1965 and that the industry has tracked ever since: roughly doubling the number of transistors per chip every two years. Mainframes, minicomputers, and finally microprocessors spread computation from machine rooms to desks, and the ARPANET linked separate machines into the network that grew into the internet. Software evolved in step, from machine code to compilers, operating systems, databases, and graphical interfaces. Today's laptops carry billions of transistors and execute more arithmetic per second than the entire Allied war effort of the 1940s, while specialized accelerators for graphics and machine learning push the frontier further."
-	return []BenchmarkRequest{
-		{ID: "default-prefill", Phase: "prefill", Prompt: longPassage + "\n\nDo not answer. This prompt only measures how fast the model processes a long context.", MaxTokens: 0, Temperature: 0},
-		{ID: "default-decode", Phase: "decode", Prompt: "Write a short poem about the sea at sunset.", MaxTokens: 64, Temperature: 0.7},
-		{ID: "default-longctx", Phase: "decode", Prompt: longPassage + "\n\nIn two sentences, what made the stored-program concept a turning point?", MaxTokens: 64, Temperature: 0.7},
+// benchmarkPrompt generates the benchmark prompt for one variant: a random
+// run id (defeats any prefix cache), a repeated passage and a closing
+// question. "" / "5k" → ~5,000 tokens ending in an essay question; "10k" →
+// ~10,000 tokens ending in a science question the model answers.
+func benchmarkPrompt(variant string) string {
+	const sentence = "Local inference performance depends on memory bandwidth and system latency, and every token produced on a laptop crosses those two limits."
+	reps := 205 // ≈ 5,000 tokens on the live engine
+	question := "\nIn an essay of a few paragraphs, discuss how these two limits shape the design of local language model runtimes."
+	if variant == "10k" {
+		reps = 415 // ≈ 10,000 tokens on the live engine
+		question = "\nUsing the context above, answer this science question in a few sentences: Why is the sky blue during the day and red at sunset?"
 	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Benchmark run %d:\n\n", rand.Intn(1_000_000))
+	for i := 0; i < reps; i++ {
+		b.WriteString(sentence)
+		b.WriteByte('\n')
+	}
+	b.WriteString(question)
+	return b.String()
 }
 
-// ListBenchmarks returns the saved benchmark definitions (the list the
-// UI keeps). When nothing has been saved yet it returns the three seed
-// benchmarks.
-func (a API) ListBenchmarks() ([]BenchmarkRequest, error) {
-	st, err := a.store()
-	if err != nil {
-		return nil, err
-	}
-	raw, err := st.GetSetting(benchmarkStoreKey)
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(raw) == "" {
-		return defaultBenchmarks(), nil
-	}
-	var reqs []BenchmarkRequest
-	if err := json.Unmarshal([]byte(raw), &reqs); err != nil {
-		return nil, fmt.Errorf("invalid saved benchmarks: %w", err)
-	}
-	return reqs, nil
+const (
+	benchmarkHistoryKey   = "benchmark_history"
+	benchmarkHistoryLimit = 200
+)
+
+// BenchmarkHistoryEntry is one benchmark test result persisted in the app
+// database (a JSON list in the settings table).
+type BenchmarkHistoryEntry struct {
+	Label           string  `json:"label"`
+	Model           string  `json:"model"`
+	PromptTokens    int     `json:"prompt_tokens"`
+	GeneratedTokens int     `json:"generated_tokens"`
+	TTFTMs          int64   `json:"ttft_ms"`
+	PrefillTokS     float64 `json:"prefill_tok_s"`
+	DecodeTokS      float64 `json:"decode_tok_s"`
+	DecodeMs        int64   `json:"decode_ms"`
+	TotalMs         int64   `json:"total_ms"`
+	At              int64   `json:"at"` // epoch ms when the test finished
 }
 
-// SaveBenchmarks replaces the saved benchmark definitions.
-func (a API) SaveBenchmarks(reqs []BenchmarkRequest) error {
+// AppendBenchmarkHistory saves one test result to the history, newest first,
+// capped at benchmarkHistoryLimit entries. At zero → now.
+func (a API) AppendBenchmarkHistory(e BenchmarkHistoryEntry) error {
 	st, err := a.store()
 	if err != nil {
 		return err
 	}
-	data, err := json.Marshal(reqs)
+	if e.At == 0 {
+		e.At = time.Now().UnixMilli()
+	}
+	history, err := a.ListBenchmarkHistory()
 	if err != nil {
 		return err
 	}
-	return st.SetSetting(benchmarkStoreKey, string(data))
+	history = append([]BenchmarkHistoryEntry{e}, history...)
+	if len(history) > benchmarkHistoryLimit {
+		history = history[:benchmarkHistoryLimit]
+	}
+	data, err := json.Marshal(history)
+	if err != nil {
+		return err
+	}
+	return st.SetSetting(benchmarkHistoryKey, string(data))
+}
+
+// ListBenchmarkHistory returns the stored test results, newest first.
+func (a API) ListBenchmarkHistory() ([]BenchmarkHistoryEntry, error) {
+	st, err := a.store()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := st.GetSetting(benchmarkHistoryKey)
+	if err != nil {
+		return nil, err
+	}
+	if raw == "" {
+		return nil, nil
+	}
+	var history []BenchmarkHistoryEntry
+	if err := json.Unmarshal([]byte(raw), &history); err != nil {
+		return nil, fmt.Errorf("benchmark history: %w", err)
+	}
+	return history, nil
+}
+
+// ClearBenchmarkHistory deletes all stored test results.
+func (a API) ClearBenchmarkHistory() error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	return st.SetSetting(benchmarkHistoryKey, "[]")
 }

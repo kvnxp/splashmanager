@@ -38,38 +38,66 @@ export interface AutoLoadResult {
 }
 
 /**
- * BenchmarkRequest is one configurable benchmark test: phase "prefill"
- * (the prompt is processed, no output budget) or "decode" (the prompt is
- * processed and up to MaxTokens are generated at Temperature).
- * ID identifies the saved benchmark (the UI keeps a list of these).
+ * BenchmarkHistoryEntry is one benchmark test result persisted in the app
+ * database (a JSON list in the settings table).
+ */
+export interface BenchmarkHistoryEntry {
+  label: string;
+  model: string;
+  prompt_tokens: number;
+  generated_tokens: number;
+  ttft_ms: number;
+  prefill_tok_s: number;
+  decode_tok_s: number;
+  decode_ms: number;
+  total_ms: number;
+  /** epoch ms when the test finished */
+  at: number;
+}
+
+/**
+ * BenchmarkRequest is one unified benchmark test: a single streaming chat
+ * completion. An empty Prompt generates the benchmark prompt for the
+ * variant (benchmarkPrompt — a random run id defeats any prefix cache):
+ * "" / "5k" → ~5,000-token essay prompt, "10k" → ~10,000-token passage
+ * ending in a science question. MaxTokens (0 → 256) and Temperature
+ * (0 → 0.7) configure the generation. ID identifies the request in the
+ * results.
  */
 export interface BenchmarkRequest {
-  /** client-chosen id for saved benchmarks */
   id: string;
-  /** "prefill" | "decode" */
-  phase: string;
+  /** "" | "5k" | "10k" */
+  variant: string;
+  /** "" → generated prompt for the variant */
   prompt: string;
-  /** decode only: max new tokens (0 → 64) */
+  /** 0 → 256 */
   max_tokens: number;
-  /** decode only: (0 → 0.7) */
+  /** 0 → 0.7 */
   temperature: number;
 }
 
 /**
- * BenchmarkResult is one benchmark test's outcome: how many prompt tokens
- * were processed, how many tokens were generated (decode only), the
- * wall time and tok/s over prompt + generated tokens.
+ * BenchmarkResult is one unified test's outcome from a single streaming
+ * request: the prompt/generated token counts, the time to the first token
+ * (TTFT — the prefill phase), the decode time (first token → stream end),
+ * and the two speeds they produce.
  */
 export interface BenchmarkResult {
-  /** the request's id, for result → benchmark matching */
+  /** the request's id, for result → request matching */
   id: string;
-  phase: string;
-  /** the engine-side model id used */
   model: string;
   prompt_tokens: number;
   generated_tokens: number;
-  tok_s: number;
-  ms: number;
+  /** request start → first token */
+  ttft_ms: number;
+  /** prompt tokens / TTFT */
+  prefill_tok_s: number;
+  /** (generated − 1) / decode time */
+  decode_tok_s: number;
+  /** first token → stream end */
+  decode_ms: number;
+  /** whole request */
+  total_ms: number;
   text: string;
   err: string;
 }
@@ -585,6 +613,11 @@ export const API = {
    */
   addedInterfaces: bind<[], Iface[]>("API.AddedInterfaces", () => []),
   /**
+   * AppendBenchmarkHistory saves one test result to the history, newest first,
+   * capped at benchmarkHistoryLimit entries. At zero → now.
+   */
+  appendBenchmarkHistory: bind<[BenchmarkHistoryEntry], void>("API.AppendBenchmarkHistory", (e: BenchmarkHistoryEntry) => [e]),
+  /**
    * AutoLoad wraps the relay's load-on-demand hook for external callers: the
    * standalone router asks through the RPC bridge so a generation request for
    * a registered but unloaded model triggers the load instead of failing with
@@ -594,9 +627,8 @@ export const API = {
   /** AutoUpdateEngine reports whether auto-update checks run on startup. */
   autoUpdateEngine: bind<[], boolean>("API.AutoUpdateEngine", () => []),
   /**
-   * Benchmark runs the given tests against the served model. Prefill and
-   * decode tests may be mixed and run together (in parallel, results in
-   * request order).
+   * Benchmark runs the given tests against the served model, sequentially,
+   * results in request order.
    */
   benchmark: bind<[BenchmarkRequest[]], BenchmarkResult[]>("API.Benchmark", (reqs: BenchmarkRequest[]) => [reqs]),
   /**
@@ -635,6 +667,8 @@ export const API = {
   checkModelUpdates: bind<[], ModelUpdate[]>("API.CheckModelUpdates", () => []),
   /** ClearAPIRequests empties the router's request ring. */
   clearAPIRequests: bind<[], void>("API.ClearAPIRequests", () => []),
+  /** ClearBenchmarkHistory deletes all stored test results. */
+  clearBenchmarkHistory: bind<[], void>("API.ClearBenchmarkHistory", () => []),
   /**
    * ClearCache removes app-managed cache files only. The managed engine must
    * be stopped because cache files may be in active use.
@@ -791,12 +825,8 @@ export const API = {
   latestLlamaCppVersion: bind<[], string>("API.LatestLlamaCppVersion", () => []),
   /** LaunchOptions returns the general launch options (Settings → General). */
   launchOptions: bind<[], Record<string, string>>("API.LaunchOptions", () => []),
-  /**
-   * ListBenchmarks returns the saved benchmark definitions (the list the
-   * UI keeps). When nothing has been saved yet it returns the three seed
-   * benchmarks.
-   */
-  listBenchmarks: bind<[], BenchmarkRequest[]>("API.ListBenchmarks", () => []),
+  /** ListBenchmarkHistory returns the stored test results, newest first. */
+  listBenchmarkHistory: bind<[], BenchmarkHistoryEntry[]>("API.ListBenchmarkHistory", () => []),
   /**
    * ListHFModels returns one page of HuggingFace models (50 rows), searched
    * by name, optionally filtered to a format tag (gguf/mlx, the way the
@@ -993,8 +1023,6 @@ export const API = {
   retryDownload: bind<[string], void>("API.RetryDownload", (id: string) => [id]),
   /** RevealPath shows a file in Finder (macOS open -R). */
   revealPath: bind<[string], void>("API.RevealPath", (path: string) => [path]),
-  /** SaveBenchmarks replaces the saved benchmark definitions. */
-  saveBenchmarks: bind<[BenchmarkRequest[]], void>("API.SaveBenchmarks", (reqs: BenchmarkRequest[]) => [reqs]),
   /** SaveLaunchOptions persists the general launch options. */
   saveLaunchOptions: bind<[Record<string, string>], void>("API.SaveLaunchOptions", (opts: Record<string, string>) => [opts]),
   /** SaveProfile inserts or updates a profile. */

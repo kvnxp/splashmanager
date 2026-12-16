@@ -841,7 +841,7 @@ async function detailModal(m: Model) {
     { value: "llama", label: "llama.cpp" },
   ], "", true, "Auto · Default");
   const mlxGGUF = choiceField(flags.mlx_gguf, [
-    { value: "on", label: "Sí" },
+    { value: "on", label: "Yes" },
     { value: "off", label: "No" },
   ], "", true, "No · Default");
   const prefillChunk = choiceField(flags.prefill_chunk, [], "e.g. 2048", true, "Engine default");
@@ -1213,7 +1213,7 @@ async function detailModal(m: Model) {
   // selected; sequences: mlx-serve serves GGUF over 4 llama.cpp sequences,
   // everything else starts at 1.
   let memMeta: MemoryMeta | null = null;
-  const estimateLine = h("div", { class: "muted", style: "font-size:0.6875rem;margin-top:2px;line-height:1.35" }, "Calculando estimación de memoria…");
+  const estimateLine = h("div", { class: "muted", style: "font-size:0.6875rem;margin-top:2px;line-height:1.35" }, "Estimating memory…");
   const GB = (n: number) => `${(n / 1073741824).toFixed(1)} GB`;
   const kvBytesPerElem = () => {
     if (effEngine() === "splash") {
@@ -1231,8 +1231,8 @@ async function detailModal(m: Model) {
     const meta = memMeta;
     if (!meta || !meta.layers || !meta.kv_heads || !meta.key_len) {
       estimateLine.textContent = memMeta === null
-        ? "Calculando estimación de memoria…"
-        : "Estimación no disponible: faltan datos de arquitectura";
+        ? "Estimating memory…"
+        : "Estimate unavailable: missing architecture data";
       estimateLine.style.color = "";
       return;
     }

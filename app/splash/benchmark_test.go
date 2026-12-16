@@ -2,22 +2,26 @@ package splash
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
 // benchReq is one recorded /v1/chat/completions request.
 type benchReq struct {
-	Model       string
-	Prompt      string
-	MaxTokens   *int
-	Temperature *float64
+	Model         string
+	Prompt        string
+	MaxTokens     *int
+	Temperature   *float64
+	Stream        *bool
+	StreamOptions map[string]any
 }
 
-// fakeBenchmarkEngine answers /v1/chat/completions: a request with
-// max_tokens 0 gets usage only (prefill), any other gets a choice with
-// five generated tokens (decode). Requests are recorded.
+// fakeBenchmarkEngine answers /v1/chat/completions with an SSE stream:
+// three content deltas, a usage chunk (5,000 prompt / 5 generated tokens)
+// and [DONE]. Requests are recorded.
 func fakeBenchmarkEngine(t *testing.T, recorded *[]benchReq) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -31,9 +35,10 @@ func fakeBenchmarkEngine(t *testing.T, recorded *[]benchReq) *httptest.Server {
 				Role    string `json:"role"`
 				Content string `json:"content"`
 			} `json:"messages"`
-			MaxTokens   *int     `json:"max_tokens"`
-			Temperature *float64 `json:"temperature"`
-			Stream      *bool    `json:"stream"`
+			MaxTokens     *int           `json:"max_tokens"`
+			Temperature   *float64       `json:"temperature"`
+			Stream        *bool          `json:"stream"`
+			StreamOptions map[string]any `json:"stream_options"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode request: %v", err)
@@ -43,12 +48,22 @@ func fakeBenchmarkEngine(t *testing.T, recorded *[]benchReq) *httptest.Server {
 		if got := r.Header.Get("Authorization"); got != "Bearer sk-t" {
 			t.Errorf("auth: %q", got)
 		}
-		*recorded = append(*recorded, benchReq{Model: body.Model, Prompt: body.Messages[0].Content, MaxTokens: body.MaxTokens, Temperature: body.Temperature})
-		if body.MaxTokens != nil && *body.MaxTokens == 0 {
-			w.Write([]byte(`{"usage":{"prompt_tokens":12}}`))
-			return
+		*recorded = append(*recorded, benchReq{
+			Model: body.Model, Prompt: body.Messages[0].Content,
+			MaxTokens: body.MaxTokens, Temperature: body.Temperature,
+			Stream: body.Stream, StreamOptions: body.StreamOptions,
+		})
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flush := w.(http.Flusher)
+		for _, d := range []string{"Hello ", "there ", "again"} {
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", d)
+			flush.Flush()
 		}
-		w.Write([]byte(`{"choices":[{"message":{"content":"Hello there"}}],"usage":{"prompt_tokens":12,"completion_tokens":5}}`))
+		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5000,\"completion_tokens\":5}}\n\n")
+		flush.Flush()
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		flush.Flush()
 	}))
 }
 
@@ -67,166 +82,140 @@ func testBenchmarkService(t *testing.T, srv *httptest.Server) API {
 	return api
 }
 
-// TestBenchmark: prefill and decode requests in one call, results in
-// order with prompt/generated token counts, text (decode only) and no
-// per-test error.
-func TestBenchmark(t *testing.T) {
+// TestBenchmarkUnified: the unified request streams with the defaults
+// (max_tokens 256, temperature 0.7, usage included), an empty prompt
+// generates the ~5k-token benchmark prompt (random run id), and the SSE
+// parse yields token counts, text and both speeds.
+func TestBenchmarkUnified(t *testing.T) {
+	var recorded []benchReq
+	srv := fakeBenchmarkEngine(t, &recorded)
+	defer srv.Close()
+	api := testBenchmarkService(t, srv)
+
+	res, err := api.Benchmark([]BenchmarkRequest{{ID: "u1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 {
+		t.Fatalf("results: %d", len(res))
+	}
+	r := res[0]
+	if r.ID != "u1" || r.Model != "unsloth/gpt-oss-20b-GGUF" || r.Err != "" {
+		t.Errorf("result: %+v", r)
+	}
+	if r.PromptTokens != 5000 || r.GeneratedTokens != 5 || r.Text != "Hello there again" {
+		t.Errorf("counts/text: %+v", r)
+	}
+	if r.TTFTMs < 0 || r.TotalMs < 0 || r.DecodeMs < 0 {
+		t.Errorf("timings: %+v", r)
+	}
+	if r.PrefillTokS <= 0 || r.DecodeTokS <= 0 {
+		t.Errorf("speeds: %+v", r)
+	}
+	if len(recorded) != 1 {
+		t.Fatalf("requests: %d", len(recorded))
+	}
+	req := recorded[0]
+	if req.Stream == nil || !*req.Stream {
+		t.Errorf("stream flag: %+v", req)
+	}
+	if req.MaxTokens == nil || *req.MaxTokens != 256 {
+		t.Errorf("default max_tokens: %+v", req.MaxTokens)
+	}
+	if req.Temperature == nil || *req.Temperature != 0.7 {
+		t.Errorf("default temperature: %+v", req.Temperature)
+	}
+	if opts, _ := req.StreamOptions["include_usage"].(bool); !opts {
+		t.Errorf("stream_options: %+v", req.StreamOptions)
+	}
+	if !strings.HasPrefix(req.Prompt, "Benchmark run ") {
+		t.Errorf("generated prompt: %.60q", req.Prompt)
+	}
+	if len(req.Prompt) < 5000 {
+		t.Errorf("generated prompt too short: %d chars", len(req.Prompt))
+	}
+}
+
+// TestBenchmarkCustomRequest: an explicit prompt and settings are sent as
+// given (no generated prompt, custom max_tokens/temperature).
+func TestBenchmarkCustomRequest(t *testing.T) {
 	var recorded []benchReq
 	srv := fakeBenchmarkEngine(t, &recorded)
 	defer srv.Close()
 	api := testBenchmarkService(t, srv)
 
 	res, err := api.Benchmark([]BenchmarkRequest{
-		{ID: "p1", Phase: "prefill", Prompt: "hi"},
-		{ID: "d1", Phase: "decode", Prompt: "hi", MaxTokens: 32, Temperature: 0.5},
+		{ID: "c1", Prompt: "hi", MaxTokens: 32, Temperature: 0.5},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res) != 2 {
-		t.Fatalf("results: %d", len(res))
-	}
-	if res[0].ID != "p1" || res[1].ID != "d1" {
-		t.Errorf("result ids: %q %q", res[0].ID, res[1].ID)
-	}
-	// prefill: prompt tokens only, no text, no error
-	if res[0].Phase != "prefill" || res[0].Model != "unsloth/gpt-oss-20b-GGUF" ||
-		res[0].PromptTokens != 12 || res[0].GeneratedTokens != 0 || res[0].Text != "" || res[0].Err != "" {
-		t.Errorf("prefill result: %+v", res[0])
-	}
-	// decode: generated tokens, text, no error
-	if res[1].Phase != "decode" || res[1].PromptTokens != 12 || res[1].GeneratedTokens != 5 ||
-		res[1].Text != "Hello there" || res[1].Err != "" {
-		t.Errorf("decode result: %+v", res[1])
-	}
-	if res[1].TokS <= 0 || res[1].Ms < 0 {
-		t.Errorf("decode stats: %+v", res[1])
-	}
-	if len(recorded) != 2 {
-		t.Fatalf("requests: %d", len(recorded))
-	}
-	// prefill sent max_tokens 0, decode sent the custom max_tokens/temperature
-	// (request order is not deterministic — the tests run in parallel)
-	foundPre, foundDec := false, false
-	for _, r := range recorded {
-		if r.MaxTokens != nil && *r.MaxTokens == 0 && !foundPre {
-			foundPre = true
-		}
-		if r.MaxTokens != nil && *r.MaxTokens == 32 && r.Temperature != nil && *r.Temperature == 0.5 {
-			foundDec = true
-		}
-	}
-	if !foundPre || !foundDec {
-		t.Errorf("recorded: %+v", recorded)
-	}
-}
-
-// TestBenchmarkDefaultPrompt: an empty prompt falls back to the default
-// one, and defaults (max_tokens 64, temperature 0.7) apply for a decode
-// without options.
-func TestBenchmarkDefaultPrompt(t *testing.T) {
-	var recorded []benchReq
-	srv := fakeBenchmarkEngine(t, &recorded)
-	defer srv.Close()
-	api := testBenchmarkService(t, srv)
-
-	res, err := api.Benchmark([]BenchmarkRequest{{Phase: "decode"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(res) != 1 || res[0].Err != "" {
+	if len(res) != 1 || res[0].Err != "" || res[0].PromptTokens != 5000 {
 		t.Fatalf("result: %+v", res)
 	}
 	if len(recorded) != 1 {
 		t.Fatalf("requests: %d", len(recorded))
 	}
-	if recorded[0].Prompt != "Explain why the sky is blue in one sentence." {
-		t.Errorf("default prompt: %v", recorded[0].Prompt)
+	if recorded[0].Prompt != "hi" {
+		t.Errorf("prompt: %q", recorded[0].Prompt)
 	}
-	if recorded[0].MaxTokens == nil || *recorded[0].MaxTokens != 64 {
-		t.Errorf("default max_tokens: %v", recorded[0].MaxTokens)
+	if recorded[0].MaxTokens == nil || *recorded[0].MaxTokens != 32 {
+		t.Errorf("max_tokens: %+v", recorded[0].MaxTokens)
 	}
-	if recorded[0].Temperature == nil || *recorded[0].Temperature != 0.7 {
-		t.Errorf("default temperature: %v", recorded[0].Temperature)
+	if recorded[0].Temperature == nil || *recorded[0].Temperature != 0.5 {
+		t.Errorf("temperature: %+v", recorded[0].Temperature)
 	}
 }
 
 // TestBenchmarkNoModel: without a served model the batch errors.
 func TestBenchmarkNoModel(t *testing.T) {
 	api := newEngineTestService(t)
-	if _, err := api.Benchmark([]BenchmarkRequest{{Phase: "prefill"}}); err == nil || err.Error() != "no model served — load one first" {
+	if _, err := api.Benchmark([]BenchmarkRequest{{ID: "x"}}); err == nil || err.Error() != "no model served — load one first" {
 		t.Fatalf("want no-model error, got %v", err)
 	}
 }
 
-// TestBenchmarkDefaults: with an empty store the three seed benchmarks
-// are listed (prefill speed, decode speed, long context); once a list
-// is saved it is returned unchanged — no seeding on top of it.
-func TestBenchmarkDefaults(t *testing.T) {
-	api := newEngineTestService(t)
-	got, err := api.ListBenchmarks()
-	if err != nil {
-		t.Fatal(err)
+// TestBenchmarkPromptUnique: two generated prompts differ in their run id
+// (prefix-cache defeat).
+func TestBenchmarkPromptUnique(t *testing.T) {
+	a, b := benchmarkPrompt(""), benchmarkPrompt("")
+	if a == b {
+		t.Fatal("generated prompts must differ (random run id)")
 	}
-	if len(got) != 3 {
-		t.Fatalf("defaults: %d", len(got))
-	}
-	if got[0].ID != "default-prefill" || got[0].Phase != "prefill" || got[0].MaxTokens != 0 {
-		t.Errorf("prefill default: %+v", got[0])
-	}
-	if got[1].ID != "default-decode" || got[1].Phase != "decode" || got[1].MaxTokens != 64 || got[1].Temperature != 0.7 {
-		t.Errorf("decode default: %+v", got[1])
-	}
-	if got[2].ID != "default-longctx" || got[2].Phase != "decode" {
-		t.Errorf("long-context default: %+v", got[2])
-	}
-	// the long prompts must actually be long (they stress prefill)
-	if len(got[0].Prompt) < 500 || len(got[2].Prompt) < 500 {
-		t.Errorf("default prompts too short: %d / %d", len(got[0].Prompt), len(got[2].Prompt))
-	}
-	// a saved list wins over the seeds
-	if err := api.SaveBenchmarks([]BenchmarkRequest{{ID: "mine", Phase: "decode", Prompt: "x"}}); err != nil {
-		t.Fatal(err)
-	}
-	got, err = api.ListBenchmarks()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 1 || got[0].ID != "mine" {
-		t.Fatalf("saved list must not be seeded: %+v", got)
+	if !strings.HasPrefix(a, "Benchmark run ") || !strings.HasPrefix(b, "Benchmark run ") {
+		t.Errorf("prompt headers: %.40q / %.40q", a, b)
 	}
 }
 
-// TestBenchmarkSaveList: saved benchmark definitions round-trip
-// through the store (SaveBenchmarks replaces the list, ListBenchmarks
-// returns it).
-func TestBenchmarkSaveList(t *testing.T) {
-	api := newEngineTestService(t)
-	reqs := []BenchmarkRequest{
-		{ID: "b1", Phase: "prefill", Prompt: "hi", MaxTokens: 0, Temperature: 0},
-		{ID: "b2", Phase: "decode", Prompt: "hi", MaxTokens: 16, Temperature: 0.5},
-	}
-	if err := api.SaveBenchmarks(reqs); err != nil {
-		t.Fatal(err)
-	}
-	got, err := api.ListBenchmarks()
+// TestBenchmark10kVariant: the 10k variant generates a longer prompt ending
+// in the science question, and the run records the usual timings/speeds.
+func TestBenchmark10kVariant(t *testing.T) {
+	var recorded []benchReq
+	srv := fakeBenchmarkEngine(t, &recorded)
+	defer srv.Close()
+	api := testBenchmarkService(t, srv)
+
+	res, err := api.Benchmark([]BenchmarkRequest{{ID: "k1", Variant: "10k"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].ID != "b1" || got[0].Phase != "prefill" ||
-		got[1].ID != "b2" || got[1].Phase != "decode" || got[1].MaxTokens != 16 || got[1].Temperature != 0.5 {
-		t.Fatalf("saved: %+v", got)
+	if len(res) != 1 || res[0].Err != "" || res[0].PromptTokens != 5000 {
+		t.Fatalf("result: %+v", res)
 	}
-	// replace with a single decode
-	reqs2 := []BenchmarkRequest{{ID: "b3", Phase: "decode", Prompt: "x", MaxTokens: 8, Temperature: 0.1}}
-	if err := api.SaveBenchmarks(reqs2); err != nil {
-		t.Fatal(err)
+	if res[0].PrefillTokS <= 0 || res[0].DecodeTokS <= 0 {
+		t.Errorf("speeds: %+v", res[0])
 	}
-	got, err = api.ListBenchmarks()
-	if err != nil {
-		t.Fatal(err)
+	if len(recorded) != 1 {
+		t.Fatalf("requests: %d", len(recorded))
 	}
-	if len(got) != 1 || got[0].ID != "b3" || got[0].MaxTokens != 8 || got[0].Temperature != 0.1 {
-		t.Fatalf("replaced: %+v", got)
+	p := recorded[0].Prompt
+	if !strings.HasPrefix(p, "Benchmark run ") {
+		t.Errorf("prompt header: %.60q", p)
+	}
+	if !strings.Contains(p, "science question") {
+		t.Errorf("missing science question: %.80q", p)
+	}
+	if len(p) <= len(benchmarkPrompt("")) {
+		t.Errorf("10k prompt not longer than 5k: %d vs %d", len(p), len(benchmarkPrompt("")))
 	}
 }

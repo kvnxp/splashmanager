@@ -90,6 +90,40 @@ func (c *SplashClient) doLong(ctx context.Context, method, path string, payload 
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
+// streamPost runs a POST with a custom timeout and returns the raw response
+// on status 200 — the caller consumes the SSE body itself (the benchmark's
+// streaming chat completion). The client timeout covers the whole stream.
+func (c *SplashClient) streamPost(ctx context.Context, path string, payload any, timeout time.Duration) (*http.Response, error) {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+path, bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.key != "" {
+		req.Header.Set("Authorization", "Bearer "+c.key)
+	}
+	cli := *c.http
+	cli.Timeout = timeout
+	resp, err := cli.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		msg := strings.ToValidUTF8(string(body), "?")
+		if len(msg) > 400 {
+			msg = msg[:400] + "…"
+		}
+		return nil, fmt.Errorf("HTTP %d %s", resp.StatusCode, msg)
+	}
+	return resp, nil
+}
+
 // doRaw fetches a path and returns the raw body — llama.cpp's /metrics is
 // Prometheus text, not JSON.
 func (c *SplashClient) doRaw(ctx context.Context, path string) ([]byte, error) {
