@@ -677,6 +677,25 @@ function repoOf(m: Model): string | null {
   return parts.length >= 2 ? `${parts[parts.length - 2]}/${parts[parts.length - 1]}` : null;
 }
 
+// copyToClipboard copies text to the clipboard: the async API first, with the
+// transient-textarea + execCommand fallback the Logs view uses when the
+// webview denies the async API. Shows a Toast on success, an alert on failure.
+async function copyToClipboard(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    Toast(`Copied ${text}`);
+    return;
+  } catch { /* fall through to the fallback */ }
+  const ta = h("textarea", { style: "position:fixed;left:-9999px" }) as HTMLTextAreaElement;
+  ta.value = text;
+  document.body.append(ta);
+  ta.select();
+  const ok = document.execCommand("copy");
+  ta.remove();
+  if (ok) Toast(`Copied ${text}`);
+  else alert("Copy failed — copy the model name from the modal");
+}
+
 // modelPageURL is the model's page on the provider it came from: ModelScope
 // when a ModelScope download of that repo exists, HuggingFace otherwise.
 async function modelPageURL(m: Model): Promise<string | null> {
@@ -1345,6 +1364,17 @@ async function detailModal(m: Model) {
         return h("button", { class: "btn btn-ghost", style: "padding:4px 6px", title: "Open the model page", "aria-label": "Open the model page", onclick: () => {
           void modelPageURL(m).then((url) => { if (url) return API.openURL(url); }).catch((e) => alert(String(e)));
         } }, svg);
+      })(),
+      // copy button: <provider>/<modelname> — the provider is the model's
+      // parent folder (registry ids often lack it); repoOf derives it, and
+      // the registry id itself is the fallback when no parent exists.
+      (() => {
+        const copyName = repoOf(m) ?? m.id;
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("viewBox", "0 0 16 16");
+        svg.setAttribute("class", "btn-svg");
+        svg.innerHTML = '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M3.5 10.5v-7a2 2 0 0 1 2-2h7" fill="none" stroke="currentColor" stroke-width="1.2"/>';
+        return h("button", { class: "btn btn-ghost", style: "padding:4px 6px", title: `Copy model name — ${copyName}`, "aria-label": "Copy model name", onclick: () => { void copyToClipboard(copyName); } }, svg);
       })(),
     ),
     h("div", { class: "settings-card", style: "margin-bottom:0.75rem" },
