@@ -118,7 +118,7 @@ type EngineChoice = { kind: EngineKind; runner?: string; version?: string };
 // not on disk. Resolves true only when the user chooses to load without them.
 function confirmMissingFiles(m: Model, missing: string[]): Promise<boolean> {
   return new Promise((resolve) => {
-    const dlg = Modal(`Missing files — ${m.id}`, h("div", {},
+    const dlg = Modal(`Missing files — ${displayName(m)}`, h("div", {},
       h("p", { style: "margin:0 0 8px" }, "These configured files are not on disk. The load will skip them:"),
       h("pre", { class: "error-detail", style: "white-space:pre-wrap;font-size:0.78rem;margin:0 0 10px" }, missing.join("\n")),
       h("div", { class: "row", style: "justify-content:flex-end" },
@@ -135,7 +135,7 @@ async function doLoad(m: Model, choice?: EngineChoice) {
     if (choice) await API.loadModelWith(m.id, choice.kind, choice.runner ?? "");
     else await API.loadModel(m.id);
     void refreshStateNow(); // don't wait up to 2 s for the next poll tick
-    Toast(`Loading ${m.id}…`);
+    Toast(`Loading ${displayName(m)}…`);
     // watch the process directly: the poll events can miss a short-lived
     // "failed" state, and a launch or load error must always surface as a
     // modal. No time cap — big models load for minutes; the loop ends on
@@ -148,7 +148,7 @@ async function doLoad(m: Model, choice?: EngineChoice) {
       if (st === "ready") return; // up and serving
       if (st === "failed") {
         const tail = (await API.processError()).trim() || "(no engine output)";
-        errorModal(`Loading failed — ${m.id}`, tail, "Full engine output is in Logs.");
+        errorModal(`Loading failed — ${displayName(m)}`, tail, "Full engine output is in Logs.");
         return;
       }
       if (st === "stopped") {
@@ -156,13 +156,13 @@ async function doLoad(m: Model, choice?: EngineChoice) {
         // error was recorded, this stop is that failure — not an unload
         const tail = (await API.processError()).trim();
         if (tail && serving === m.id) {
-          errorModal(`Loading failed — ${m.id}`, tail, "Full engine output is in Logs.");
+          errorModal(`Loading failed — ${displayName(m)}`, tail, "Full engine output is in Logs.");
         }
         return;
       }
     }
   } catch (e) {
-    errorModal(`Load failed — ${m.id}`, String(e), "Full engine output is in Logs.");
+    errorModal(`Load failed — ${displayName(m)}`, String(e), "Full engine output is in Logs.");
   }
 }
 
@@ -345,7 +345,7 @@ function rowActions(m: Model, refresh: () => void): HTMLElement {
 // and refreshes the list (the registry refresh drops the row once deleted).
 async function confirmDelete(m: Model, refresh: () => void) {
   const body = h("div", {},
-    h("p", { style: "margin:0 0 8px" }, `Delete "${m.id}" permanently?`),
+    h("p", { style: "margin:0 0 8px" }, `Delete "${displayName(m)}" permanently?`),
     h("p", { class: "muted", style: "margin:0 0 10px" }, `Files: ${m.path} · ${bytes(m.size)}`),
     h("div", { class: "row", style: "justify-content:flex-end" },
       h("button", { class: "btn", onclick: () => { void m2.close(); } }, "Cancel"),
@@ -359,7 +359,7 @@ async function confirmDelete(m: Model, refresh: () => void) {
       } }, "Delete"),
     ),
   );
-  const m2 = Modal(`Delete ${m.id}`, body);
+  const m2 = Modal(`Delete ${displayName(m)}`, body);
   void openModal(m2);
 }
 
@@ -475,8 +475,11 @@ export function ModelsView(): HTMLElement {
           h("div", { class: "model-main" },
             (() => {
               const c = capsMap?.[m.id];
+              // display name: <provider>/<modelname> derived from the path,
+              // falling back to the registry id when no parent folder exists
+              const displayName = repoOf(m) ?? m.id;
               const icons = h("div", { class: "model-name", style: "display:flex;align-items:center;gap:4px;min-width:0" },
-                h("span", { style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, m.id));
+                h("span", { style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap" }, displayName));
               if (c?.vision) icons.append(capIcon("eye", "vision"));
               // a model that IS a draft never drafts — no bolt for itself
               if (c?.draft && !isDraft(m)) {
@@ -696,6 +699,13 @@ async function copyToClipboard(text: string) {
   else alert("Copy failed — copy the model name from the modal");
 }
 
+// displayName returns the model's display name in <provider>/<modelname>
+// format: repoOf derives it from the path's parent folder, falling back to
+// the registry id when no parent exists.
+function displayName(m: Model): string {
+  return repoOf(m) ?? m.id;
+}
+
 // modelPageURL is the model's page on the provider it came from: ModelScope
 // when a ModelScope download of that repo exists, HuggingFace otherwise.
 async function modelPageURL(m: Model): Promise<string | null> {
@@ -805,7 +815,7 @@ async function detailModal(m: Model) {
   const engine = {
     input: h("div", { class: "row", style: "gap:8px;align-items:center" }, engineLabel,
       h("button", { class: "btn", "aria-label": "Change engine", onclick: () => {
-        void engineWizard(m, true, `Engine for ${m.id}`, (c) => {
+        void engineWizard(m, true, `Engine for ${displayName(m)}`, (c) => {
           engineState.kind = c?.kind ?? "";
           engineState.runner = c?.runner ?? "";
           engineState.version = c?.version ?? "";
@@ -1645,7 +1655,7 @@ async function detailModal(m: Model) {
   onVisibilityChange = updateVisibility;
   updateVisibility();
   renderDirty();
-  const m2 = Modal(m.id, body, { full: true });
+  const m2 = Modal(displayName(m), body, { full: true });
   m2.el.append(foot);
   return m2;
 }
