@@ -1,4 +1,4 @@
-import { h } from "../ui";
+import { h, copyToClipboard } from "../ui";
 import { Badge } from "../components/badge";
 import { Modal, openModal } from "../components/modal";
 import { Toast } from "../components/toast";
@@ -771,13 +771,19 @@ async function networkSection() {
   try { port = (await API.apiConfig())?.port ?? 8080; } catch { /* default */ }
 
   const listeners = h("div", { class: "settings-card" });
+  // copy button: copies the URL (or the bare IP for interfaces) to the
+  // clipboard; Toast on success, alert when the webview denies both APIs.
+  const copyBtn = (text: string) => h("button", { class: "btn btn-ghost", style: "padding:4px 6px", title: `Copy — ${text}`, "aria-label": `Copy ${text}`, onclick: async () => {
+    if (await copyToClipboard(text)) Toast(`Copied ${text}`);
+    else alert("Copy failed"); } }, "Copy");
   const renderListeners = async () => {
     const added = (await API.addedInterfaces()) ?? [];
     listeners.replaceChildren(
-      settingRow(`http://127.0.0.1:${port}`, "Loopback — always listening, only this Mac can connect.", Badge("listening", "ok")),
+      settingRow(`http://127.0.0.1:${port}`, "Loopback — always listening, only this Mac can connect.", [Badge("listening", "ok"), copyBtn(`http://127.0.0.1:${port}`)]),
       ...added.map((ifc) =>
         settingRow(`http://${ifc.ip}:${port}`, `${ifc.name} — the API is reachable from the network here. Set an API key in the API section first.`,
           [Badge("listening", "ok"),
+            copyBtn(ifc.ip),
             h("button", { class: "btn btn-danger", onclick: async () => {
               try {
                 await API.removeInterface(ifc.ip);
