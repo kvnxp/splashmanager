@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -295,7 +296,24 @@ func main() {
 				modelMu.Lock()
 				modelNow = name
 				modelMu.Unlock()
-				tray.SetMenu(buildTrayMenu(name, status))
+				// derive <provider>/<modelname> for the tray menu subtitle
+				displayName := name
+				if name != "" {
+					if models := svc.API().KnownModels(); models != nil {
+						for _, m := range models {
+							if m.ID == name {
+								// derive provider from parent folder
+								parts := strings.Split(m.Path, "/")
+								if len(parts) >= 2 {
+									provider := parts[len(parts)-2]
+									displayName = provider + "/" + name
+								}
+								break
+							}
+						}
+					}
+				}
+				tray.SetMenu(buildTrayMenu(displayName, status))
 			}
 		} else {
 			log.Println("tray:", err)
