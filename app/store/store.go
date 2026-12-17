@@ -47,9 +47,10 @@ type Override struct {
 
 // APIConfig is the embedded relay's settings as the UI sees them.
 type APIConfig struct {
-	Port   int    `json:"port"`
-	HasKey bool   `json:"has_key"`
-	Key    string `json:"key"`
+	Port     int    `json:"port"`
+	HasKey   bool   `json:"has_key"`
+	Key      string `json:"key"`
+	Disabled bool   `json:"disabled"` // api_key_disabled = "1": auth off, key stored
 }
 
 // known override keys (mapped to serve flags when launching the server).

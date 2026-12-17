@@ -4,7 +4,7 @@ import { Modal, openModal } from "../components/modal";
 import { Toast } from "../components/toast";
 import { API, EngineKind, InstalledEngine } from "../mygo";
 
-type ApiCfg = { port: number; has_key: boolean; key: string };
+type ApiCfg = { port: number; has_key: boolean; key: string; disabled: boolean };
 
 export type SettingsSection = "General" | "API" | "Engine" | "Network";
 
@@ -54,10 +54,12 @@ async function apiSection() {
 
   const portInput = h("input", { class: "input", type: "number", min: 1, max: 65535, value: cfg?.port ? String(cfg.port) : "8080" }) as HTMLInputElement;
   const keyInput = h("input", { class: "input input-wide", type: "text", value: cfg?.has_key ? cfg.key : "", placeholder: "(empty = auth off)" }) as HTMLInputElement;
+  const disableCheck = h("input", { class: "checkbox", type: "checkbox", checked: cfg?.disabled ?? false }) as HTMLInputElement;
 
   const apply = async () => {
     try {
       await API.setAPIKey(keyInput.value.trim());
+      await API.setAPIKeyDisabled(disableCheck.checked);
       const p = Number(portInput.value) || 8080;
       if (p !== cfg?.port) await API.setAPIPort(p);
       Toast("Settings saved");
@@ -70,6 +72,7 @@ async function apiSection() {
     settingRow("Port", "The app's API (the router in front of the engine) listens here while the app is open. OpenAI clients: http://127.0.0.1:<port>/v1 — Anthropic clients: http://127.0.0.1:<port>. For network access, add an interface in the Network section.", portInput),
     settingRow("API key", "Required as a Bearer token by API clients. Empty turns authentication off (only safe on 127.0.0.1).",
       [keyInput, h("button", { class: "btn", onclick: () => { keyInput.value = crypto.randomUUID().replace(/-/g, "").slice(0, 32); } }, "Generate")]),
+    settingRow("Disable auth", "Keep the key stored but don't require it. The API won't check the Bearer token.", disableCheck),
     settingRow("Apply", "Port and key changes take effect immediately after saving.", h("button", { class: "btn btn-primary", onclick: apply }, "Save")),
   );
 }

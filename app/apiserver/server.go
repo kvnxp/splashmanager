@@ -80,6 +80,11 @@ func (s *Server) Config() Config {
 	port := 8090
 	fmt.Sscanf(portS, "%d", &port)
 	key, _ := s.st.GetSetting("api_key")
+	// api_key_disabled = "1" means auth is off even though a key is stored.
+	disabled, _ := s.st.GetSetting("api_key_disabled")
+	if disabled == "1" {
+		key = ""
+	}
 	bind, _ := s.st.GetSetting("api_bind")
 	if bind == "" {
 		bind = "127.0.0.1"

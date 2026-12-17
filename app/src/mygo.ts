@@ -8,6 +8,7 @@ export interface APIConfig {
   port: number;
   has_key: boolean;
   key: string;
+  disabled: boolean;
 }
 
 /** ActiveRequest is one request the engine holds. */
@@ -1042,6 +1043,12 @@ export const API = {
    * relay and the router.
    */
   setAPIKey: bind<[string], void>("API.SetAPIKey", (key: string) => [key]),
+  /**
+   * SetAPIKeyDisabled disables (true) or enables (false) API key auth without
+   * deleting the stored key. When disabled, the API doesn't require the Bearer
+   * token. Applies immediately to the relay and the router.
+   */
+  setAPIKeyDisabled: bind<[boolean], void>("API.SetAPIKeyDisabled", (disabled: boolean) => [disabled]),
   /**
    * SetAPIPort changes the router's public API port (0 = default 8080) and
    * rewrites the router state so it rebinds. The relay stays on ui_port.

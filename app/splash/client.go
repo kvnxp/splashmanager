@@ -2244,7 +2244,8 @@ func (a API) APIConfig() (store.APIConfig, error) {
 		return store.APIConfig{}, fmt.Errorf("api server not ready")
 	}
 	key, _ := st.GetSetting("api_key")
-	return store.APIConfig{Port: apiPort(st), HasKey: key != "", Key: key}, nil
+	disabledS, _ := st.GetSetting("api_key_disabled")
+	return store.APIConfig{Port: apiPort(st), HasKey: key != "", Key: key, Disabled: disabledS == "1"}, nil
 }
 
 // SetAPIKey sets (or clears, empty) the Bearer key and applies it to the
@@ -2257,6 +2258,30 @@ func (a API) SetAPIKey(key string) error {
 		return fmt.Errorf("api server not ready")
 	}
 	if err := st.SetSetting("api_key", key); err != nil {
+		return err
+	}
+	if err := srv.Start(srv.Config()); err != nil {
+		return err
+	}
+	a.svc.syncRouter()
+	return nil
+}
+
+// SetAPIKeyDisabled disables (true) or enables (false) API key auth without
+// deleting the stored key. When disabled, the API doesn't require the Bearer
+// token. Applies immediately to the relay and the router.
+func (a API) SetAPIKeyDisabled(disabled bool) error {
+	a.svc.mu.RLock()
+	srv, st := a.svc.relay, a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil || srv == nil {
+		return fmt.Errorf("api server not ready")
+	}
+	val := "0"
+	if disabled {
+		val = "1"
+	}
+	if err := st.SetSetting("api_key_disabled", val); err != nil {
 		return err
 	}
 	if err := srv.Start(srv.Config()); err != nil {

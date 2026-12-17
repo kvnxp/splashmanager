@@ -91,6 +91,11 @@ func (rc *RouterCtl) State() routerstate.State {
 		out.EngineID = s.EngineModelID(model)
 	}
 	key, _ := st.GetSetting("api_key")
+	// api_key_disabled = "1" means auth is off even though a key is stored.
+	disabled, _ := st.GetSetting("api_key_disabled")
+	if disabled == "1" {
+		key = ""
+	}
 	out.APIKey = key
 	out.Port = apiPort(st)
 	out.UIPort = uiPort(st)
