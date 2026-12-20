@@ -6,9 +6,12 @@ user's current setup, even though the server returns `{"required":true}`.
 Investigate and fix why the prompt never renders so the key can be entered.
 
 ## Subtasks
-- [ ] 1. Confirm the modal still does not render after the source fixes,
+- [x] 1. Confirm the modal still does not render after the source fixes,
         reinstalling the rebuilt binary and doing a hard browser refresh
         (Cmd+Shift+R). Report exact behavior.
+        Result (user-confirmed 2026-12-20): "ya funciona" — the login
+        prompt now renders and stays in the browser. Verified manually
+        after reinstall + hard refresh.
 
 ### Root causes fixed this session
 - **Modal removed by concurrent 401s (THE reason the modal never stays):**
@@ -37,3 +40,4 @@ Investigate and fix why the prompt never renders so the key can be entered.
   returns `{"required":true}`. The prompt should render and STAY.
 - If the prompt still disappears on its own, check for JS errors in the console
   or a CSS rule hiding `div[data-sm-api-key-login]`.
+- Verified: user confirmed the prompt now renders and stays ("ya funciona").
