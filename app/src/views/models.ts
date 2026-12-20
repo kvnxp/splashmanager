@@ -669,9 +669,16 @@ function choiceField(saved: unknown, choices: Choice[], placeholder: string, all
   else if (savedStr) sel.value = "__custom";
   else if (allowDefault) sel.value = "";
   else sel.value = choices[0]?.value ?? "";
-  customEl.hidden = sel.value !== "__custom";
+  // The value+unit row carries inline display:flex, which beats the UA
+  // [hidden] rule — toggle style.display so presets actually hide it.
+  // The plain-text input has no inline display; "" restores stylesheet flow.
+  const paintCustom = () => {
+    customEl.style.display = sel.value === "__custom" ? "" : "none";
+    if (sizeCustom) customEl.style.display = sel.value === "__custom" ? "flex" : "none";
+  };
+  paintCustom();
   sel.onchange = () => {
-    customEl.hidden = sel.value !== "__custom";
+    paintCustom();
     onchange?.();
   };
   custom.onchange = () => onchange?.();

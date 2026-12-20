@@ -905,8 +905,12 @@ function rowControl(spec: RowSpec, initial: string): { input: HTMLElement; read:
     if (spec.choices?.some((c) => c.value === initial)) sel.value = initial;
     else if (initial) sel.value = "__custom";
     else sel.value = "";
-    customEl.hidden = sel.value !== "__custom";
-    sel.onchange = () => { customEl.hidden = sel.value !== "__custom"; };
+    // Value+unit rows carry inline display:flex, which beats [hidden].
+    const paintCustom = () => {
+      customEl.style.display = sel.value === "__custom" ? (sizeCustom ? "flex" : "") : "none";
+    };
+    paintCustom();
+    sel.onchange = () => { paintCustom(); };
     return { input: h("div", { class: "choice-field" }, sel, customEl), read: () => (sel.value === "__custom" ? (sizeCustom ? sizeCustom.read() : custom.value.trim()) : sel.value) };
   }
   if (spec.kind === "select") {
