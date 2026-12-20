@@ -6,7 +6,7 @@ import { Toast } from "../components/toast";
 import { editorModal } from "./profiles";
 import { openRepoDetail } from "./downloads";
 import type { Profile } from "../mygo";
-import { bytes, stageLabel } from "../format";
+import { bytes, stageLabel, parseSizeValue, formatSizeValue, SIZE_UNITS, TOKEN_UNITS, DURATION_UNITS, tokenUnitTokens, durationUnitSeconds, sizeUnitBytes, parseTokenValue, parseDurationValue } from "../format";
 import type { EngineKind, Model, ModelCapsEntry, ModelInfo, MemoryMeta, ModelUpdate, ProviderFile } from "../mygo";
 import { API } from "../mygo";
 
@@ -567,13 +567,79 @@ function foldersModal(onChange?: () => void) {
 
 type Choice = { label: string; value: string };
 
+// Value+unit size input for Custom sizes (27 + G → "27G"): an amount box
+// and a unit select (B/K/M/G/T). toBytes emits exact bytes instead
+// (Settings launch options store byte counts); unit B always emits bytes.
+export function sizeInput(saved: string, onchange?: () => void, toBytes = false): { input: HTMLElement; read: () => string } {
+  const { amount, unit } = parseSizeValue(saved);
+  const amountInput = h("input", { class: "input", type: "text", inputmode: "decimal", style: "flex:1;min-width:0", placeholder: "27", value: amount }) as HTMLInputElement;
+  const unitSel = h("select", { class: "select", style: "width:auto" },
+    ...SIZE_UNITS.map((u) => h("option", { value: u }, u))) as HTMLSelectElement;
+  unitSel.value = unit;
+  amountInput.onchange = () => onchange?.();
+  unitSel.onchange = () => onchange?.();
+  const row = h("div", { class: "choice-field", style: "display:flex;gap:4px;margin-top:4px" }, amountInput, unitSel);
+  return { input: row, read: () => formatSizeValue(amountInput.value.trim(), unitSel.value, toBytes) };
+}
+
+// Same value+unit pattern for the other Custom kinds: token counts
+// ("" / K / M, stored exact) and durations (s / m / h, stored seconds).
+// `factor` converts an amount in the selected unit into the stored unit
+// (1 token, 1 second, or 1 MiB), so one builder serves all three kinds.
+function scaledInput(
+  saved: string,
+  units: readonly string[],
+  parse: (v: string) => { amount: string; unit: string },
+  factor: (unit: string) => number,
+  onchange?: () => void,
+): { input: HTMLElement; read: () => string } {
+  const { amount, unit } = parse(saved);
+  const amountInput = h("input", { class: "input", type: "text", inputmode: "decimal", style: "flex:1;min-width:0", placeholder: "128", value: amount }) as HTMLInputElement;
+  const unitSel = h("select", { class: "select", style: "width:auto" },
+    ...units.map((u) => h("option", { value: u }, u === "" ? "tokens" : u))) as HTMLSelectElement;
+  unitSel.value = unit;
+  amountInput.onchange = () => onchange?.();
+  unitSel.onchange = () => onchange?.();
+  const row = h("div", { class: "choice-field", style: "display:flex;gap:4px;margin-top:4px" }, amountInput, unitSel);
+  return {
+    input: row,
+    read: () => {
+      const n = Number(amountInput.value.trim());
+      if (!Number.isFinite(n) || n <= 0) return "";
+      return String(Math.round(n * factor(unitSel.value)));
+    },
+  };
+}
+
+function tokenInput(saved: string, onchange?: () => void): { input: HTMLElement; read: () => string } {
+  return scaledInput(saved, TOKEN_UNITS, (v) => parseTokenValue(v), (u) => tokenUnitTokens(u), onchange);
+}
+
+function durationInput(saved: string, onchange?: () => void): { input: HTMLElement; read: () => string } {
+  return scaledInput(saved, DURATION_UNITS, (v) => parseDurationValue(v), (u) => durationUnitSeconds(u), onchange);
+}
+
+// MiB counts (--cache-ram, --fit-target): value+unit storing MiB. The
+// stored value is already in MiB, so parse it as a plain count in unit B
+// (4096 opens as 4096 MiB) and B converts ×1; K/M/G/T are byte units
+// (4 G → 4096 MiB). Labels spell out the unit meaning per the tooltip.
+function mibInput(saved: string, onchange?: () => void): { input: HTMLElement; read: () => string } {
+  return scaledInput(saved, SIZE_UNITS, (v) => {
+    const n = Number(String(v ?? "").trim());
+    return Number.isFinite(n) && n > 0 ? { amount: String(v).trim(), unit: "B" } : { amount: "", unit: "B" };
+  }, (u) => (u === "B" ? 1 : sizeUnitBytes(u) / 1048576), onchange);
+}
+
 // Dropdown with standard presets plus a "Custom…" option that reveals a
 // free-text input — the official choice pattern (app-ui.md). defaultLabel
 // names the engine default in the first (omit-flag) option, e.g.
 // "After 10 minutes · Default". onchange fires on both the select and the
 // custom input (change event, so typing does not save per keystroke) — the
-// model modal uses it for auto-save.
-function choiceField(saved: unknown, choices: Choice[], placeholder: string, allowDefault: boolean, defaultLabel?: string, onchange?: () => void): { input: HTMLElement; read: () => string } {
+// model modal uses it for auto-save. opts.size swaps the free-text custom
+// for a value+unit size input (opts.sizeBytes stores exact bytes);
+// opts.tokens / opts.duration / opts.mib swap in the matching value+unit
+// input storing exact tokens / seconds / MiB.
+function choiceField(saved: unknown, choices: Choice[], placeholder: string, allowDefault: boolean, defaultLabel?: string, onchange?: () => void, opts: { size?: boolean; sizeBytes?: boolean; tokens?: boolean; duration?: boolean; mib?: boolean } = {}): { input: HTMLElement; read: () => string } {
   const savedStr = saved != null ? String(saved) : "";
   const isPreset = choices.some((c) => c.value === savedStr);
   const sel = h("select", { class: "select" },
@@ -583,20 +649,34 @@ function choiceField(saved: unknown, choices: Choice[], placeholder: string, all
   ) as HTMLSelectElement;
 
   const custom = h("input", { class: "input", type: "text", style: "margin-top:4px", placeholder, value: !isPreset && savedStr ? savedStr : "" }) as HTMLInputElement;
+  const initialCustom = !isPreset ? savedStr : "";
+  const sizeCustom = opts.size
+    ? sizeInput(initialCustom, onchange, opts.sizeBytes)
+    : opts.tokens
+      ? tokenInput(initialCustom, onchange)
+      : opts.duration
+        ? durationInput(initialCustom, onchange)
+        : opts.mib
+          ? mibInput(initialCustom, onchange)
+          : null;
 
+  const customEl = sizeCustom ? sizeCustom.input : custom;
   if (isPreset) sel.value = savedStr;
   else if (savedStr) sel.value = "__custom";
   else if (allowDefault) sel.value = "";
   else sel.value = choices[0]?.value ?? "";
-  custom.hidden = sel.value !== "__custom";
+  customEl.hidden = sel.value !== "__custom";
   sel.onchange = () => {
-    custom.hidden = sel.value !== "__custom";
+    customEl.hidden = sel.value !== "__custom";
     onchange?.();
   };
   custom.onchange = () => onchange?.();
 
-  const read = () => (sel.value === "__custom" ? custom.value.trim() : sel.value);
-  return { input: h("div", { class: "choice-field" }, sel, custom), read };
+  const read = () => {
+    if (sel.value !== "__custom") return sel.value;
+    return sizeCustom ? sizeCustom.read() : custom.value.trim();
+  };
+  return { input: h("div", { class: "choice-field" }, sel, customEl), read };
 }
 
 // Small (i) icon with a CSS tooltip — hover or keyboard focus shows the
@@ -725,13 +805,13 @@ async function detailModal(m: Model) {
     { value: "131072", label: "128K" },
     { value: "262144", label: "256K" },
     { value: "1000000", label: "1M" },
-  ], "e.g. 131072 (ceiling 1010000)", false);
+  ], "e.g. 128", false, undefined, undefined, { tokens: true });
   const idleRelease = choiceField(flags.idle_release, [
     { value: "600", label: "After 10 minutes" },
     { value: "1800", label: "After 30 minutes" },
     { value: "3600", label: "After 1 hour" },
     { value: "off", label: "Never" },
-  ], "seconds (e.g. 300)", true, "After 10 minutes · Default");
+  ], "e.g. 5", true, "After 10 minutes · Default", undefined, { duration: true });
   // Splash has exactly two user choices: leave the flag omitted (engine
   // default = int8/8-bit) or force bf16. "int8" remains readable for legacy
   // saved overrides, but is normalized by the backend and not offered again.
@@ -772,10 +852,42 @@ async function detailModal(m: Model) {
   const mlxAneAudio = choiceField(flags.ane_audio, [{ value: "on", label: "On" }, { value: "off", label: "Off" }], "", true, "Off · Default");
   const mlxAneSplit = choiceField(flags.ane_split, [], "fraction e.g. 0.5", true, "Engine default");
   const stateFormat = choiceField(flags.state_format, [{ value: "fp32", label: "32-bit" }, { value: "bf16", label: "bf16" }], "", true, "32-bit · Default");
-  // --expert-memory/--ple-memory: size (e.g. 16G), auto (the default, omitted
-  // here) or off (load the whole table/every expert).
-  const expert = choiceField(flags.expert_memory, [{ value: "off", label: "Off · load all experts" }], "e.g. 16G", true, "Auto · Default");
-  const ple = choiceField(flags.ple_memory, [{ value: "off", label: "Off · load whole table" }], "e.g. 2G", true, "Auto · Default");
+  // Splash precision knobs: omitting the flag keeps the engine default.
+  // Legacy saved int8/auto values normalize to the default (omitted) choice,
+  // exactly like kv_format above.
+  const cachedStates = choiceField(
+    flags.cached_states === "int8" ? "" : flags.cached_states,
+    [{ value: "exact", label: "Exact" }],
+    "",
+    true,
+    "Int8 codes · Default",
+  );
+  const activations = choiceField(
+    flags.activations === "auto" ? "" : flags.activations,
+    [{ value: "bf16", label: "bf16" }],
+    "",
+    true,
+    "Auto · Default",
+  );
+  const maxConcurrent = choiceField(flags.max_concurrent_requests, [
+    { value: "1", label: "1" },
+    { value: "2", label: "2" },
+    { value: "4", label: "4" },
+    { value: "8", label: "8" },
+  ], "1–8", true, "4 · Default");
+  const verifyRows = choiceField(
+    flags.verify_rows === "auto" ? "" : flags.verify_rows,
+    [{ value: "all", label: "All" }],
+    "",
+    true,
+    "Auto · Default",
+  );
+  // --expert-memory/--ple-memory/--sparse-kv-memory: size (value+unit,
+  // e.g. 16 + G), auto (the default, omitted here) or off (load the whole
+  // table/every expert).
+  const expert = choiceField(flags.expert_memory, [{ value: "off", label: "Off · load all experts" }], "e.g. 16", true, "Auto · Default", undefined, { size: true });
+  const ple = choiceField(flags.ple_memory, [{ value: "off", label: "Off · load whole table" }], "e.g. 2", true, "Auto · Default", undefined, { size: true });
+  const sparseKv = choiceField(flags.sparse_kv_memory, [], "e.g. 1200", true, "Auto · Default", undefined, { size: true });
   // Engine options follow the model's format: Splash serves MLX models,
   // MLX-serve serves MLX and GGUF, llama.cpp serves GGUF only. A stored
   // engine outside the format's list stays visible (correctable). The
@@ -899,8 +1011,8 @@ async function detailModal(m: Model) {
     { value: "on", label: "Unified" },
     { value: "off", label: "Per sequence" },
   ], "", true, "Auto · Default");
-  const llamaKvUnifiedPerSlot = choiceField(flags.llama_kv_unified_per_slot, [], "e.g. 8192", true, "Auto · Default");
-  const llamaCacheRam = choiceField(flags.llama_cache_ram, [], "e.g. 4096", true, "8192 · Default");
+  const llamaKvUnifiedPerSlot = choiceField(flags.llama_kv_unified_per_slot, [], "e.g. 8", true, "Auto · Default", undefined, { tokens: true });
+  const llamaCacheRam = choiceField(flags.llama_cache_ram, [], "e.g. 4", true, "8192 · Default", undefined, { mib: true });
   const llamaLoadMode = choiceField(flags.llama_load_mode, [
     { value: "mmap", label: "mmap" },
     { value: "mlock", label: "mlock" },
@@ -934,7 +1046,7 @@ async function detailModal(m: Model) {
     { value: "on", label: "On" },
     { value: "off", label: "Off" },
   ], "", true, "Auto · Default");
-  const llamaFitTarget = choiceField(flags.llama_fit_target, [], "MiB per GPU, e.g. 2005", true, "1024 · Default");
+  const llamaFitTarget = choiceField(flags.llama_fit_target, [], "e.g. 2005", true, "1024 · Default", undefined, { mib: true });
   const llamaReasoning = choiceField(flags.llama_reasoning, [
     { value: "on", label: "On" },
     { value: "off", label: "Off" },
@@ -1020,6 +1132,11 @@ async function detailModal(m: Model) {
     set("state_format", stateFormat.read());
     set("expert_memory", expert.read());
     set("ple_memory", ple.read());
+    set("cached_states", cachedStates.read());
+    set("activations", activations.read());
+    set("max_concurrent_requests", maxConcurrent.read());
+    set("sparse_kv_memory", sparseKv.read());
+    set("verify_rows", verifyRows.read());
     set("kv_quant", kvQuant.read());
     set("kv_attn_mode", kvAttnMode.read());
     set("embedding_max_length", embeddingMaxLength.read());
@@ -1093,6 +1210,9 @@ async function detailModal(m: Model) {
     ["ane_video", mlxAneVideo], ["ane_audio", mlxAneAudio],
     ["ane_split", mlxAneSplit],
     ["state_format", stateFormat], ["expert_memory", expert], ["ple_memory", ple],
+    ["cached_states", cachedStates], ["activations", activations],
+    ["max_concurrent_requests", maxConcurrent], ["sparse_kv_memory", sparseKv],
+    ["verify_rows", verifyRows],
     ["kv_quant", kvQuant], ["kv_attn_mode", kvAttnMode],
     ["embedding_max_length", embeddingMaxLength], ["gguf_engine", ggufEngine],
     ["mlx_gguf", mlxGGUF],
@@ -1453,20 +1573,25 @@ async function detailModal(m: Model) {
     return panel;
   };
   const generalPanel = addTab("general", "General",
-    ["max_context", "idle_release", "kv_format", "kv_quant", "kv_attn_mode", "embedding_max_length"],
+    ["max_context", "idle_release", "kv_format", "kv_quant", "kv_attn_mode", "embedding_max_length", "activations", "max_concurrent_requests"],
     h("dt", {}, "Max context", infoTip("Max context", "Maximum tokens the server loads for the model. Up to 1,010,000 (K/M suffixes); YaRN beyond the native window. The engine refuses unservable values. Auto = engine default.")), h("dd", {}, ctx.input),
     h("dt", {}, "Free memory when idle", infoTip("Free memory when idle", "How long the server holds weights while idle, then releases them. Off keeps the weights resident.")), h("dd", {}, idleRelease.input),
     h("dt", { "data-field": "kv_format" }, "KV cache", infoTip("KV cache (Splash)", "KV cache precision — 8-bit halves the memory of bf16. Splash-only: MLX-serve quantizes with Off/4-bit/8-bit instead.")), h("dd", { "data-field": "kv_format" }, kvFormat.input),
     h("dt", { "data-field": "kv_quant" }, "KV cache", infoTip("KV cache (MLX-serve)", "KV cache quantization — 4-bit and 8-bit shrink the cache. MLX-serve-only: Splash quantizes with 8-bit/bf16 instead. For GGUF models it maps to the embedded llama.cpp KV quant.")), h("dd", { "data-field": "kv_quant" }, kvQuant.input),
     h("dt", { "data-field": "kv_attn_mode" }, "KV attention path", infoTip("KV attention path", "Read path for quantized KV — Dense reads it dense, Fused fuses the projections. Only applies with 4-bit/8-bit quantization.")), h("dd", { "data-field": "kv_attn_mode" }, kvAttnMode.input),
     h("dt", { "data-field": "embedding_max_length" }, "Embedding max length", infoTip("Embedding max length", "Per-input token ceiling for /v1/embeddings — inputs over it answer 400, no truncation. Embeddings-type models only.")), h("dd", { "data-field": "embedding_max_length" }, embeddingMaxLength.input),
+    h("dt", { "data-field": "activations" }, "Activations", infoTip("Activations (Splash)", "Activation precision — Auto rounds to int8 where the GPU multiplies it faster (M5+); bf16 keeps every activation bf16 for evaluations and parity. Splash-only.")), h("dd", { "data-field": "activations" }, activations.input),
+    h("dt", { "data-field": "max_concurrent_requests" }, "Concurrent requests", infoTip("Concurrent requests (Splash)", "Requests the engine runs at once (its lanes, 1–8). Each lane holds a request from start to end and takes memory for its states and arenas. Splash-only.")), h("dd", { "data-field": "max_concurrent_requests" }, maxConcurrent.input),
   );
   generalPanel.prepend(...generalHead);
   addTab("memory", "Memory",
-    ["state_format", "expert_memory", "ple_memory", "llama_parallel", "llama_gpu_layers", "llama_cpu_moe", "llama_n_cpu_moe", "llama_kv_offload", "llama_load_mode", "llama_fit", "llama_fit_target", "llama_kv_unified", "llama_kv_unified_per_slot"],
+    ["state_format", "cached_states", "expert_memory", "ple_memory", "sparse_kv_memory", "verify_rows", "llama_parallel", "llama_gpu_layers", "llama_cpu_moe", "llama_n_cpu_moe", "llama_kv_offload", "llama_load_mode", "llama_fit", "llama_fit_target", "llama_kv_unified", "llama_kv_unified_per_slot"],
     h("dt", { "data-field": "state_format" }, "State format", infoTip("State format", "Engine state precision between requests — 32-bit is the default, bf16 is smaller. Splash-only.")), h("dd", { "data-field": "state_format" }, stateFormat.input),
-    h("dt", { "data-field": "expert_memory" }, "Expert memory", infoTip("Expert memory", "MoE routed-expert streaming store — RAM reserved for streaming experts. Default = engine default; Custom = exact bytes. Splash-only.")), h("dd", { "data-field": "expert_memory" }, expert.input),
-    h("dt", { "data-field": "ple_memory" }, "PLe memory", infoTip("PLe memory", "PLE n-gram table RAM (Qwen3.8-Flash-Next). Default = engine default; Custom = exact bytes. Splash-only.")), h("dd", { "data-field": "ple_memory" }, ple.input),
+    h("dt", { "data-field": "expert_memory" }, "Expert memory", infoTip("Expert memory", "MoE routed-expert streaming store — RAM reserved for streaming experts. Default = engine default; Custom takes a value + unit (e.g. 16 G). Splash-only.")), h("dd", { "data-field": "expert_memory" }, expert.input),
+    h("dt", { "data-field": "ple_memory" }, "PLe memory", infoTip("PLe memory", "PLE n-gram table RAM (Qwen3.8-Flash-Next). Default = engine default; Custom takes a value + unit (e.g. 16 G). Splash-only.")), h("dd", { "data-field": "ple_memory" }, ple.input),
+    h("dt", { "data-field": "cached_states" }, "Cached states", infoTip("Cached states (Splash)", "Recurrent-state cache storage — Int8 codes are the default and hold ~3.25x as many states; Exact keeps the running state's format bit-for-bit. Splash-only.")), h("dd", { "data-field": "cached_states" }, cachedStates.input),
+    h("dt", { "data-field": "sparse_kv_memory" }, "Sparse KV memory", infoTip("Sparse KV memory (Splash)", "RAM cache for KV blocks read back from the SSD (Qwen3.8-Flash-Next), e.g. 1200M. Default = engine default (auto, never below its floor); Custom takes a value + unit (e.g. 1200 M). Splash-only.")), h("dd", { "data-field": "sparse_kv_memory" }, sparseKv.input),
+    h("dt", { "data-field": "verify_rows" }, "Verify rows", infoTip("Verify rows (Splash)", "Rows decode cycles verify — Auto picks the fastest step per cycle by measured cost; All verifies every draft row so greedy and seeded outputs repeat. Splash-only.")), h("dd", { "data-field": "verify_rows" }, verifyRows.input),
     h("dt", { "data-field": "llama_parallel" }, "Parallel sequences", infoTip("Parallel sequences", "llama.cpp decodes up to N requests together — each holds a FULL context of KV from load. 1 = lowest memory (the default); raising it multiplies the KV cost. llama.cpp only.")), h("dd", { "data-field": "llama_parallel" }, llamaParallel.input),
     h("dt", { "data-field": "llama_gpu_layers" }, "GPU layers", infoTip("GPU layers", "Max layers kept on the GPU (-ngl): All, Auto, or an exact count. Fewer layers offload work to the CPU — slower but lighter. llama.cpp only.")), h("dd", { "data-field": "llama_gpu_layers" }, llamaGpuLayers.input),
     h("dt", { "data-field": "llama_cpu_moe" }, "MoE experts on CPU", infoTip("MoE experts on CPU", "Keep all Mixture-of-Experts routed-expert weights on the CPU (--cpu-moe) — big memory lever for MoE models, moderate speed cost. llama.cpp only.")), h("dd", { "data-field": "llama_cpu_moe" }, llamaCpuMoe.input),
@@ -1626,6 +1751,11 @@ async function detailModal(m: Model) {
     show("state_format", !mlx && !lcpp);
     show("expert_memory", !mlx && !lcpp);
     show("ple_memory", !mlx && !lcpp);
+    show("cached_states", !mlx && !lcpp);
+    show("sparse_kv_memory", !mlx && !lcpp);
+    show("verify_rows", !mlx && !lcpp);
+    show("activations", !mlx && !lcpp);
+    show("max_concurrent_requests", !mlx && !lcpp);
     show("kv_quant", mlx || lcpp);
     show("kv_attn_mode", mlx && (kvQuant.read() === "4" || kvQuant.read() === "8"));
     show("llama_parallel", lcpp);

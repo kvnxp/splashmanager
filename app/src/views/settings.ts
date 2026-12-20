@@ -1,4 +1,5 @@
 import { h, copyToClipboard } from "../ui";
+import { sizeInput } from "./models";
 import { Badge } from "../components/badge";
 import { Modal, openModal } from "../components/modal";
 import { Toast } from "../components/toast";
@@ -808,7 +809,7 @@ async function networkSection() {
 // All machine-wide launch flags from app-ui.md that the engine's serve-native
 // accepts, grouped in Server / Engine performance / Memory & cache cards.
 type RowKind = "text" | "number" | "select" | "toggle" | "choice";
-type RowSpec = { key: string; label: string; desc: string; kind: RowKind; options?: string[]; choices?: { value: string; label: string }[]; defaultLabel?: string; placeholder?: string; warn?: string };
+type RowSpec = { key: string; label: string; desc: string; kind: RowKind; options?: string[]; choices?: { value: string; label: string }[]; defaultLabel?: string; placeholder?: string; warn?: string; size?: boolean };
 
 const GENERAL_CARDS: { title: string; rows: RowSpec[] }[] = [
   {
@@ -820,7 +821,7 @@ const GENERAL_CARDS: { title: string; rows: RowSpec[] }[] = [
   {
     title: "Server · Splash only",
     rows: [
-      { key: "max_memory", label: "Memory limit (Splash)", desc: "Memory budget for the server process (--max-memory). Auto uses the engine's default; the presets and Custom are exact bytes.", kind: "choice", placeholder: "bytes (e.g. 17179869184)", choices: [
+      { key: "max_memory", label: "Memory limit (Splash)", desc: "Memory budget for the server process (--max-memory). Auto uses the engine's default; presets are exact bytes and Custom takes a value + unit (e.g. 27 G).", kind: "choice", size: true, placeholder: "27", choices: [
         { value: "8589934592", label: "8 GB" },
         { value: "12884901888", label: "12 GB" },
         { value: "17179869184", label: "16 GB" },
@@ -854,13 +855,13 @@ const GENERAL_CARDS: { title: string; rows: RowSpec[] }[] = [
   {
     title: "Memory & cache · Splash only",
     rows: [
-      { key: "max_cache_disk", label: "Max cache disk", desc: "SSD quota for cached KV pages and states. Auto follows the volume (about a quarter of its free space, at most 32 GB); 0 turns the cache off.", kind: "choice", placeholder: "bytes (e.g. 17179869184)", choices: [
+      { key: "max_cache_disk", label: "Max cache disk", desc: "SSD quota for cached KV pages and states. Auto follows the volume (about a quarter of its free space, at most 32 GB); 0 turns the cache off. Custom takes a value + unit (e.g. 20 G).", kind: "choice", size: true, placeholder: "20", choices: [
         { value: "8589934592", label: "8 GB" },
         { value: "17179869184", label: "16 GB" },
         { value: "34359738368", label: "32 GB" },
         { value: "0", label: "Off (0)" },
       ], defaultLabel: "Auto · Default" },
-      { key: "max_cache_disk_writes", label: "Cache disk writes", desc: "Most the SSD cache writes a day.", kind: "choice", placeholder: "bytes (e.g. 107374182400)", choices: [
+      { key: "max_cache_disk_writes", label: "Cache disk writes", desc: "Most the SSD cache writes a day. Custom takes a value + unit (e.g. 100 G).", kind: "choice", size: true, placeholder: "100", choices: [
         { value: "53687091200", label: "50 GB" },
         { value: "107374182400", label: "100 GB" },
         { value: "214748364800", label: "200 GB" },
@@ -879,12 +880,17 @@ function rowControl(spec: RowSpec, initial: string): { input: HTMLElement; read:
       ...(spec.choices ?? []).map((c) => h("option", { value: c.value }, c.label)),
       h("option", { value: "__custom" }, "Custom…")) as HTMLSelectElement;
     const custom = h("input", { class: "input", type: "text", style: "margin-top:4px", placeholder: spec.placeholder ?? "", value: !spec.choices?.some((c) => c.value === initial) && initial ? initial : "" }) as HTMLInputElement;
+    // Byte-size rows: Custom is a value+unit input storing exact bytes.
+    const sizeCustom = spec.size
+      ? sizeInput(!spec.choices?.some((c) => c.value === initial) ? initial : "", undefined, true)
+      : null;
+    const customEl = sizeCustom ? sizeCustom.input : custom;
     if (spec.choices?.some((c) => c.value === initial)) sel.value = initial;
     else if (initial) sel.value = "__custom";
     else sel.value = "";
-    custom.hidden = sel.value !== "__custom";
-    sel.onchange = () => { custom.hidden = sel.value !== "__custom"; };
-    return { input: h("div", { class: "choice-field" }, sel, custom), read: () => (sel.value === "__custom" ? custom.value.trim() : sel.value) };
+    customEl.hidden = sel.value !== "__custom";
+    sel.onchange = () => { customEl.hidden = sel.value !== "__custom"; };
+    return { input: h("div", { class: "choice-field" }, sel, customEl), read: () => (sel.value === "__custom" ? (sizeCustom ? sizeCustom.read() : custom.value.trim()) : sel.value) };
   }
   if (spec.kind === "select") {
     const sel = h("select", { class: "select" },
@@ -921,7 +927,7 @@ async function generalSection() {
   const cards: HTMLElement[] = GENERAL_CARDS.map((cardSpec) => {
     const rows: HTMLElement[] = [];
     for (const spec of cardSpec.rows) {
-      const specFull = spec.key === "max_memory" && mem > 0
+      const specFull = spec.key === "max_memory" && mem > 0 && !(spec.choices ?? []).some((c) => c.value === String(mem))
         ? { ...spec, choices: [...(spec.choices ?? []), { value: String(mem), label: `${Math.round(mem / 2 ** 30)} GB` }] }
         : spec;
       const { input, read } = rowControl(specFull, saved[spec.key] ?? "");

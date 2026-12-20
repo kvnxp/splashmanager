@@ -54,6 +54,47 @@ func TestBuildServeArgsKVFormatDefaultInt8(t *testing.T) {
 	}
 }
 
+// The new per-model Splash precision knobs: omitted at the engine default,
+// spelled when set. Unknown asymmetric-KV keys (TurboQuant-style
+// kv_k_bits/kv_v_bits, which splash serve does not define) must never reach
+// argv — buildServeArgs only emits keys in serveFlags.
+func TestBuildServeArgsSplashPrecisionOptions(t *testing.T) {
+	args := buildServeArgs("m", "/models/m", map[string]any{}, nil, 8000, false)
+	joined := strings.Join(args, " ")
+	for _, banned := range []string{"--cached-states", "--activations", "--max-concurrent-requests", "--sparse-kv-memory", "--verify-rows"} {
+		if strings.Contains(joined, banned) {
+			t.Fatalf("default must omit %q in %q", banned, joined)
+		}
+	}
+
+	args = buildServeArgs("m", "/models/m", map[string]any{
+		store.OverrideCachedStates:  "exact",
+		store.OverrideActivations:   "bf16",
+		store.OverrideMaxConcurrent: "8",
+		store.OverrideSparseKVMem:   "1200M",
+		store.OverrideVerifyRows:    "all",
+		"kv_k_bits":                 "8",
+		"kv_v_bits":                 "3",
+	}, nil, 8000, false)
+	joined = strings.Join(args, " ")
+	for _, want := range []string{
+		"--cached-states exact",
+		"--activations bf16",
+		"--max-concurrent-requests 8",
+		"--sparse-kv-memory 1200M",
+		"--verify-rows all",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in %q", want, joined)
+		}
+	}
+	for _, banned := range []string{"--kv-k-bits", "--kv-v-bits", "kv_k_bits", "kv_v_bits"} {
+		if strings.Contains(joined, banned) {
+			t.Fatalf("unknown asymmetric-KV key leaked into argv: %q in %q", banned, joined)
+		}
+	}
+}
+
 func TestBuildServeArgs(t *testing.T) {
 	draft := filepath.Join(t.TempDir(), "gemma-dflash2")
 	if err := os.MkdirAll(draft, 0o755); err != nil {

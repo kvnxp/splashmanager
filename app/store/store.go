@@ -55,16 +55,21 @@ type APIConfig struct {
 
 // known override keys (mapped to serve flags when launching the server).
 const (
-	OverrideMaxContext  = "max_context"   // int tokens or "auto" → positional MAX_CONTEXT
-	OverrideExpertMem   = "expert_memory" // → --expert-memory
-	OverridePleMem      = "ple_memory"    // → --ple-memory
-	OverrideIdleRelease = "idle_release"  // → --idle-release
-	OverrideKVFormat    = "kv_format"     // → --kv-format
-	OverrideStateFormat = "state_format"  // → --state-format
-	OverrideDraftPath   = "draft_path"    // → --draft-model (local DFlash2 draft dir)
-	OverrideEngine      = "engine"        // → engine kind (splash | mlx-serve)
-	OverrideLlamaRunner = "llama_runner"  // → custom llama.cpp runner id
-	OverrideModelType   = "model_type"    // → model type tag (llm | vlm | embeddings)
+	OverrideMaxContext    = "max_context"             // int tokens or "auto" → positional MAX_CONTEXT
+	OverrideExpertMem     = "expert_memory"           // → --expert-memory
+	OverridePleMem        = "ple_memory"              // → --ple-memory
+	OverrideIdleRelease   = "idle_release"            // → --idle-release
+	OverrideKVFormat      = "kv_format"               // → --kv-format
+	OverrideStateFormat   = "state_format"            // → --state-format
+	OverrideCachedStates  = "cached_states"           // → --cached-states
+	OverrideActivations   = "activations"             // → --activations
+	OverrideMaxConcurrent = "max_concurrent_requests" // → --max-concurrent-requests
+	OverrideSparseKVMem   = "sparse_kv_memory"        // → --sparse-kv-memory
+	OverrideVerifyRows    = "verify_rows"             // → --verify-rows
+	OverrideDraftPath     = "draft_path"              // → --draft-model (local DFlash2 draft dir)
+	OverrideEngine        = "engine"                  // → engine kind (splash | mlx-serve)
+	OverrideLlamaRunner   = "llama_runner"            // → custom llama.cpp runner id
+	OverrideModelType     = "model_type"              // → model type tag (llm | vlm | embeddings)
 )
 
 // model type tags the UI can attach to a model; they steer engine flags
