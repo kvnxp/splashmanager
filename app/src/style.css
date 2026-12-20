@@ -442,6 +442,12 @@ body {
 .modal-col .card-select { width: 100%; }
 .modal-col .draft-control { max-width: 100%; }
 .modal-col .draft-control .select { width: min(18.75rem, 100%); }
+/* General tab head: Engine | Draft side by side; Profile full-width below. */
+.modal-col .general-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; align-items: start; }
+.modal-col .general-cards > .settings-card { margin-bottom: 0; min-width: 0; }
+@media (max-width: 56rem) {
+  .modal-col .general-cards { grid-template-columns: 1fr; }
+}
 
 .modal-head {
   display: flex;
