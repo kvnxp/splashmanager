@@ -7,9 +7,9 @@ import { API, EngineKind, InstalledEngine } from "../mygo";
 
 type ApiCfg = { port: number; has_key: boolean; key: string; disabled: boolean };
 
-export type SettingsSection = "General" | "API" | "Engine" | "Network";
+export type SettingsSection = "General" | "API" | "Engine";
 
-const SECTIONS: SettingsSection[] = ["General", "API", "Engine", "Network"];
+const SECTIONS: SettingsSection[] = ["General", "API", "Engine"];
 
 // SettingsView renders one submenu section (the sidebar opens it).
 export function SettingsView(section: SettingsSection = "General"): HTMLElement {
@@ -26,7 +26,7 @@ export function SettingsView(section: SettingsSection = "General"): HTMLElement 
     content,
   );
   void (async () => {
-    const body = await (section === "General" ? generalSection() : section === "API" ? apiSection() : section === "Engine" ? engineSection() : networkSection());
+    const body = await (section === "General" ? generalSection() : section === "API" ? apiSection() : engineSection());
     content.replaceChildren(body);
   })();
   return root;
@@ -69,12 +69,48 @@ async function apiSection() {
     }
   };
 
-  return settingsCard(
-    settingRow("Port", "The app's API (the router in front of the engine) listens here while the app is open. OpenAI clients: http://127.0.0.1:<port>/v1 — Anthropic clients: http://127.0.0.1:<port>. For network access, add an interface in the Network section.", portInput),
+  const accessCard = settingsCard(
+    settingRow("Port", "The app's API (the router in front of the engine) listens here while the app is open. OpenAI clients: http://127.0.0.1:<port>/v1 — Anthropic clients: http://127.0.0.1:<port>. For network access, add an interface in the API URLs below.", portInput),
     settingRow("API key", "Required as a Bearer token by API clients. Empty turns authentication off (only safe on 127.0.0.1).",
       [keyInput, h("button", { class: "btn", onclick: () => { keyInput.value = crypto.randomUUID().replace(/-/g, "").slice(0, 32); } }, "Generate")]),
     settingRow("Disable auth", "Keep the key stored but don't require it. The API won't check the Bearer token.", disableCheck),
     settingRow("Apply", "Port and key changes take effect immediately after saving.", h("button", { class: "btn btn-primary", onclick: apply }, "Save")),
+  );
+
+  // API URLs: where clients connect to the app's API — the port above
+  // plus any added interfaces; read-only panel (copy/remove/add), with
+  // the engine's own local URL edited in the Engine section.
+  const port = cfg?.port ?? 8080;
+  const listeners = h("div", { class: "settings-card" });
+  const copyBtn = (text: string) => h("button", { class: "btn btn-ghost", style: "padding:4px 6px", title: `Copy — ${text}`, "aria-label": `Copy ${text}`, onclick: async () => {
+    if (await copyToClipboard(text)) Toast(`Copied ${text}`);
+    else alert("Copy failed"); } }, "Copy");
+  const renderListeners = async () => {
+    const added = (await API.addedInterfaces()) ?? [];
+    listeners.replaceChildren(
+      settingRow(`http://127.0.0.1:${port}`, "Loopback — always listening, only this Mac can connect.", [Badge("listening", "ok"), copyBtn(`http://127.0.0.1:${port}`)]),
+      ...added.map((ifc) =>
+        settingRow(`http://${ifc.ip}:${port}`, `${ifc.name} — the API is reachable from the network here. Set an API key above first.`,
+          [Badge("listening", "ok"),
+            copyBtn(ifc.ip),
+            h("button", { class: "btn btn-danger", onclick: async () => {
+              try {
+                await API.removeInterface(ifc.ip);
+                Toast(`Removed ${ifc.ip}`);
+                void renderListeners();
+              } catch (e) { alert(String(e)); }
+            } }, "Remove")])),
+      settingRow("Add interface", "Serve the API on one of this Mac's network interfaces.",
+        h("button", { class: "btn", onclick: () => { void addInterfaceModal(renderListeners).then(openModal); } }, "Browse…")),
+    );
+  };
+  void renderListeners();
+
+  return h("div", {},
+    accessCard,
+    h("p", { class: "muted" }, "The app's router: clients connect to these URLs (OpenAI: URL/v1, Anthropic: URL). The engine's own URL is local-only and configured in the Engine section."),
+    h("div", { class: "sidebar-section", style: "padding-left:0" }, "API URLS"),
+    listeners,
   );
 }
 
@@ -778,48 +814,9 @@ async function engineSection() {
   return h("div", {}, tabs, tabBody);
 }
 
-async function networkSection() {
-  // Where clients connect to the APP's API — derived from the API port
-  // (API section) and the listeners below; read-only. The engine's own
-  // local URL is edited in the Engine section.
-  let port = 8080;
-  try { port = (await API.apiConfig())?.port ?? 8080; } catch { /* default */ }
-
-  const listeners = h("div", { class: "settings-card" });
-  // copy button: copies the URL (or the bare IP for interfaces) to the
-  // clipboard; Toast on success, alert when the webview denies both APIs.
-  const copyBtn = (text: string) => h("button", { class: "btn btn-ghost", style: "padding:4px 6px", title: `Copy — ${text}`, "aria-label": `Copy ${text}`, onclick: async () => {
-    if (await copyToClipboard(text)) Toast(`Copied ${text}`);
-    else alert("Copy failed"); } }, "Copy");
-  const renderListeners = async () => {
-    const added = (await API.addedInterfaces()) ?? [];
-    listeners.replaceChildren(
-      settingRow(`http://127.0.0.1:${port}`, "Loopback — always listening, only this Mac can connect.", [Badge("listening", "ok"), copyBtn(`http://127.0.0.1:${port}`)]),
-      ...added.map((ifc) =>
-        settingRow(`http://${ifc.ip}:${port}`, `${ifc.name} — the API is reachable from the network here. Set an API key in the API section first.`,
-          [Badge("listening", "ok"),
-            copyBtn(ifc.ip),
-            h("button", { class: "btn btn-danger", onclick: async () => {
-              try {
-                await API.removeInterface(ifc.ip);
-                Toast(`Removed ${ifc.ip}`);
-                void renderListeners();
-              } catch (e) { alert(String(e)); }
-            } }, "Remove")])),
-      settingRow("Add interface", "Serve the API on one of this Mac's network interfaces.",
-        h("button", { class: "btn", onclick: () => { void addInterfaceModal(renderListeners).then(openModal); } }, "Browse…")),
-    );
-  };
-  void renderListeners();
-
-  return h("div", {},
-    h("p", { class: "muted" }, "The app's router: clients connect to these URLs (OpenAI: URL/v1, Anthropic: URL). The engine's own URL is local-only and configured in the Engine section."),
-    h("div", { class: "sidebar-section", style: "padding-left:0" }, "API URLS"),
-    listeners,
-  );
-}
-
 // ---- General launch options (Settings → General) ----
+// (The API URLs panel that used to be its own Network section now lives
+// inside apiSection above.)
 // All machine-wide launch flags from app-ui.md that the engine's serve-native
 // accepts, grouped in Server / Engine performance / Memory & cache cards.
 type RowKind = "text" | "number" | "select" | "toggle" | "choice";

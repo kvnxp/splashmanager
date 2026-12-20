@@ -80,7 +80,6 @@ export function App(root: HTMLElement) {
     { id: "General", label: "General" },
     { id: "API", label: "API" },
     { id: "Engine", label: "Engine" },
-    { id: "Network", label: "Network" },
   ];
 
   const view = () => {
