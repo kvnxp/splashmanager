@@ -1042,7 +1042,7 @@ async function detailModal(m: Model) {
   const llamaReasoningBudget = choiceField(flags.llama_reasoning_budget, [
     { value: "-1", label: "Unlimited" },
     { value: "0", label: "Off" },
-  ], "e.g. 32768", true, "Auto · Default");
+  ], "e.g. 32", true, "Auto · Default", undefined, { tokens: true });
   const llamaSpecNgramMatch = choiceField(flags.llama_spec_ngram_match, [], "e.g. 24", true, "24 · Default");
   const llamaSpecNgramMin = choiceField(flags.llama_spec_ngram_min, [], "e.g. 48", true, "48 · Default");
   const llamaSpecNgramMax = choiceField(flags.llama_spec_ngram_max, [], "e.g. 64", true, "64 · Default");

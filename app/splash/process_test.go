@@ -592,7 +592,74 @@ func TestResidentLimitValidationAndDefaults(t *testing.T) {
 		t.Fatalf("under resident limit must not evict: victim=%q err=%v", victim, err)
 	}
 	if got := pm.ResidentModels(); len(got) != 2 || got[0] != "m1" || got[1] != "m2" {
-		t.Fatalf("resident models = %v", got)
+		t.Fatalf("resident models = %v, want [m1 m2]", got)
+	}
+}
+
+// At the cap, EvictLRU drops the least-recently-used resident that is not
+// the requested model (models without a registry path evict locally, no
+// engine call), and refuses when nothing is evictable.
+func TestResidentEvictLRUAtCap(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SetLaunchOptions(map[string]string{"resident_models": "2"}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService("http://127.0.0.1:8000")
+	s.SetStore(st)
+	pm := s.pm
+	pm.curKind = EngineMLXServe
+	pm.status = "ready"
+	pm.residents = map[string]int64{"m1": 100, "m2": 200}
+
+	// cap reached, loading m3: m1 is least recent and not requested
+	victim, err := pm.EvictLRU("m3")
+	if err != nil || victim != "m1" {
+		t.Fatalf("victim = %q err = %v, want m1", victim, err)
+	}
+	if got := pm.ResidentModels(); len(got) != 1 || got[0] != "m2" {
+		t.Fatalf("residents after evict = %v, want [m2]", got)
+	}
+
+	// requested model is the only resident at cap 1 (post-downgrade):
+	// nothing evictable (never evict the requested model) -> error.
+	if err := st.SetLaunchOptions(map[string]string{"resident_models": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pm.EvictLRU("m2"); err == nil {
+		t.Fatal("evicting the only resident (the requested model) must fail")
+	}
+	// downgrade does not silently unload: m2 is still resident.
+	if got := pm.ResidentModels(); len(got) != 1 || got[0] != "m2" {
+		t.Fatalf("downgrade must not unload running models: %v", got)
+	}
+}
+
+// Splash and llama.cpp stay single-model: the resident cap is forced to 1
+// even when the setting says more, and LRU eviction is mlx-serve only.
+func TestResidentCapForcedOneForOtherEngines(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SetLaunchOptions(map[string]string{"resident_models": "4"}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService("http://127.0.0.1:8000")
+	s.SetStore(st)
+	pm := s.pm
+	for _, kind := range []EngineKind{EngineSplash, EngineLlamaCpp} {
+		pm.curKind = kind
+		if got := pm.ResidentLimit(); got != 1 {
+			t.Fatalf("%s: resident limit = %d, want forced 1", kind, got)
+		}
+		if _, err := pm.EvictLRU("m1"); err == nil {
+			t.Fatalf("%s: EvictLRU must be mlx-serve only", kind)
+		}
 	}
 }
 
@@ -847,6 +914,14 @@ func TestAutoLoad(t *testing.T) {
 	// the request until the requested model is ready/failed
 	if reason, retry := s.AutoLoad("m2"); reason != "model loading" || !retry {
 		t.Fatalf("different model must switch: %q %v", reason, retry)
+	}
+	// another model still starting: refuse without holding (no second
+	// load queued behind the in-flight one)
+	pm.mu.Lock()
+	pm.status, pm.loadID = "starting", "m1"
+	pm.mu.Unlock()
+	if reason, retry := s.AutoLoad("m2"); !strings.Contains(reason, "another model is loading") || retry {
+		t.Fatalf("starting other model: %q %v", reason, retry)
 	}
 }
 

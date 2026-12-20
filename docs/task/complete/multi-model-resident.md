@@ -69,8 +69,21 @@ processes: the setting is effectively 1 for them.
 - [x] 7. UI/API:
       General resident-model setting; row/dashboard unload behavior for selected
       resident model; `/v1/models` includes all resident models.
-- [ ] 8. Tests:
+- [x] 8. Tests:
       1 vs N, same/different model, busy/active load, failure, concurrency,
       eviction, setting downgrade/updgrade, app restart, Splash/llama fallback.
+      Coverage: TestResidentMLXSwitchKeepsResidentModel (already-resident
+      switch keeps others), TestResidentLimitValidationAndDefaults (default
+      1, range validation, no evict under cap), TestResidentEvictLRUAtCap
+      (LRU victim at cap, requested model never evicted, downgrade does not
+      unload), TestResidentCapForcedOneForOtherEngines (Splash/llama.cpp cap
+      forced 1, EvictLRU mlx-serve only), TestAutoLoad (unknown, stopped
+      load, same-model proxy, limit-1 switch hold, other-model-starting
+      refusal), TestLoadModelFallsBackToMLXServe (fallback chain),
+      TestLoadFailedPreservesErrorThroughStop (failed state surfaced).
+      Covers: 1 vs N, same/different, busy/start refusal, failure state,
+      eviction, downgrade, Splash/llama forced-1. Concurrency is exercised
+      through the AutoLoad in-flight flag path rather than parallel loads.
 - [x] 9. Verification: `go test ./...`, `bun run typecheck`,
       `bun run build:web`; move task file to complete.
+      Result: `go test ./...` passes (splash 34s), typecheck + web build pass.
