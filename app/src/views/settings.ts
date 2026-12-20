@@ -73,8 +73,7 @@ async function apiSection() {
     settingRow("Port", "The app's API (the router in front of the engine) listens here while the app is open. OpenAI clients: http://127.0.0.1:<port>/v1 — Anthropic clients: http://127.0.0.1:<port>. For network access, add an interface in the API URLs below.", portInput),
     settingRow("API key", "Required as a Bearer token by API clients. Empty turns authentication off (only safe on 127.0.0.1).",
       [keyInput, h("button", { class: "btn", onclick: () => { keyInput.value = crypto.randomUUID().replace(/-/g, "").slice(0, 32); } }, "Generate")]),
-    settingRow("Disable auth", "Keep the key stored but don't require it. The API won't check the Bearer token.", disableCheck),
-    settingRow("Apply", "Port and key changes take effect immediately after saving.", h("button", { class: "btn btn-primary", onclick: apply }, "Save")),
+    settingRow("Disable auth", "Keep the key stored but don't require it. The API won't check the Bearer token. Port and key changes take effect immediately after saving (sticky Save below).", disableCheck),
   );
 
   // API URLs: where clients connect to the app's API — the port above
@@ -111,6 +110,8 @@ async function apiSection() {
     h("p", { class: "muted" }, "The app's router: clients connect to these URLs (OpenAI: URL/v1, Anthropic: URL). The engine's own URL is local-only and configured in the Engine section."),
     h("div", { class: "sidebar-section", style: "padding-left:0" }, "API URLS"),
     listeners,
+    h("div", { class: "settings-foot" },
+      h("button", { class: "btn btn-primary", onclick: apply }, "Save")),
   );
 }
 
@@ -982,7 +983,7 @@ async function generalSection() {
   return h("div", { class: "settings-section" },
     h("p", { class: "muted" }, "Machine-wide launch flags applied to the Splash server when a model loads. Per-model flags live in the model modal."),
     ...cards,
-    h("div", { class: "row", style: "margin-top:12px" }, restore, save),
+    h("div", { class: "settings-foot" }, restore, save),
   );
 }
 

@@ -955,6 +955,21 @@ body {
   gap: 0.5rem;
 }
 
+/* Sticky save bar pinned to the bottom of the .content scroll container
+   (the model modal's dirty-Save footer uses the same pattern inline). */
+.settings-foot {
+  position: sticky;
+  bottom: -1rem;
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0.75rem 0 0.25rem;
+  margin-top: 0.75rem;
+  border-top: 1px solid var(--hairline);
+  background: var(--card);
+}
+
 .setting-control .input { width: 11rem; }
 .setting-control .input-wide { width: 17rem; }
 
