@@ -1,5 +1,5 @@
 import { h, copyToClipboard } from "../ui";
-import { sizeInput } from "./models";
+import { sizeInput, pixelInput } from "./models";
 import { Badge } from "../components/badge";
 import { Modal, openModal } from "../components/modal";
 import { Toast } from "../components/toast";
@@ -485,6 +485,20 @@ async function engineSection() {
     sel.onchange = () => { void saveOpt(k, sel.value); };
     return sel;
   };
+  // Size options with sentinels (empty = default, 0 = disabled): the
+  // value+unit input's amount box — "" omits the key (engine default),
+  // "0" disables, anything else stores the suffixed size ("24G"). A
+  // stored "auto" is the default sentinel and reads as an empty amount.
+  const sizeSentinelInput = (k: string) => {
+    const stored = mlxOpts[k] ?? "";
+    const sized = sizeInput(stored === "auto" ? "" : stored, () => {
+      const v = sized.read();
+      void saveOpt(k, v === "" ? "" : v === "0" ? "0" : v);
+    });
+    sized.input.style.flex = "1";
+    sized.input.style.minWidth = "180px";
+    return sized.input;
+  };
   const switchInput = (k: string) => {
     const sw = h("input", { class: "switch", type: "checkbox" }) as HTMLInputElement;
     sw.checked = mlxOpts[k] === "on";
@@ -495,7 +509,7 @@ async function engineSection() {
     h("div", { class: "sidebar-section", style: "padding-left:0" }, "MEMORY & GPU · MLX-serve"),
     settingRow("OS reserve (GiB)", "RAM the engine keeps out of its memory plan for macOS — empty = engine default (1/8 of RAM, 2–8 GB), 0 = no reserve.", numInput("os_reserve_gib", { min: 0, max: 64, placeholder: "auto" })),
     settingRow("Skip memory preflight", "Load without checking free RAM first. A real over-commit can crash the server.", switchInput("skip_mem_preflight")),
-    settingRow("Max resident memory (MLX-serve)", "Cap of resident bytes across loaded models — empty = engine default (auto), 0 = disabled, or a size like 24GB.", textInput("max_resident_mem", "auto · 0 · e.g. 24GB")),
+    settingRow("Max resident memory (MLX-serve)", "Cap of resident bytes across loaded models — empty = engine default (auto), 0 = disabled, or a size like 24 G.", sizeSentinelInput("max_resident_mem")),
     settingRow("Wired margin (GiB)", "How far a memory plan may go under the GPU wired limit — empty = engine default (8).", numInput("wired_margin_gib", { min: 2, max: 32, placeholder: "8" })),
     h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "RUNTIME · MLX-serve"),
     settingRow("Warmup", "Compile Metal kernels before a model reports ready (full) or skip the eager warmup (skip). Empty = engine default (eager).", selectInput("warmup", "Eager · Default", [["full", "Full — kernels before ready"], ["skip", "Skip the eager warmup"]])),
@@ -504,7 +518,7 @@ async function engineSection() {
     settingRow("Log level", "Engine log verbosity.", selectInput("log_level", "info · Default", [["warn", "warn"], ["error", "error"], ["debug", "debug"]])),
     settingRow("Max resident models", "How many models stay loaded in memory at once — empty = engine default (3).", numInput("max_resident_models", { min: 1, placeholder: "3" })),
     settingRow("Prefix cache entries", "LRU capacity of the hot prefix cache (KV reuse across prompts) — empty = engine default (32), 0 = no reuse.", numInput("prefix_cache_entries", { min: 0, placeholder: "32" })),
-    settingRow("Prefix cache disk", "SSD tier of the prefix cache — cached prompt prefixes persist across restarts (~/.mlx-serve/kv-cache). Empty = app default (4G), 0 = disabled, or a size like 8G.", textInput("prefix_cache_disk", "4G · 0 · e.g. 8G")),
+    settingRow("Prefix cache disk", "SSD tier of the prefix cache — cached prompt prefixes persist across restarts (~/.mlx-serve/kv-cache). Empty = app default (4 G), 0 = disabled, or a size like 8 G.", sizeSentinelInput("prefix_cache_disk")),
     settingRow("Shutdown persist (s)", "How long the engine may flush the cache to disk on shutdown — empty = engine default (45).", numInput("shutdown_persist_secs", { min: 0, placeholder: "45" })),
   );
 
@@ -809,7 +823,7 @@ async function networkSection() {
 // All machine-wide launch flags from app-ui.md that the engine's serve-native
 // accepts, grouped in Server / Engine performance / Memory & cache cards.
 type RowKind = "text" | "number" | "select" | "toggle" | "choice";
-type RowSpec = { key: string; label: string; desc: string; kind: RowKind; options?: string[]; choices?: { value: string; label: string }[]; defaultLabel?: string; placeholder?: string; warn?: string; size?: boolean };
+type RowSpec = { key: string; label: string; desc: string; kind: RowKind; options?: string[]; choices?: { value: string; label: string }[]; defaultLabel?: string; placeholder?: string; warn?: string; size?: boolean; pixels?: boolean };
 
 const GENERAL_CARDS: { title: string; rows: RowSpec[] }[] = [
   {
@@ -845,7 +859,7 @@ const GENERAL_CARDS: { title: string; rows: RowSpec[] }[] = [
         { value: "0.75", label: "0.75" },
         { value: "1", label: "1" },
       ], defaultLabel: "0.5 · Default" },
-      { key: "max_image_patches", label: "Max image pixels", desc: "Largest resized pixels per image (the vision scratch grows with them).", kind: "choice", placeholder: "pixels (e.g. 8388608)", choices: [
+      { key: "max_image_patches", label: "Max image pixels", desc: "Largest resized pixels per image (the vision scratch grows with them). Custom takes a value + unit (e.g. 8 M).", kind: "choice", pixels: true, placeholder: "8", choices: [
         { value: "8388608", label: "8 MP (8388608)" },
         { value: "16777216", label: "16 MP (16777216)" },
         { value: "33554432", label: "32 MP (33554432)" },
@@ -880,10 +894,13 @@ function rowControl(spec: RowSpec, initial: string): { input: HTMLElement; read:
       ...(spec.choices ?? []).map((c) => h("option", { value: c.value }, c.label)),
       h("option", { value: "__custom" }, "Custom…")) as HTMLSelectElement;
     const custom = h("input", { class: "input", type: "text", style: "margin-top:4px", placeholder: spec.placeholder ?? "", value: !spec.choices?.some((c) => c.value === initial) && initial ? initial : "" }) as HTMLInputElement;
-    // Byte-size rows: Custom is a value+unit input storing exact bytes.
+    // Byte-size / pixel rows: Custom is a value+unit input storing exact counts.
+    const initialCustom = !spec.choices?.some((c) => c.value === initial) ? initial : "";
     const sizeCustom = spec.size
-      ? sizeInput(!spec.choices?.some((c) => c.value === initial) ? initial : "", undefined, true)
-      : null;
+      ? sizeInput(initialCustom, undefined, true)
+      : spec.pixels
+        ? pixelInput(initialCustom)
+        : null;
     const customEl = sizeCustom ? sizeCustom.input : custom;
     if (spec.choices?.some((c) => c.value === initial)) sel.value = initial;
     else if (initial) sel.value = "__custom";

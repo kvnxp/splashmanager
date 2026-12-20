@@ -6,7 +6,7 @@ import { Toast } from "../components/toast";
 import { editorModal } from "./profiles";
 import { openRepoDetail } from "./downloads";
 import type { Profile } from "../mygo";
-import { bytes, stageLabel, parseSizeValue, formatSizeValue, SIZE_UNITS, TOKEN_UNITS, DURATION_UNITS, tokenUnitTokens, durationUnitSeconds, sizeUnitBytes, parseTokenValue, parseDurationValue } from "../format";
+import { bytes, stageLabel, parseSizeValue, formatSizeValue, SIZE_UNITS, TOKEN_UNITS, DURATION_UNITS, PIXEL_UNITS, tokenUnitTokens, durationUnitSeconds, sizeUnitBytes, pixelUnitPixels, parseTokenValue, parseDurationValue, parsePixelValue } from "../format";
 import type { EngineKind, Model, ModelCapsEntry, ModelInfo, MemoryMeta, ModelUpdate, ProviderFile } from "../mygo";
 import { API } from "../mygo";
 
@@ -617,6 +617,10 @@ function tokenInput(saved: string, onchange?: () => void): { input: HTMLElement;
 
 function durationInput(saved: string, onchange?: () => void): { input: HTMLElement; read: () => string } {
   return scaledInput(saved, DURATION_UNITS, (v) => parseDurationValue(v), (u) => durationUnitSeconds(u), onchange);
+}
+
+export function pixelInput(saved: string, onchange?: () => void): { input: HTMLElement; read: () => string } {
+  return scaledInput(saved, PIXEL_UNITS, (v) => parsePixelValue(v), (u) => pixelUnitPixels(u), onchange);
 }
 
 // MiB counts (--cache-ram, --fit-target): value+unit storing MiB. The

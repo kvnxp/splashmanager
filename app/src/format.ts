@@ -114,6 +114,42 @@ export function formatDurationValue(amount: string, unit: string): string {
   if (!Number.isFinite(n) || n <= 0) return "";
   return String(Math.round(n * durationUnitSeconds(unit)));
 }
+
+// Pixel counts (--max-image-pixels): the presets are binary megapixels
+// (8 MP = 8388608), so K = 1024 and M = 1048576 here, unlike token M.
+// The stored form stays the exact pixel count.
+export const PIXEL_UNITS = ["", "K", "M"] as const;
+export type PixelUnit = (typeof PIXEL_UNITS)[number];
+
+/** Pixels per unit (""=1, K=1024, M=1048576). */
+export function pixelUnitPixels(unit: string): number {
+  switch (unit.toUpperCase()) {
+    case "K": return 1024;
+    case "M": return 1048576;
+    default: return 1;
+  }
+}
+
+/** Splits a stored pixel count into amount + unit (4194304 → 4 M). */
+export function parsePixelValue(value: string | number | null | undefined): { amount: string; unit: PixelUnit } {
+  const s = String(value ?? "").trim();
+  const m = s.match(/^(\d+(?:\.\d+)?)\s*([KM])?$/i);
+  if (!m) return { amount: "", unit: "" };
+  const amount = m[1] ?? "";
+  const suf = (m[2] ?? "").toUpperCase() as PixelUnit;
+  if (suf) return { amount, unit: suf };
+  const n = Number(amount);
+  if (Number.isFinite(n) && n >= 1048576 && n % 1048576 === 0) return { amount: String(n / 1048576), unit: "M" };
+  if (Number.isFinite(n) && n >= 1024 && n % 1024 === 0) return { amount: String(n / 1024), unit: "K" };
+  return { amount, unit: "" };
+}
+
+/** Exact pixel count for amount+unit ("" = exact pixels). */
+export function formatPixelValue(amount: string, unit: string): string {
+  const n = Number(amount);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  return String(Math.round(n * pixelUnitPixels(unit)));
+}
 export function bytes(n: number | undefined | null): string {
   if (n === undefined || n === null) return "—";
   const units = ["B", "KB", "MB", "GB", "TB"];
