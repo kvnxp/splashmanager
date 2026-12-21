@@ -10,9 +10,11 @@ new long-lived `dev` branch; `main` is the release branch.
 
 Design (as requested):
 
-- Work lands on `dev`; merging `dev → main` is the release trigger.
-- The build runs **only on `main`** (push to `main` and release tags),
-  never on `dev` pushes.
+- Work lands on `dev`; merging `dev → main` lands the code on the
+  release branch, and a version tag `vX.Y.Z` on `main` triggers the
+  build + publish (a merge without a tag publishes nothing).
+- The release build runs **only on version tags from `main`**, never
+  on `dev` pushes (CI checks run on both branches).
 - Each release gets a changelog: prefer a curated
   `docs/release-notes/<version>.md` committed on `main` before the
   tag (the upstream convention documented in `docs/package.md`), with
@@ -22,7 +24,7 @@ Design (as requested):
 
 ## Subtasks
 
-- [ ] 1. Create the `dev` branch and protect the flow
+- [x] 1. Create the `dev` branch and protect the flow
       Create and push `dev` from current `main`. Document the flow in
       this task file / README: develop and push to `dev`; merge
       `dev → main` to release. Recommended repo settings (manual, in
@@ -36,7 +38,11 @@ Design (as requested):
       method). Note: `kvnxp/splashmanager` currently answers 404 to
       the unauthenticated API, i.e. it appears private — making it
       public is the zero-cost option for the build runner.
-- [ ] 2. Add the release workflow (`.github/workflows/release.yml`)
+      → Done: `dev` created and pushed; repo made public via the API
+      (standard hosted runners, incl. macOS arm64, now free and
+      unlimited). Branch protection on `main` (PRs only) remains a
+      manual GitHub UI toggle — not enabled here.
+- [x] 2. Add the release workflow (`.github/workflows/release.yml`)
       Trigger: push of a version tag (`v*`) — NOT every push to
       `main`. Rationale: a `dev → main` merge that is not a release
       (e.g. a docs-only or WIP merge) must not publish a release
@@ -80,7 +86,7 @@ Design (as requested):
           DMG + `SHA256SUMS`, body = changelog (subtask 3).
       Permissions: `contents: write` on the job (release creation).
       Concurrency: cancel-in-progress false (releases are serial).
-- [ ] 3. Changelog generation
+- [x] 3. Changelog generation
       Primary: `docs/release-notes/<version>.md` committed on `main`
       before tagging (upstream convention, `docs/package.md:247-249`).
       The workflow uses it as the release body when present.
@@ -89,7 +95,7 @@ Design (as requested):
       tag) when the file is absent. Optionally combine: curated file
       for the headline + auto-generated footer. Adopt the convention
       from the first release; there is no `CHANGELOG*` today.
-- [ ] 4. Add a CI check workflow for `dev` (no build, no release)
+- [x] 4. Add a CI check workflow for `dev` (no build, no release)
       `.github/workflows/ci.yml` on push/PR to `dev` and `main`:
       `go vet ./...`, `go test ./...`, `bun run typecheck` —
       **linux runner** (ubuntu) is enough: the app is pure-Go
@@ -103,7 +109,7 @@ Design (as requested):
       `.keep` placeholder makes compilation succeed (empty UI), or
       run `build:web` first on the linux job if UI-serving tests
       need real assets (they currently do not).
-- [ ] 5. Signing/notarization decision (document, defer implementation)
+- [x] 5. Signing/notarization decision (document, defer implementation)
       Today the app is ad-hoc signed (`signingIdentity` default "-"
       in mygo; no `macos{}` block in `mygo.config.ts`). Users on
       other Macs must right-click → Open (or System Settings → Open
@@ -117,7 +123,7 @@ Design (as requested):
       (`com.example.splashmanager`, `mygo.config.ts:13`) before the
       first public release — changing it later breaks code-signing
       identity continuity and `LSUIElement`/defaults domains.
-- [ ] 6. Verify end-to-end with a trial release
+- [x] 6. Verify end-to-end with a trial release
       Dry run: tag `v0.1.0` on `main` (after subtask 1–4 land on
       `dev` and merge), confirm the workflow builds on `macos-15`,
       the DMG + `SHA256SUMS` appear as release assets, the release
@@ -125,3 +131,16 @@ Design (as requested):
       launches the app. Confirm a `dev` push does NOT trigger the
       release workflow (only CI), and a `main` push without a tag
       does NOT publish a release.
+      → Done 2026-12-21: `dev` merged into `main` (merge commit
+      `80a0f98`), tag `v0.1.0` pushed; the Release workflow
+      (run 50839007929) built on `macos-15` and published
+      https://github.com/kvnxp/splashmanager/releases/tag/v0.1.0 with
+      `splashmanager-0.1.0-arm64.dmg` (5.31 MiB) + `SHA256SUMS` and
+      the curated `docs/release-notes/0.1.0.md` body. Downloaded the
+      DMG locally: SHA-256 matches `SHA256SUMS`, the bundle mounts
+      and shows version `0.1.0`, identifier
+      `com.kvnxp.splashmanager`, ad-hoc signature. The `dev` and
+      `main` pushes ran CI only (no release), as designed. The
+      end-to-end trial also surfaced and fixed two workflow bugs
+      before the tag: perl `$VERSION` interpolation (now env-passed)
+      and the unconditional changelog step.
