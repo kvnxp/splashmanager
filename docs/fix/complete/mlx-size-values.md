@@ -71,7 +71,7 @@ Audit of size-typed values across engines:
       `app/mygo.config.ts` and the matching mention in `README.md`
       (patch bump for this fix). No release cut at that point: no
       merge to `main`, no `v0.1.1` tag.
-- [ ] 7. Cut release 0.1.1 (per `docs/release.md`)
+- [x] 7. Cut release 0.1.1 (per `docs/release.md`)
       Merge `dev` → `main`, add `docs/release-notes/0.1.1.md` on
       `main`, tag `v0.1.1` and push the tag; verify the Release
       workflow publishes the DMG + `SHA256SUMS` with those notes.
