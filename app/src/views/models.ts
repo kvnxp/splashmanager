@@ -6,7 +6,7 @@ import { Toast } from "../components/toast";
 import { editorModal } from "./profiles";
 import { openRepoDetail } from "./downloads";
 import type { Profile } from "../mygo";
-import { bytes, stageLabel, parseSizeValue, formatSizeValue, SIZE_UNITS, TOKEN_UNITS, DURATION_UNITS, PIXEL_UNITS, tokenUnitTokens, durationUnitSeconds, sizeUnitBytes, pixelUnitPixels, parseTokenValue, parseDurationValue, parsePixelValue } from "../format";
+import { bytes, stageLabel, parseSizeValue, formatSizeValue, SIZE_UNITS, SIZE_UNIT_LABELS, TOKEN_UNITS, DURATION_UNITS, PIXEL_UNITS, tokenUnitTokens, durationUnitSeconds, sizeUnitBytes, pixelUnitPixels, parseTokenValue, parseDurationValue, parsePixelValue } from "../format";
 import type { EngineKind, Model, ModelCapsEntry, ModelInfo, MemoryMeta, ModelUpdate, ProviderFile } from "../mygo";
 import { API } from "../mygo";
 
@@ -567,14 +567,15 @@ function foldersModal(onChange?: () => void) {
 
 type Choice = { label: string; value: string };
 
-// Value+unit size input for Custom sizes (27 + G → "27G"): an amount box
-// and a unit select (B/K/M/G/T). toBytes emits exact bytes instead
-// (Settings launch options store byte counts); unit B always emits bytes.
+// Value+unit size input for Custom sizes (27 + GB → "27G"): an amount box
+// and a unit select (labels B/KB/MB/GB/TB; values stay B/K/M/G/T). toBytes
+// emits exact bytes instead (Settings launch options store byte counts);
+// unit B always emits bytes.
 export function sizeInput(saved: string, onchange?: () => void, toBytes = false): { input: HTMLElement; read: () => string } {
   const { amount, unit } = parseSizeValue(saved);
   const amountInput = h("input", { class: "input", type: "text", inputmode: "decimal", style: "flex:1;min-width:0", placeholder: "27", value: amount }) as HTMLInputElement;
   const unitSel = h("select", { class: "select", style: "width:auto" },
-    ...SIZE_UNITS.map((u) => h("option", { value: u }, u))) as HTMLSelectElement;
+    ...SIZE_UNITS.map((u) => h("option", { value: u }, SIZE_UNIT_LABELS[u]))) as HTMLSelectElement;
   unitSel.value = unit;
   amountInput.onchange = () => onchange?.();
   unitSel.onchange = () => onchange?.();
@@ -592,11 +593,12 @@ function scaledInput(
   parse: (v: string) => { amount: string; unit: string },
   factor: (unit: string) => number,
   onchange?: () => void,
+  labels?: Record<string, string>,
 ): { input: HTMLElement; read: () => string } {
   const { amount, unit } = parse(saved);
   const amountInput = h("input", { class: "input", type: "text", inputmode: "decimal", style: "flex:1;min-width:0", placeholder: "128", value: amount }) as HTMLInputElement;
   const unitSel = h("select", { class: "select", style: "width:auto" },
-    ...units.map((u) => h("option", { value: u }, u === "" ? "tokens" : u))) as HTMLSelectElement;
+    ...units.map((u) => h("option", { value: u }, labels?.[u] ?? (u === "" ? "tokens" : u)))) as HTMLSelectElement;
   unitSel.value = unit;
   amountInput.onchange = () => onchange?.();
   unitSel.onchange = () => onchange?.();
@@ -625,13 +627,13 @@ export function pixelInput(saved: string, onchange?: () => void): { input: HTMLE
 
 // MiB counts (--cache-ram, --fit-target): value+unit storing MiB. The
 // stored value is already in MiB, so parse it as a plain count in unit B
-// (4096 opens as 4096 MiB) and B converts ×1; K/M/G/T are byte units
-// (4 G → 4096 MiB). Labels spell out the unit meaning per the tooltip.
+// (4096 opens as 4096 MiB) and B converts ×1; KB/MB/GB/TB are byte units
+// (4 GB → 4096 MiB). Labels spell out the unit meaning per the tooltip.
 function mibInput(saved: string, onchange?: () => void): { input: HTMLElement; read: () => string } {
   return scaledInput(saved, SIZE_UNITS, (v) => {
     const n = Number(String(v ?? "").trim());
     return Number.isFinite(n) && n > 0 ? { amount: String(v).trim(), unit: "B" } : { amount: "", unit: "B" };
-  }, (u) => (u === "B" ? 1 : sizeUnitBytes(u) / 1048576), onchange);
+  }, (u) => (u === "B" ? 1 : sizeUnitBytes(u) / 1048576), onchange, SIZE_UNIT_LABELS);
 }
 
 // Dropdown with standard presets plus a "Custom…" option that reveals a
@@ -1602,10 +1604,10 @@ async function detailModal(m: Model) {
   addTab("memory", "Memory",
     ["state_format", "cached_states", "expert_memory", "ple_memory", "sparse_kv_memory", "verify_rows", "llama_parallel", "llama_gpu_layers", "llama_cpu_moe", "llama_n_cpu_moe", "llama_kv_offload", "llama_load_mode", "llama_fit", "llama_fit_target", "llama_kv_unified", "llama_kv_unified_per_slot"],
     h("dt", { "data-field": "state_format" }, "State format", infoTip("State format", "Engine state precision between requests — 32-bit is the default, bf16 is smaller. Splash-only.")), h("dd", { "data-field": "state_format" }, stateFormat.input),
-    h("dt", { "data-field": "expert_memory" }, "Expert memory", infoTip("Expert memory", "MoE routed-expert streaming store — RAM reserved for streaming experts. Default = engine default; Custom takes a value + unit (e.g. 16 G). Splash-only.")), h("dd", { "data-field": "expert_memory" }, expert.input),
-    h("dt", { "data-field": "ple_memory" }, "PLe memory", infoTip("PLe memory", "PLE n-gram table RAM (Qwen3.8-Flash-Next). Default = engine default; Custom takes a value + unit (e.g. 16 G). Splash-only.")), h("dd", { "data-field": "ple_memory" }, ple.input),
+    h("dt", { "data-field": "expert_memory" }, "Expert memory", infoTip("Expert memory", "MoE routed-expert streaming store — RAM reserved for streaming experts. Default = engine default; Custom takes a value + unit (e.g. 16 GB). Splash-only.")), h("dd", { "data-field": "expert_memory" }, expert.input),
+    h("dt", { "data-field": "ple_memory" }, "PLe memory", infoTip("PLe memory", "PLE n-gram table RAM (Qwen3.8-Flash-Next). Default = engine default; Custom takes a value + unit (e.g. 16 GB). Splash-only.")), h("dd", { "data-field": "ple_memory" }, ple.input),
     h("dt", { "data-field": "cached_states" }, "Cached states", infoTip("Cached states (Splash)", "Recurrent-state cache storage — Int8 codes are the default and hold ~3.25x as many states; Exact keeps the running state's format bit-for-bit. Splash-only.")), h("dd", { "data-field": "cached_states" }, cachedStates.input),
-    h("dt", { "data-field": "sparse_kv_memory" }, "Sparse KV memory", infoTip("Sparse KV memory (Splash)", "RAM cache for KV blocks read back from the SSD (Qwen3.8-Flash-Next), e.g. 1200M. Default = engine default (auto, never below its floor); Custom takes a value + unit (e.g. 1200 M). Splash-only.")), h("dd", { "data-field": "sparse_kv_memory" }, sparseKv.input),
+    h("dt", { "data-field": "sparse_kv_memory" }, "Sparse KV memory", infoTip("Sparse KV memory (Splash)", "RAM cache for KV blocks read back from the SSD (Qwen3.8-Flash-Next), e.g. 1200 MB. Default = engine default (auto, never below its floor); Custom takes a value + unit (e.g. 1200 MB). Splash-only.")), h("dd", { "data-field": "sparse_kv_memory" }, sparseKv.input),
     h("dt", { "data-field": "verify_rows" }, "Verify rows", infoTip("Verify rows (Splash)", "Rows decode cycles verify — Auto picks the fastest step per cycle by measured cost; All verifies every draft row so greedy and seeded outputs repeat. Splash-only.")), h("dd", { "data-field": "verify_rows" }, verifyRows.input),
     h("dt", { "data-field": "llama_parallel" }, "Parallel sequences", infoTip("Parallel sequences", "llama.cpp decodes up to N requests together — each holds a FULL context of KV from load. 1 = lowest memory (the default); raising it multiplies the KV cost. llama.cpp only.")), h("dd", { "data-field": "llama_parallel" }, llamaParallel.input),
     h("dt", { "data-field": "llama_gpu_layers" }, "GPU layers", infoTip("GPU layers", "Max layers kept on the GPU (-ngl): All, Auto, or an exact count. Fewer layers offload work to the CPU — slower but lighter. llama.cpp only.")), h("dd", { "data-field": "llama_gpu_layers" }, llamaGpuLayers.input),

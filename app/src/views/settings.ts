@@ -556,6 +556,8 @@ async function engineSection() {
   // value+unit input's amount box — "" omits the key (engine default),
   // "0" disables, anything else stores the suffixed size ("24G"). A
   // stored "auto" is the default sentinel and reads as an empty amount.
+  // The suffixed form is the Splash dialect; the Go launcher translates
+  // it to mlx-serve's <n>{KB,MB,GB} grammar at launch.
   const sizeSentinelInput = (k: string) => {
     const stored = mlxOpts[k] ?? "";
     const sized = sizeInput(stored === "auto" ? "" : stored, () => {
@@ -576,7 +578,7 @@ async function engineSection() {
     h("div", { class: "sidebar-section", style: "padding-left:0" }, "MEMORY & GPU · MLX-serve"),
     settingRow("OS reserve (GiB)", "RAM the engine keeps out of its memory plan for macOS — empty = engine default (1/8 of RAM, 2–8 GB), 0 = no reserve.", numInput("os_reserve_gib", { min: 0, max: 64, placeholder: "auto" })),
     settingRow("Skip memory preflight", "Load without checking free RAM first. A real over-commit can crash the server.", switchInput("skip_mem_preflight")),
-    settingRow("Max resident memory (MLX-serve)", "Cap of resident bytes across loaded models — empty = engine default (auto), 0 = disabled, or a size like 24 G.", sizeSentinelInput("max_resident_mem")),
+    settingRow("Max resident memory (MLX-serve)", "Cap of resident bytes across loaded models — empty = engine default (auto), 0 = disabled, or a size like 24 GB.", sizeSentinelInput("max_resident_mem")),
     settingRow("Wired margin (GiB)", "How far a memory plan may go under the GPU wired limit — empty = engine default (8).", numInput("wired_margin_gib", { min: 2, max: 32, placeholder: "8" })),
     h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "RUNTIME · MLX-serve"),
     settingRow("Warmup", "Compile Metal kernels before a model reports ready (full) or skip the eager warmup (skip). Empty = engine default (eager).", selectInput("warmup", "Eager · Default", [["full", "Full — kernels before ready"], ["skip", "Skip the eager warmup"]])),
@@ -585,7 +587,7 @@ async function engineSection() {
     settingRow("Log level", "Engine log verbosity.", selectInput("log_level", "info · Default", [["warn", "warn"], ["error", "error"], ["debug", "debug"]])),
     settingRow("Max resident models", "How many models stay loaded in memory at once — empty = engine default (3).", numInput("max_resident_models", { min: 1, placeholder: "3" })),
     settingRow("Prefix cache entries", "LRU capacity of the hot prefix cache (KV reuse across prompts) — empty = engine default (32), 0 = no reuse.", numInput("prefix_cache_entries", { min: 0, placeholder: "32" })),
-    settingRow("Prefix cache disk", "SSD tier of the prefix cache — cached prompt prefixes persist across restarts (~/.mlx-serve/kv-cache). Empty = app default (4 G), 0 = disabled, or a size like 8 G.", sizeSentinelInput("prefix_cache_disk")),
+    settingRow("Prefix cache disk", "SSD tier of the prefix cache — cached prompt prefixes persist across restarts (~/.mlx-serve/kv-cache). Empty = app default (4 GB), 0 = disabled, or a size like 8 GB.", sizeSentinelInput("prefix_cache_disk")),
     settingRow("Shutdown persist (s)", "How long the engine may flush the cache to disk on shutdown — empty = engine default (45).", numInput("shutdown_persist_secs", { min: 0, placeholder: "45" })),
   );
 
@@ -889,7 +891,7 @@ const GENERAL_CARDS: { title: string; rows: RowSpec[] }[] = [
   {
     title: "Server · Splash only",
     rows: [
-      { key: "max_memory", label: "Memory limit (Splash)", desc: "Memory budget for the server process (--max-memory). Auto uses the engine's default; presets are exact bytes and Custom takes a value + unit (e.g. 27 G).", kind: "choice", size: true, placeholder: "27", choices: [
+      { key: "max_memory", label: "Memory limit (Splash)", desc: "Memory budget for the server process (--max-memory). Auto uses the engine's default; presets are exact bytes and Custom takes a value + unit (e.g. 27 GB).", kind: "choice", size: true, placeholder: "27", choices: [
         { value: "8589934592", label: "8 GB" },
         { value: "12884901888", label: "12 GB" },
         { value: "17179869184", label: "16 GB" },
@@ -923,13 +925,13 @@ const GENERAL_CARDS: { title: string; rows: RowSpec[] }[] = [
   {
     title: "Memory & cache · Splash only",
     rows: [
-      { key: "max_cache_disk", label: "Max cache disk", desc: "SSD quota for cached KV pages and states. Auto follows the volume (about a quarter of its free space, at most 32 GB); 0 turns the cache off. Custom takes a value + unit (e.g. 20 G).", kind: "choice", size: true, placeholder: "20", choices: [
+      { key: "max_cache_disk", label: "Max cache disk", desc: "SSD quota for cached KV pages and states. Auto follows the volume (about a quarter of its free space, at most 32 GB); 0 turns the cache off. Custom takes a value + unit (e.g. 20 GB).", kind: "choice", size: true, placeholder: "20", choices: [
         { value: "8589934592", label: "8 GB" },
         { value: "17179869184", label: "16 GB" },
         { value: "34359738368", label: "32 GB" },
         { value: "0", label: "Off (0)" },
       ], defaultLabel: "Auto · Default" },
-      { key: "max_cache_disk_writes", label: "Cache disk writes", desc: "Most the SSD cache writes a day. Custom takes a value + unit (e.g. 100 G).", kind: "choice", size: true, placeholder: "100", choices: [
+      { key: "max_cache_disk_writes", label: "Cache disk writes", desc: "Most the SSD cache writes a day. Custom takes a value + unit (e.g. 100 GB).", kind: "choice", size: true, placeholder: "100", choices: [
         { value: "53687091200", label: "50 GB" },
         { value: "107374182400", label: "100 GB" },
         { value: "214748364800", label: "200 GB" },
