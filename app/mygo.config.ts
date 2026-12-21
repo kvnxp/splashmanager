@@ -6,11 +6,15 @@ import { resolveDevPort } from "./devport.ts";
 // dynamic: the first dev run registers a free random port (~50000+) in the
 // app DB and every run reuses it (devport.ts) — the same port vite.config.ts
 // binds, so the window always loads the running server.
+//
+// `version` is the single source of the app version, but the release
+// workflow rewrites it from the git tag in CI (never committed back) —
+// see docs/release.md. Keep the placeholder in sync locally.
 export default defineConfig(async ({ command }) => {
   const port = command === "dev" ? await resolveDevPort() : 5173;
   return {
     name: "SplashManager",
-    identifier: "com.example.splashmanager",
+    identifier: "com.kvnxp.splashmanager",
     version: "0.1.0",
     devUrl: `http://localhost:${port}`,
     devCommand: "bun run dev:web",

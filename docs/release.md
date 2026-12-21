@@ -1,0 +1,75 @@
+# Releasing SplashManager
+
+Releases are built by GitHub Actions (`.github/workflows/release.yml`)
+from a version tag on `main`. Nothing is published from `dev` or from
+an untagged push to `main`.
+
+## Flow
+
+```
+dev (development) ——merge——▶ main ——tag vX.Y.Z——▶ Release page
+                                          (.dmg + SHA256SUMS + notes)
+```
+
+- Develop on `dev` (push + CI there). `main` only receives merges.
+- A `dev → main` merge by itself publishes **nothing** — the tag is
+  the explicit "ship this" signal.
+
+## Cut a release
+
+1. Make sure `dev` is green in CI (`go vet`, `go test`, `bun run
+   typecheck`).
+2. Merge `dev → main` (PR or direct merge). CI runs on `main` too.
+3. On `main`, write the release notes: create
+   `docs/release-notes/<version>.md` (e.g. `docs/release-notes/1.2.0.md`)
+   and commit it. This file becomes the GitHub Release body. If it is
+   missing, GitHub auto-generates notes from merged PRs instead.
+4. Tag the merge commit and push the tag:
+
+   ```sh
+   git tag -a v1.2.0 -m "SplashManager 1.2.0"
+   git push origin v1.2.0
+   ```
+
+5. Watch the **Release** workflow run (GitHub → Actions). It:
+   - checks out the tag on `macos-15` (arm64),
+   - rewrites `version:` in `app/mygo.config.ts` from the tag
+     (working tree only, never committed back),
+   - runs `bun run build` (`mygo build`: `build:web` first, then the
+     Go compile and DMG),
+   - writes `SHA256SUMS` for the DMG,
+   - publishes the GitHub Release with the DMG + `SHA256SUMS` and the
+     notes from step 3.
+6. Verify on the Releases page: assets present, notes correct.
+   Download the DMG, install, and launch the app once.
+
+## Versioning
+
+- Tags are semver with a `v` prefix: `vX.Y.Z` (e.g. `v0.1.0`,
+  `v1.2.3`). The workflow strips the `v`; suffixes after `X.Y.Z`
+  (e.g. `v1.0.0-rc.1`) are published as prereleases.
+- `app/mygo.config.ts` `version:` and the bundle identifier
+  (`com.kvnxp.splashmanager`) are the local-dev truth; the release
+  workflow overrides the version from the tag for that build only.
+  The DMG filename embeds the version
+  (`splashmanager-<version>-arm64.dmg`).
+
+## Signing (current state)
+
+The app is **ad-hoc signed** (mygo default; no `macos{}` block in
+`mygo.config.ts`). Windows-style "Open Anyway" applies: on another
+Mac the user must right-click the app → Open (or System Settings →
+Privacy & Security → Open Anyway) because Gatekeeper has no
+notarized signature to check. This matches the current local builds.
+
+Notarization (Developer ID certificate + notary API key as Actions
+secrets + `macos: { signingIdentity, notarize }` in the config) is a
+separate, deferred decision — it needs an Apple Developer Program
+membership ($99/yr). Revisit only if distribution widens.
+
+## CI (no releases)
+
+`.github/workflows/ci.yml` runs on push/PR to `dev` and `main` on a
+Linux runner: `go vet`, `go test ./...` (pure Go, `CGO_ENABLED=0`),
+`bun run typecheck`. It never builds the `.app`/DMG and never
+publishes anything.
