@@ -69,6 +69,10 @@ Audit of size-typed values across engines:
 - [x] 6. Version bump to 0.1.1 (dev only)
       Bump the local-dev version placeholder `0.1.0` → `0.1.1` in
       `app/mygo.config.ts` and the matching mention in `README.md`
-      (patch bump for this fix). No release cut: no merge to `main`,
-      no `v0.1.1` tag — the release flow in `docs/release.md` stays
-      for when the release is actually cut.
+      (patch bump for this fix). No release cut at that point: no
+      merge to `main`, no `v0.1.1` tag.
+- [ ] 7. Cut release 0.1.1 (per `docs/release.md`)
+      Merge `dev` → `main`, add `docs/release-notes/0.1.1.md` on
+      `main`, tag `v0.1.1` and push the tag; verify the Release
+      workflow publishes the DMG + `SHA256SUMS` with those notes.
+      Then check this item and move this fix to `docs/fix/complete/`.
