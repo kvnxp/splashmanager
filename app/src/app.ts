@@ -24,6 +24,7 @@ import { SettingsView, type SettingsSection } from "./views/settings";
 import { Toast } from "./components/toast";
 import { Modal, openModal } from "./components/modal";
 import { API } from "./mygo";
+import { engineChangelogURL } from "./engine-changelog";
 
 interface Window {
   __splashEngineUpdates?: {
@@ -316,11 +317,13 @@ export function App(root: HTMLElement) {
         </div>
         <div style="display:flex;gap:6px;margin-top:8px">
           <button class="btn btn-ghost" style="flex:1">Dismiss</button>
+          <button class="btn btn-ghost btn-changelog" style="flex:1">View changelog</button>
           <button class="btn btn-primary" style="flex:1">Install now</button>
         </div>
       `;
       const closeBtn = card.querySelector("button[aria-label='Close']") as HTMLButtonElement | null;
-      const dismissBtn = card.querySelector("button.btn-ghost") as HTMLButtonElement | null;
+      const dismissBtn = card.querySelector("button.btn-ghost:not(.btn-changelog)") as HTMLButtonElement | null;
+      const changelogBtn = card.querySelector("button.btn-changelog") as HTMLButtonElement | null;
       const installBtn = card.querySelector("button.btn-primary") as HTMLButtonElement | null;
 
       const removeNotice = () => {
@@ -339,6 +342,10 @@ export function App(root: HTMLElement) {
       };
       closeBtn?.addEventListener("click", removeNotice);
       dismissBtn?.addEventListener("click", dismissUpdate);
+      changelogBtn?.addEventListener("click", async () => {
+        try { await API.openURL(engineChangelogURL(kind, latest)); }
+        catch (e) { alert(String(e)); }
+      });
       installBtn?.addEventListener("click", async () => {
         removeNotice();
         try {

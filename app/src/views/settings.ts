@@ -4,6 +4,7 @@ import { Badge } from "../components/badge";
 import { Modal, openModal } from "../components/modal";
 import { Toast } from "../components/toast";
 import { API, EngineKind, InstalledEngine } from "../mygo";
+import { engineChangelogURL } from "../engine-changelog";
 
 type ApiCfg = { port: number; has_key: boolean; key: string; disabled: boolean };
 
@@ -356,6 +357,10 @@ async function engineSection() {
                 void renderSplash();
               } catch (err) { alert(String(err)); }
             } }, "Use")]),
+        h("button", { class: "btn", onclick: async () => {
+          try { await API.openURL(engineChangelogURL("splash", e.version)); }
+          catch (err) { alert(String(err)); }
+        } }, "View changelog"),
         h("button", { class: "btn btn-danger", onclick: async () => {
           const next = engines.find((x) => x.version !== e.version);
           const msg = e.current
@@ -466,6 +471,10 @@ async function engineSection() {
               `${(e.size / 1048576).toFixed(0)} MB`,
               [
                 ...(e.current ? [Badge("current", "ok")] : []),
+                h("button", { class: "btn", onclick: async () => {
+                  try { await API.openURL(engineChangelogURL("mlx-serve", e.version)); }
+                  catch (err) { alert(String(err)); }
+                } }, "View changelog"),
                 h("button", { class: "btn btn-danger", onclick: async () => {
                   if (!confirm(`Remove mlx-serve ${e.version}?`)) return;
                   try {
@@ -692,6 +701,10 @@ async function engineSection() {
               `${(e.size / 1048576).toFixed(0)} MB`,
               [
                 ...(e.current ? [Badge("current", "ok")] : []),
+                h("button", { class: "btn", onclick: async () => {
+                  try { await API.openURL(engineChangelogURL("llama-cpp", e.version)); }
+                  catch (err) { alert(String(err)); }
+                } }, "View changelog"),
                 h("button", { class: "btn btn-danger", onclick: async () => {
                   if (!confirm(`Remove llama.cpp ${e.version}?`)) return;
                   try {
