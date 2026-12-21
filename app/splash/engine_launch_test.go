@@ -76,7 +76,7 @@ func TestLaunchEngineMLXServe(t *testing.T) {
 		"--log-level debug",
 		"--max-resident-models 2",
 		"--prefix-cache-entries 64",
-		"--prefix-cache-disk 4G",
+		"--prefix-cache-disk 4GB",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in %q", want, joined)
@@ -176,7 +176,7 @@ func TestLaunchEngineMLXServeDefaultsOmit(t *testing.T) {
 		"ple_gpu":       "on",
 	}, 8000)
 	joined := strings.Join(plan.Args, " ")
-	for _, banned := range []string{"--idle-evict-secs", "--drafter", "--kv-quant", "--kv-attn-mode", "--engine", "--embedding-max-length", "--no-vision", "--ctx-size", "--os-reserve-gib", "--skip-mem-preflight", "--max-resident-mem", "--wired-margin-gib", "--warmup-full", "--no-warmup-eager", "--prefill-chunk", "--ple-gpu", "--timeout", "--log-level", "--max-resident-models", "--prefix-cache-entries"} {
+	for _, banned := range []string{"--idle-evict-secs", "--drafter", "--kv-quant", "--kv-attn-mode", "--engine", "--embedding-max-length", "--no-vision", "--ctx-size", "--os-reserve-gib", "--skip-mem-preflight", "--max-resident-mem", "--wired-margin-gib", "--warmup-full", "--no-warmup-eager", "--prefill-chunk", "--ple-gpu", "--timeout", "--log-level", "--max-resident-models", "--prefix-cache-entries", "--prefix-cache-mem"} {
 		if strings.Contains(joined, banned) {
 			t.Errorf("default must omit %s: %q", banned, joined)
 		}
@@ -186,9 +186,10 @@ func TestLaunchEngineMLXServeDefaultsOmit(t *testing.T) {
 	if strings.Contains(strings.Join(plan.Args, " "), "--kv-attn-mode") {
 		t.Fatalf("kv-attn-mode without kv-quant must be dropped: %v", plan.Args)
 	}
-	// the SSD prefix-cache tier is default-on (4G) so prefixes survive
-	// restarts; an explicit off/0 drops the flag entirely
-	if joined := strings.Join(plan.Args, " "); !strings.Contains(joined, "--prefix-cache-disk 4G") {
+	// the SSD prefix-cache tier is default-on (4GB — mlx-serve rejects
+	// the single-letter "4G") so prefixes survive restarts; an explicit
+	// off/0 drops the flag entirely
+	if joined := strings.Join(plan.Args, " "); !strings.Contains(joined, "--prefix-cache-disk 4GB") {
 		t.Errorf("default must enable the SSD tier: %q", joined)
 	}
 	plan = launchMLXServe(bin, "/models/x", "mlx", map[string]any{"prefix_cache_disk": "off"}, nil, 8000)
@@ -196,12 +197,64 @@ func TestLaunchEngineMLXServeDefaultsOmit(t *testing.T) {
 		t.Errorf("prefix_cache_disk=off must omit the flag: %v", plan.Args)
 	}
 	plan = launchMLXServe(bin, "/models/x", "mlx", map[string]any{"prefix_cache_disk": "8G"}, nil, 8000)
-	if joined := strings.Join(plan.Args, " "); !strings.Contains(joined, "--prefix-cache-disk 8G") {
-		t.Errorf("explicit size must ride: %q", joined)
+	if joined := strings.Join(plan.Args, " "); !strings.Contains(joined, "--prefix-cache-disk 8GB") {
+		t.Errorf("explicit size must ride normalized: %q", joined)
 	}
 	plan = launchMLXServe(bin, "/models/x", "mlx", nil, map[string]string{"shutdown_persist_secs": "120"}, 8000)
 	if joined := strings.Join(plan.Args, " "); !strings.Contains(joined, "--shutdown-persist-secs 120") {
 		t.Errorf("shutdown_persist_secs must map: %q", joined)
+	}
+}
+
+func TestLaunchMLXServeSizeNormalization(t *testing.T) {
+	// mlx-serve accepts only <n>{KB,MB,GB} integer sizes (plus 0/off/auto
+	// sentinels); stored values speak the UI/Splash dialect ("24G",
+	// "4096M", bare bytes) and must be translated at launch
+	bin := filepath.Join(t.TempDir(), "mlx-serve")
+	flagValue := func(args []string, flag string) string {
+		for i, a := range args {
+			if a == flag && i+1 < len(args) {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+	cases := []struct {
+		key, in, flag, want string
+	}{
+		{"prefix_cache_disk", "8G", "--prefix-cache-disk", "8GB"},
+		{"prefix_cache_disk", "2500M", "--prefix-cache-disk", "2500MB"},
+		{"prefix_cache_disk", "1.5G", "--prefix-cache-disk", "1536MB"},
+		{"prefix_cache_disk", "2T", "--prefix-cache-disk", "2048GB"},
+		{"prefix_cache_disk", "17179869184", "--prefix-cache-disk", "16GB"},
+		{"prefix_cache_disk", "4 GB", "--prefix-cache-disk", "4GB"},
+		{"prefix_cache_disk", "4GiB", "--prefix-cache-disk", "4GB"},
+		{"prefix_cache_disk", "4096", "--prefix-cache-disk", "4KB"},
+		{"prefix_cache_disk", "garbage", "--prefix-cache-disk", "garbage"},
+		{"max_resident_mem", "24G", "--max-resident-mem", "24GB"},
+		{"max_resident_mem", "24GB", "--max-resident-mem", "24GB"},
+		{"max_resident_mem", "auto", "--max-resident-mem", "auto"},
+		{"max_resident_mem", "0", "--max-resident-mem", "0"},
+		{"prefix_cache_mem", "2G", "--prefix-cache-mem", "2GB"},
+		{"prefix_cache_mem", "off", "--prefix-cache-mem", "off"},
+	}
+	for _, tc := range cases {
+		plan := launchMLXServe(bin, "/models/x", "mlx", map[string]any{tc.key: tc.in}, nil, 8000)
+		if got := flagValue(plan.Args, tc.flag); got != tc.want {
+			t.Errorf("%s=%q: %s = %q, want %q (args %v)", tc.key, tc.in, tc.flag, got, tc.want, plan.Args)
+		}
+	}
+	// sentinels drop the SSD tier flag entirely, any case
+	for _, in := range []string{"off", "OFF", " Off ", "0"} {
+		plan := launchMLXServe(bin, "/models/x", "mlx", map[string]any{"prefix_cache_disk": in}, nil, 8000)
+		if strings.Contains(strings.Join(plan.Args, " "), "--prefix-cache-disk") {
+			t.Errorf("prefix_cache_disk=%q must omit the flag: %v", in, plan.Args)
+		}
+	}
+	// unset prefix_cache_mem keeps the engine default (2GB)
+	plan := launchMLXServe(bin, "/models/x", "mlx", nil, nil, 8000)
+	if strings.Contains(strings.Join(plan.Args, " "), "--prefix-cache-mem") {
+		t.Errorf("unset prefix_cache_mem must omit the flag: %v", plan.Args)
 	}
 }
 

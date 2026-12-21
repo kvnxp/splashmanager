@@ -2,6 +2,7 @@ package splash
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -153,6 +154,9 @@ func launchMLXServe(binPath, modelPath, format string, overrideFlags map[string]
 		args = append(args, "--skip-mem-preflight")
 	}
 	if v := stringDefault(overrideFlags["max_resident_mem"], launchOpts["max_resident_mem"]); v != "" {
+		if n, ok := normalizeMLXSize(v); ok {
+			v = n
+		}
 		args = append(args, "--max-resident-mem", v)
 	}
 	if v := stringDefault(overrideFlags["wired_margin_gib"], launchOpts["wired_margin_gib"]); v != "" {
@@ -185,24 +189,91 @@ func launchMLXServe(binPath, modelPath, format string, overrideFlags map[string]
 	if v := stringDefault(overrideFlags["prefix_cache_entries"], launchOpts["prefix_cache_entries"]); v != "" {
 		args = append(args, "--prefix-cache-entries", v)
 	}
+	if v := stringDefault(overrideFlags["prefix_cache_mem"], launchOpts["prefix_cache_mem"]); v != "" {
+		if n, ok := normalizeMLXSize(v); ok {
+			v = n
+		}
+		args = append(args, "--prefix-cache-mem", v)
+	}
 	// prefix cache SSD tier: the hot prefix cache is RAM-only by default, so
 	// a restart loses every cached prompt prefix. The app defaults the SSD
-	// tier on (4G) — the engine persists it under ~/.mlx-serve/kv-cache and
+	// tier on (4GB) — the engine persists it under ~/.mlx-serve/kv-cache and
 	// restores prefixes across restarts. "0"/"off" (or an explicit empty
-	// opt-out) turns it off; a size like 8G sets the budget.
+	// opt-out) turns it off; a size like 8G sets the budget (stored sizes
+	// are normalized to the engine's <n>{KB,MB,GB} grammar at launch).
 	prefixDisk := stringDefault(overrideFlags["prefix_cache_disk"], launchOpts["prefix_cache_disk"])
 	if prefixDisk == "" {
-		prefixDisk = "4G"
+		prefixDisk = "4GB"
 	}
-	switch prefixDisk {
+	switch strings.ToLower(strings.TrimSpace(prefixDisk)) {
 	case "0", "off":
 	default:
+		if n, ok := normalizeMLXSize(prefixDisk); ok {
+			prefixDisk = n
+		}
 		args = append(args, "--prefix-cache-disk", prefixDisk)
 	}
 	if v := stringDefault(overrideFlags["shutdown_persist_secs"], launchOpts["shutdown_persist_secs"]); v != "" {
 		args = append(args, "--shutdown-persist-secs", v)
 	}
 	return EngineLaunch{Kind: EngineMLXServe, Bin: binPath, Args: args, Env: env}
+}
+
+// normalizeMLXSize rewrites a stored size into the grammar mlx-serve
+// accepts for its <n>{KB,MB,GB} flags (max-resident-mem, prefix-cache-mem,
+// prefix-cache-disk): an integer amount plus KB, MB or GB — single-letter
+// units ("4G"), fractions ("1.5GB"), spaces ("4 GB"), "GiB" and "TB" are
+// all rejected by the engine at parse time. Stored values come from the
+// UI size inputs, which speak the Splash dialect ("24G", "4096M", bare
+// byte counts), so translation happens here at launch. Units are binary
+// (K=1024, M=1024², G=1024³, T=1024⁴); the result uses the largest unit
+// that divides the byte count exactly, sub-KB remainders round up to KB.
+// The sentinels "0"/"off"/"auto" pass through lowercase. ok=false means
+// the value is not a size at all — callers pass it through unchanged so
+// the engine's own error names the bad value.
+func normalizeMLXSize(v string) (string, bool) {
+	t := strings.TrimSpace(v)
+	if t == "" {
+		return "", false
+	}
+	switch lower := strings.ToLower(t); lower {
+	case "0", "off", "auto":
+		return lower, true
+	}
+	// split the numeric amount from the unit suffix
+	i := 0
+	for i < len(t) && (t[i] >= '0' && t[i] <= '9' || t[i] == '.') {
+		i++
+	}
+	amount, err := strconv.ParseFloat(t[:i], 64)
+	if err != nil || amount <= 0 || math.IsInf(amount, 0) {
+		return "", false
+	}
+	var mult float64
+	switch unit := strings.ToUpper(strings.TrimSpace(t[i:])); unit {
+	case "", "B":
+		mult = 1
+	case "K", "KB", "KIB":
+		mult = 1 << 10
+	case "M", "MB", "MIB":
+		mult = 1 << 20
+	case "G", "GB", "GIB":
+		mult = 1 << 30
+	case "T", "TB", "TIB":
+		mult = 1 << 40
+	default:
+		return "", false
+	}
+	bytes := amount * mult
+	for _, u := range []struct {
+		mult   float64
+		suffix string
+	}{{1 << 30, "GB"}, {1 << 20, "MB"}, {1 << 10, "KB"}} {
+		if q := bytes / u.mult; q >= 1 && q == math.Trunc(q) {
+			return fmt.Sprintf("%d%s", int64(q), u.suffix), true
+		}
+	}
+	return fmt.Sprintf("%dKB", int64(math.Ceil(bytes/(1<<10)))), true
 }
 
 // pathExists reports whether a draft directory or file is on disk; a stale

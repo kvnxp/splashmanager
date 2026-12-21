@@ -1,9 +1,13 @@
 // Formatting helpers shared by the views.
 
 // Binary size units for value+unit inputs (27 + G → 27G = 27 GiB). The
-// engines accept suffixed sizes in binary units (docs/server.md).
+// stored form speaks the Splash size dialect (docs/server.md); mlx-serve's
+// stricter <n>{KB,MB,GB} grammar is produced at launch time (Go launcher).
 export const SIZE_UNITS = ["B", "K", "M", "G", "T"] as const;
 export type SizeUnit = (typeof SIZE_UNITS)[number];
+
+/** Full label shown in the unit selects (stored values stay "G" etc.). */
+export const SIZE_UNIT_LABELS: Record<SizeUnit, string> = { B: "B", K: "KB", M: "MB", G: "GB", T: "TB" };
 
 /** Bytes for one unit of `unit` (B=1, K=1024, M=1024², G=1024³, T=1024⁴). */
 export function sizeUnitBytes(unit: string): number {
