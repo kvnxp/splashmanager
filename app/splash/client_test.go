@@ -187,7 +187,7 @@ func TestModelEnginesUsesEffectiveDefaultsAndOverrides(t *testing.T) {
 	}
 	want := map[string]string{
 		"mlx-model":    "splash",
-		"gguf-model":   "mlx-serve",
+		"gguf-model":   "llama-cpp",
 		"pinned-model": "llama-cpp",
 	}
 	for id, expected := range want {

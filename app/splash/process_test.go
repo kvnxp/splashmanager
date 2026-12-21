@@ -138,6 +138,32 @@ func TestBuildServeArgs(t *testing.T) {
 	}
 }
 
+func TestBuildServeArgsSplashMmproj(t *testing.T) {
+	mmproj := filepath.Join(t.TempDir(), "mmproj-BF16.gguf")
+	if err := os.WriteFile(mmproj, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// present on disk: --mmproj rides (Splash GGUF vision)
+	joined := strings.Join(buildServeArgs("m", "/models/gg", map[string]any{
+		store.OverrideSplashMmproj: mmproj,
+	}, nil, 8000, false), " ")
+	if !strings.Contains(joined, "--mmproj "+mmproj) {
+		t.Fatalf("missing --mmproj in %q", joined)
+	}
+	// stale path: skipped, like draft_path (never a dangling flag)
+	joined = strings.Join(buildServeArgs("m", "/models/gg", map[string]any{
+		store.OverrideSplashMmproj: filepath.Join(t.TempDir(), "gone.gguf"),
+	}, nil, 8000, false), " ")
+	if strings.Contains(joined, "--mmproj") {
+		t.Fatalf("stale mmproj must be omitted: %q", joined)
+	}
+	// unset: omitted (the GGUF serves text-only on Splash)
+	joined = strings.Join(buildServeArgs("m", "/models/gg", nil, nil, 8000, false), " ")
+	if strings.Contains(joined, "--mmproj") {
+		t.Fatalf("unset mmproj must be omitted: %q", joined)
+	}
+}
+
 func TestBuildServeArgsDefaults(t *testing.T) {
 	// the app default keeps the SSD cache persistent under the app data dir
 	// (the engine has no flag to relocate its temporary cache)
@@ -732,10 +758,10 @@ func TestStopIdempotent(t *testing.T) {
 	}
 }
 
-// GGUF models default to mlx-serve (the .gguf engine router) when the
-// per-model override is unset — and the auto chain keeps splash as the
-// fallback behind it.
-func TestGGUFDefaultsToMLXServe(t *testing.T) {
+// GGUF models default to llama.cpp (the priority engine for GGUF) when
+// the per-model override is unset — and the auto chain keeps splash and
+// mlx-serve as the fallbacks behind it.
+func TestGGUFDefaultsToLlamaCpp(t *testing.T) {
 	withEnginesRoot(t)
 	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
 	if err != nil {
@@ -755,8 +781,28 @@ func TestGGUFDefaultsToMLXServe(t *testing.T) {
 	s.SetStore(st)
 	pm := s.pm
 
-	// both engines usable: the gguf default must pick mlx-serve FIRST —
-	// no splash failure cycle in between
+	// llama.cpp usable: the gguf default must pick it FIRST — no splash
+	// or mlx-serve failure cycle in between. The model dir needs a .gguf
+	// file (launchLlamaCpp resolves it), so write one.
+	modelDir := filepath.Join(t.TempDir(), "gg")
+	if err := os.MkdirAll(modelDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelDir, "m.gguf"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertModel(store.Model{ID: "gg", Path: modelDir, Format: "gguf"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(llamaCppEnginesRoot(), "b1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(llamaCppEnginesRoot(), "b1", "llama-server"), []byte("#!/bin/sh\nsleep 300\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("b1", filepath.Join(llamaCppEnginesRoot(), "current")); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.API().InstallEngineFromArchiveFor(EngineMLXServe, makeMLXServeArchiveWithBin(t, "1.0.0", "#!/bin/sh\nsleep 300\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -771,7 +817,7 @@ func TestGGUFDefaultsToMLXServe(t *testing.T) {
 		pm.mu.Lock()
 		kind := pm.curKind
 		pm.mu.Unlock()
-		if kind == EngineMLXServe {
+		if kind == EngineLlamaCpp {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -779,11 +825,11 @@ func TestGGUFDefaultsToMLXServe(t *testing.T) {
 	pm.mu.Lock()
 	kind, chain := pm.curKind, append([]EngineKind(nil), pm.chain...)
 	pm.mu.Unlock()
-	if kind != EngineMLXServe {
-		t.Fatalf("gguf default must pick mlx-serve first, saw %q", kind)
+	if kind != EngineLlamaCpp {
+		t.Fatalf("gguf default must pick llama.cpp first, saw %q", kind)
 	}
-	if len(chain) != 2 || chain[0] != EngineSplash || chain[1] != EngineLlamaCpp {
-		t.Fatalf("the auto chain must keep the other engines as the gguf fallback: %v", chain)
+	if len(chain) != 2 || chain[0] != EngineSplash || chain[1] != EngineMLXServe {
+		t.Fatalf("the auto chain must keep splash then mlx-serve as the gguf fallback: %v", chain)
 	}
 	pm.stop()
 }

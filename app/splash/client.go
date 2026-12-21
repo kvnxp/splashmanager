@@ -1898,8 +1898,9 @@ func (a API) GetEngineOverride(modelID string) (string, error) {
 }
 
 // ModelEngines returns the effective preferred engine for every registered
-// model. GGUF models default to mlx-serve because it routes them to the
-// embedded llama.cpp backend; explicit per-model overrides take precedence.
+// model. GGUF models default to llama.cpp (the priority engine for GGUF,
+// with splash and mlx-serve behind it in the auto chain); explicit
+// per-model overrides take precedence.
 func (a API) ModelEngines() (map[string]string, error) {
 	st, err := a.store()
 	if err != nil {
@@ -1920,7 +1921,7 @@ func (a API) ModelEngines() (map[string]string, error) {
 		if override := stringDefault(ovr.Flags[store.OverrideEngine], ""); override != "" {
 			kind = EngineKindFrom(override)
 		} else if strings.EqualFold(m.Format, "gguf") {
-			kind = EngineMLXServe
+			kind = EngineLlamaCpp
 		}
 		out[m.ID] = string(kind)
 	}

@@ -67,7 +67,8 @@ const (
 	OverrideSparseKVMem   = "sparse_kv_memory"        // → --sparse-kv-memory
 	OverrideVerifyRows    = "verify_rows"             // → --verify-rows
 	OverrideDraftPath     = "draft_path"              // → --draft-model (local DFlash2 draft dir)
-	OverrideEngine        = "engine"                  // → engine kind (splash | mlx-serve)
+	OverrideEngine        = "engine"                  // → engine kind (splash | mlx-serve | llama-cpp)
+	OverrideSplashMmproj  = "splash_mmproj"           // → --mmproj (Splash GGUF vision projector file)
 	OverrideLlamaRunner   = "llama_runner"            // → custom llama.cpp runner id
 	OverrideModelType     = "model_type"              // → model type tag (llm | vlm | embeddings)
 )

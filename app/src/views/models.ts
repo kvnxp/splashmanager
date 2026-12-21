@@ -248,7 +248,7 @@ function trashIcon() {
 // run), then lists the installed builds of that kind. allowAuto adds an
 // "Auto · default" choice (null) for the model's saved engine.
 async function engineWizard(m: Model, allowAuto: boolean, title: string, onPick: (c: EngineChoice | null) => void) {
-  const kinds: EngineKind[] = m.format === "gguf" ? ["mlx-serve", "llama-cpp"] : ["splash", "mlx-serve"];
+  const kinds: EngineKind[] = m.format === "gguf" ? ["llama-cpp", "splash", "mlx-serve"] : ["splash", "mlx-serve"];
   const body = h("div", {});
   const modal: { close: () => void } = { close: () => {} };
   const pick = (c: EngineChoice | null) => {
@@ -955,9 +955,10 @@ async function detailModal(m: Model) {
     true,
     "Default llama.cpp runner",
   );
-  // what Auto resolves to: the GGUF default is mlx-serve (its --engine auto
-  // routes .gguf), everything else falls to the general default (splash)
-  const effEngine = () => engine.read() || (m.format === "gguf" ? "mlx-serve" : "splash");
+  // what Auto resolves to: the GGUF default is llama.cpp (the priority
+  // engine for GGUF, splash/mlx-serve behind it in the auto chain),
+  // everything else falls to the general default (splash)
+  const effEngine = () => engine.read() || (m.format === "gguf" ? "llama-cpp" : "splash");
   const typeVal = (await API.getModelType(m.id).catch(() => ""));
   const mtype = choiceField(typeVal, [
     { value: "llm", label: "LLM" },
@@ -1513,7 +1514,7 @@ async function detailModal(m: Model) {
       h("div", { class: "setting-row", style: "align-items:flex-start" },
         h("div", { class: "setting-text" },
           h("div", { class: "setting-title" }, "Engine"),
-          h("div", { class: "setting-desc" }, "Engines follow the model format: Splash serves MLX, MLX-serve serves MLX and GGUF, llama.cpp serves GGUF. Auto = the format's default engine first, falling back to the next installed engine when one fails; picking a specific engine pins it (a pinned failure fails the load).")),
+          h("div", { class: "setting-desc" }, "Engines follow the model format: Splash serves MLX and GGUF, MLX-serve serves MLX and GGUF, llama.cpp serves GGUF. Auto = the format's default engine first (llama.cpp for GGUF), falling back to the next installed engine when one fails; picking a specific engine pins it (a pinned failure fails the load).")),
         h("div", { class: "setting-control" }, engine.input),
       ),
     ),
@@ -1670,7 +1671,7 @@ async function detailModal(m: Model) {
     h("dt", { "data-field": "llama_reasoning_budget" }, "Reasoning budget", infoTip("Reasoning budget", "Maximum tokens used for thinking (--reasoning-budget). 0 stops thinking immediately; -1 is unrestricted; a positive value limits it. llama.cpp only.")), h("dd", { "data-field": "llama_reasoning_budget" }, llamaReasoningBudget.input),
     h("dt", { "data-field": "llama_reasoning_preserve" }, "Preserve reasoning", infoTip("Preserve reasoning", "Keeps the reasoning trace across conversation turns (--reasoning-preserve). llama.cpp only.")), h("dd", { "data-field": "llama_reasoning_preserve" }, llamaReasoningPreserve.input),
     h("dt", { "data-field": "llama_ple" }, "Engram table", infoTip("Engram table", "Replaces Qwen4's bundled Engram table with a separate downloaded GGUF file (--ple). Choose BF16, Q8_0, Q5_1, or IQ4_NL from the Engram folder. Empty keeps the table embedded in the quant. llama.cpp only.")), h("dd", { "data-field": "llama_ple" }, llamaPle.input),
-    h("dt", { "data-field": "llama_mmproj" }, "Vision projector", infoTip("Vision projector", "Path to the model's .mmproj file for multimodal GGUFs (--mmproj). Auto = only when the repo ships one in the model dir. llama.cpp only.")), h("dd", { "data-field": "llama_mmproj" }, llamaMmproj.input),
+    h("dt", { "data-field": "llama_mmproj" }, "Vision projector", infoTip("Vision projector", "Path to the model's .mmproj file for multimodal GGUFs (--mmproj). llama.cpp auto-detects the projector in the model dir; Splash does not — on Splash a GGUF serves text-only unless the splash_mmproj override names the file. llama.cpp field.")), h("dd", { "data-field": "llama_mmproj" }, llamaMmproj.input),
     h("dt", { "data-field": "llama_no_mmproj" }, "Vision", infoTip("Vision", "On loads the multimodal projector when present; Off forbids it (--no-mmproj — saves memory on text-only use). llama.cpp only.")), h("dd", { "data-field": "llama_no_mmproj" }, llamaNoMmproj.input),
     h("dt", { "data-field": "llama_lora" }, "LoRA adapters", infoTip("LoRA adapters", "Comma-separated adapters: \"path=0.8\" scales (--lora-scaled), a bare path applies at scale 1 (--lora). Must match the base model's architecture. llama.cpp only.")), h("dd", { "data-field": "llama_lora" }, llamaLora.input),
     h("dt", { "data-field": "llama_control_vector" }, "Control vectors", infoTip("Control vectors", "Comma-separated .gguf control-vector files (--control-vector) steering generation style. Must match the base architecture. llama.cpp only.")), h("dd", { "data-field": "llama_control_vector" }, llamaControlVector.input),

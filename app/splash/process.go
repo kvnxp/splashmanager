@@ -531,11 +531,12 @@ func (p *ProcessManager) loadLocked(modelID string, choice *LoadChoice, retry bo
 		pinned = ""
 		kind = EngineKindFrom(p.st.EngineKind())
 	}
-	// GGUF models default to mlx-serve: its --engine auto routes .gguf to
-	// the embedded llama.cpp/ds4 engines; the model modal can pin splash.
-	// The default (unpinned) keeps the auto chain — mlx-serve first.
+	// GGUF models default to llama.cpp first (the priority engine for
+	// GGUF); the model modal can pin splash or mlx-serve. The default
+	// (unpinned) keeps the auto chain — llama.cpp first, then the rest
+	// in canonical order as fallback.
 	if pinned == "" && strings.EqualFold(m.Format, "gguf") {
-		kind = EngineMLXServe
+		kind = EngineLlamaCpp
 	}
 	p.mu.Lock()
 	p.loadID = modelID
@@ -1608,6 +1609,16 @@ func buildServeArgs(modelID, modelPath string, overrideFlags map[string]any, lau
 	// DSpark drafts are llama.cpp only: Splash does not load them
 	if d := get(store.OverrideDraftPath); d != "" && pathExists(d) && draftKind(d) != "dspark" {
 		args = append(args, "--draft-model", d)
+	}
+	// GGUF vision on Splash: the local launcher serves a GGUF target
+	// text-only unless --mmproj names its vision projector file (a
+	// mmproj-*.gguf beside the weights is NOT auto-detected for
+	// --model-dir targets). The splash_mmproj override carries it; a
+	// stale path is skipped like draft_path. --mmproj requires
+	// --model-dir (always passed here) and cannot combine with
+	// --language-only (the app never passes that flag).
+	if mm := get(store.OverrideSplashMmproj); mm != "" && pathExists(mm) {
+		args = append(args, "--mmproj", mm)
 	}
 	// max context: per-model only (a per-request-agnostic engine setting).
 	if v := stringDefault(overrideFlags[store.OverrideMaxContext], ""); v != "" && v != "auto" {

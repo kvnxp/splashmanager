@@ -919,8 +919,9 @@ export const API = {
   modelCapsBatch: bind<[], Record<string, ModelCapsEntry>>("API.ModelCapsBatch", () => []),
   /**
    * ModelEngines returns the effective preferred engine for every registered
-   * model. GGUF models default to mlx-serve because it routes them to the
-   * embedded llama.cpp backend; explicit per-model overrides take precedence.
+   * model. GGUF models default to llama.cpp (the priority engine for GGUF,
+   * with splash and mlx-serve behind it in the auto chain); explicit
+   * per-model overrides take precedence.
    */
   modelEngines: bind<[], Record<string, string>>("API.ModelEngines", () => []),
   /**
