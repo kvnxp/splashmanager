@@ -66,3 +66,9 @@ Audit of size-typed values across engines:
       unit means; stored values stay single-letter. Align the related
       hint/tooltip examples (`24 G` → `24 GB`, etc.) and verify with
       `bun run typecheck`.
+- [x] 6. Version bump to 0.1.1 (dev only)
+      Bump the local-dev version placeholder `0.1.0` → `0.1.1` in
+      `app/mygo.config.ts` and the matching mention in `README.md`
+      (patch bump for this fix). No release cut: no merge to `main`,
+      no `v0.1.1` tag — the release flow in `docs/release.md` stays
+      for when the release is actually cut.
