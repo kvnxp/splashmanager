@@ -1,0 +1,67 @@
+# CI checks for dev/main (push and PR). No build, no release — the
+# release build runs only on version tags from main (release.yml).
+# Linux runner is enough: the app is pure Go (no cgo; modernc sqlite
+# is transpiled Go, mygo reaches WebKit via purego) and the frontend
+# typechecks anywhere.
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        # CGO_ENABLED=0 per the repo maintenance skill (pure Go).
+        # Does not run build:web first: apiserver/ui ships a .keep
+        # placeholder so the go:embed compiles; no test needs real
+        # UI assets.
+        env:
+          CGO_ENABLED: "0"
+        run: go test ./... -count=1
+
+  frontend:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck

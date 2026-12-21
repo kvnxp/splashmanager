@@ -1,0 +1,122 @@
+# Release build: runs ONLY on version tags (v*) pushed to main.
+# The tag is the explicit "ship this" signal — a dev -> main merge
+# without a tag publishes nothing. See docs/release.md for the
+# runbook (notes file, bump, tag, verify).
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # macos-15 arm64 (M1, 3 CPU / 7 GB): the long-lived arm64 label.
+    # macos-14 arm64 retires 2026-11-02; macos-latest currently
+    # resolves to macos-26 — avoid floating labels for releases.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # full history so the changelog fallback can find the
+          # previous tag's range
+          fetch-depth: 0
+
+      - name: Resolve version from tag
+        id: version
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          case "$VERSION" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::tag '$TAG' is not a semver version (expected vX.Y.Z)"; exit 1 ;;
+          esac
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install (frozen lockfile)
+        working-directory: app
+        run: bun install --frozen-lockfile
+
+      - name: Inject version into mygo config
+        # version: in mygo.config.ts is the single source of the app
+        # version (Info.plist + DMG filename). Rewritten from the tag
+        # in the working tree only — never committed back. The version
+        # passes through an env var (never inline shell interpolation)
+        # and the rewrite fails loudly if the line is not found.
+        run: |
+          perl -i -pe 's/version: "[^"]*"/version: "$ENV{VERSION}"/ if $. < 25' app/mygo.config.ts
+          grep -n 'version:' app/mygo.config.ts | grep -F "version: \"$VERSION\"" \
+            || { echo "::error::version injection failed"; exit 1; }
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+
+      - name: Build (.app + .dmg)
+        working-directory: app
+        run: bun run build
+
+      - name: Checksums
+        run: |
+          DMG="app/build/darwin-arm64/splashmanager-${VERSION}-arm64.dmg"
+          test -f "$DMG"
+          (cd "$(dirname "$DMG")" && shasum -a 256 "$(basename "$DMG")" > SHA256SUMS)
+          cp "$(dirname "$DMG")/SHA256SUMS" ./SHA256SUMS
+          cat SHA256SUMS
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+
+      - name: Resolve changelog
+        id: changelog
+        run: |
+          NOTES="docs/release-notes/${VERSION}.md"
+          if [ -f "$NOTES" ]; then
+            echo "source=file" >> "$GITHUB_OUTPUT"
+            {
+              echo "body<<EOF"
+              cat "$NOTES"
+              echo ""
+              echo "---"
+              echo "**What's changed** (auto-generated):"
+              gh release view "$PREV_TAG" --json tagName --jq .tagName >/dev/null 2>&1 || true
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "source=auto" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          PREV_TAG: ${{ steps.version.outputs.tag }}
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: SplashManager ${{ steps.version.outputs.version }}
+          draft: false
+          prerelease: ${{ contains(steps.version.outputs.version, '-') }}
+          generate_release_notes: ${{ steps.changelog.outputs.source == 'auto' }}
+          body: ${{ steps.changelog.outputs.source == 'file' && steps.changelog.outputs.body || '' }}
+          files: |
+            app/build/darwin-arm64/splashmanager-${{ steps.version.outputs.version }}-arm64.dmg
+            SHA256SUMS

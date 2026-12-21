@@ -9,13 +9,14 @@
     "build": "mygo build",
     "generate": "mygo generate",
     "dev:web": "vite",
-    "build:web": "tsc --noEmit && vite build && npx esbuild src/web/shim.ts --bundle --format=iife --outfile=apiserver/ui/shim.js && rm -rf apiserver/ui/assets && cp -R dist/. apiserver/ui/",
+    "build:web": "tsc --noEmit && vite build && esbuild src/web/shim.ts --bundle --format=iife --outfile=apiserver/ui/shim.js && rm -rf apiserver/ui/assets && cp -R dist/. apiserver/ui/",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "mygo-runtime": "^0.10.0"
   },
   "devDependencies": {
+    "esbuild": "^0.25.0",
     "mygo-cli": "^0.10.0",
     "typescript": "^7",
     "vite": "^8"
