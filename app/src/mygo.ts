@@ -247,6 +247,13 @@ export interface InstalledEngine {
   version: string;
   size: number;
   current: boolean;
+  /**
+   * InstalledAt is when this version was installed (unix seconds):
+   * recorded at install time in the store, falling back to the
+   * installed dir's mtime for installs the app did not perform
+   * (e.g. the shell installer). 0 = unknown.
+   */
+  installed_at: number;
 }
 
 export interface Line {

@@ -48,6 +48,53 @@ function settingsCard(...rows: Node[]) {
   return h("div", { class: "settings-card" }, ...rows);
 }
 
+// formatInstalledDate renders an engine install timestamp (unix seconds)
+// as a short local date ("Dec 21, 2026"), or "" when unknown.
+function formatInstalledDate(unixSeconds: number): string {
+  if (!unixSeconds) return "";
+  return new Date(unixSeconds * 1000).toLocaleDateString(undefined, {
+    month: "short", day: "numeric", year: "numeric",
+  });
+}
+
+// installProgressRow renders the live progress of an engine install on
+// its card: a determinate bar + percent while downloading, an
+// indeterminate bar while extracting (the installing phase has no
+// percent). `extra` appends card-specific controls (e.g. Cancel) next
+// to the bar. Shared by the Splash, MLX-serve and llama.cpp cards.
+function installProgressRow(status: string, progress: number, extra: Node[] = []) {
+  const downloading = status.startsWith("downloading");
+  const label = downloading ? `Downloading… ${progress}%` : "Installing…";
+  const bar = downloading
+    ? h("progress", { class: "progress-bar", value: progress, max: 100 })
+    : h("progress", { class: "progress-bar" });
+  return h("div", { class: "setting-row" },
+    h("div", { class: "setting-text" }, h("div", { class: "setting-desc" }, label)),
+    h("div", { class: "setting-control" }, bar, ...extra));
+}
+
+// installStatusRow renders the "Install status" row shared by the three
+// engine cards: status badge + live progress while busy. `render`
+// re-renders the card after cancelling.
+function installStatusRow(status: string, progress: number, render: () => void, kind: EngineKind) {
+  const busy = /^(starting|downloading|installing)/.test(status);
+  const phase: "ok" | "warn" | "error" = busy ? "warn" : status.startsWith("installed") ? "ok" : "error";
+  const controls: Node[] = [
+    ...(busy ? [installProgressRow(status, progress, [
+      ...(kind === "splash" ? [h("button", { class: "btn btn-danger", onclick: async () => {
+        try {
+          await API.cancelEngineInstallFor("splash");
+          Toast("Install cancelled");
+          render();
+        } catch (e) { alert(String(e)); }
+      } }, "Cancel")] : []),
+    ])] : []),
+  ];
+  return settingRow("Install status", "Progress streams to the Logs view.",
+    [Badge(status.replace(/^.*: /, ""), phase), ...controls],
+    ...(busy ? [{ warn: "warn" }] : []));
+}
+
 async function apiSection() {
   let cfg: ApiCfg | null = null;
   try {
@@ -273,13 +320,7 @@ async function engineSection() {
         settingRow("Latest version", offline ? (releaseError || "Could not reach the release source.") : "Latest release on the source (paperniuk/splash).",
           [offline ? Badge("offline", "warn") : Badge(`Splash ${latest}`, "ok"), downloadBtn]),
         settingRow("Install from archive", "Pick a local splash-<version>-arm64-macos26.tar.gz release archive.", browseBtn),
-        ...(installStatus ? [settingRow("Install status", "Progress streams to the Logs view.",
-          [Badge(installStatus.replace(/^.*: /, ""), busy ? "warn" : installStatus.startsWith("installed") ? "ok" : "error"), ...(busy ? [h("div", { class: "setting-row" },
-            h("div", { class: "setting-text" }, h("div", { class: "setting-desc" }, `Downloading… ${progressSplash}%`)),
-            h("div", { class: "setting-control" },
-              h("progress", { class: "progress-bar", value: progressSplash, max: 100 })))] : [])],
-        ...(busy ? [{ warn: "warn" }] : [])),
-        ] : []),
+        ...(installStatus ? [installStatusRow(installStatus, progressSplash, () => void renderSplash(), kind)] : []),
         settingRow("Auto-update", "Check for a new Splash engine on startup and install it automatically. You will be notified when a new version is available.", [autoUpdateToggle]),
         h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED ENGINES"),
         ...enginesRows,
@@ -313,21 +354,7 @@ async function engineSection() {
         [offline ? Badge("offline", "warn") : Badge(`Splash ${latest}`, "ok"), downloadBtn]),
       settingRow("Install from archive", "Pick a local splash-<version>-arm64-macos26.tar.gz release archive.", browseBtn),
       settingRow("Auto-update", "Check for a new Splash engine on startup and install it automatically. You will be notified when a new version is available.", [autoUpdateToggle]),
-      ...(installStatus ? [
-        settingRow("Install status", "Progress streams to the Logs view.",
-          [Badge(installStatus.replace(/^.*: /, ""), busy ? "warn" : installStatus.startsWith("installed") ? "ok" : "error"), ...(busy ? [h("div", { class: "setting-row" },
-            h("div", { class: "setting-text" }, h("div", { class: "setting-desc" }, `Downloading… ${progressSplash}%`)),
-            h("div", { class: "setting-control" },
-              h("progress", { class: "progress-bar", value: progressSplash, max: 100 }),
-              h("button", { class: "btn btn-danger", onclick: async () => {
-                try {
-                  await API.cancelEngineInstallFor("splash");
-                  Toast("Install cancelled");
-                  void renderSplash();
-                } catch (e) { alert(String(e)); }
-              } }, "Cancel")))] : [])],
-        ...(busy ? [{ warn: "warn" }] : [])),
-      ] : []),
+      ...(installStatus ? [installStatusRow(installStatus, progressSplash, () => void renderSplash(), kind)] : []),
       // installed engines
       h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED ENGINES"),
       ...enginesRows,
@@ -346,7 +373,7 @@ async function engineSection() {
     }
     return engines.map((e) => settingRow(
       e.version,
-      `${(e.size / 1048576).toFixed(0)} MB — ~/splashmanager/engines/${e.version}`,
+      `${(e.size / 1048576).toFixed(0)} MB — ~/splashmanager/engines/${e.version}${formatInstalledDate(e.installed_at) ? ` · installed ${formatInstalledDate(e.installed_at)}` : ""}`,
       [
         ...(e.current
           ? [Badge("current", "ok")]
@@ -468,7 +495,7 @@ async function engineSection() {
             h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED VERSIONS"),
             ...versions.map((e) => settingRow(
               e.version,
-              `${(e.size / 1048576).toFixed(0)} MB`,
+              `${(e.size / 1048576).toFixed(0)} MB${formatInstalledDate(e.installed_at) ? ` · installed ${formatInstalledDate(e.installed_at)}` : ""}`,
               [
                 ...(e.current ? [Badge("current", "ok")] : []),
                 h("button", { class: "btn", onclick: async () => {
@@ -487,13 +514,7 @@ async function engineSection() {
             )),
           ]
         : []),
-      ...(status ? [settingRow("Install status", "Progress streams to the Logs view.",
-        [Badge(status.replace(/^.*: /, ""), busyMlx ? "warn" : status.startsWith("installed") ? "ok" : "error"), ...(busyMlx ? [h("div", { class: "setting-row" },
-          h("div", { class: "setting-text" }, h("div", { class: "setting-desc" }, `Downloading… ${progressMlx}%`)),
-          h("div", { class: "setting-control" },
-            h("progress", { class: "progress-bar", value: progressMlx, max: 100 })))] : [])],
-        ...(busyMlx ? [{ warn: "warn" }] : [])),
-      ] : []),
+      ...(status ? [installStatusRow(status, progressMlx, () => void renderMLX(), kind)] : []),
     );
   };
   void renderMLX();
@@ -634,6 +655,7 @@ async function engineSection() {
     const kind = "llama-cpp";
     const status = await API.engineInstallStatusFor(kind).catch(() => "");
     const busy = /^(starting|downloading|installing)/.test(status);
+    const progress = busy ? await API.engineInstallProgressFor(kind).catch(() => 0) : 0;
     const versions = await API.installedEnginesFor(kind).catch(() => [] as InstalledEngine[]);
     const customRunners = await API.customLlamaRunners().catch(() => []);
     const latest = await API.latestLlamaCppVersion().catch(() => "");
@@ -644,6 +666,7 @@ async function engineSection() {
         await API.installEngineWebFor(kind, "");
         Toast("Install started — progress in Logs");
         void renderLcpp();
+        void pollLcpp();
       } catch (e) { alert(String(e)); }
     } }, haveLatest ? "Installed" : "Install latest");
     const cancel = h("button", { class: "btn btn-danger", disabled: !busy, onclick: async () => {
@@ -669,9 +692,9 @@ async function engineSection() {
         "CUSTOM RUNNERS",
         h("button", { class: "btn", style: "margin-left:8px", onclick: () => openCustomLlamaRunnerModal(() => void renderLcpp()) }, "+ Add")),
       ...(customRunners.length > 0
-        ? customRunners.map((r) => settingRow(
+          ? customRunners.map((r) => settingRow(
             r.tag,
-            `${r.version || "version unknown"} · ${(r.size / 1048576).toFixed(0)} MB · ${r.source_name}`,
+            `${r.version || "version unknown"} · ${(r.size / 1048576).toFixed(0)} MB${formatInstalledDate(r.created_at) ? ` · added ${formatInstalledDate(r.created_at)}` : ""} · ${r.source_name}`,
             [
               ...(r.current ? [Badge("current", "ok")] : [
                 h("button", { class: "btn", onclick: async () => {
@@ -698,7 +721,7 @@ async function engineSection() {
             h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED VERSIONS"),
             ...versions.map((e) => settingRow(
               e.version,
-              `${(e.size / 1048576).toFixed(0)} MB`,
+              `${(e.size / 1048576).toFixed(0)} MB${formatInstalledDate(e.installed_at) ? ` · installed ${formatInstalledDate(e.installed_at)}` : ""}`,
               [
                 ...(e.current ? [Badge("current", "ok")] : []),
                 h("button", { class: "btn", onclick: async () => {
@@ -717,13 +740,33 @@ async function engineSection() {
             )),
           ]
         : []),
-      ...(status ? [settingRow("Install status", "Progress streams to the Logs view.",
-        [Badge(status.replace(/^.*: /, ""), busy ? "warn" : status.startsWith("installed") ? "ok" : "error")],
-        ...(busy ? [{ warn: "warn" }] : []))] : []),
+      ...(status ? [installStatusRow(status, progress, () => void renderLcpp(), kind)] : []),
     );
     if (busy) setTimeout(() => { void renderLcpp(); }, 1500);
   };
   void renderLcpp();
+
+  // poll while a llama.cpp install runs; auto-refresh when it settles.
+  // Twin of pollSplash/pollMLX: the busy → idle transition fires one
+  // final render so the card flips to "installed" without a page switch.
+  const pollLcpp = () => {
+    let wasBusy = false;
+    let retries = 0;
+    const check = async () => {
+      const st = await API.engineInstallStatusFor("llama-cpp").catch(() => "");
+      const busy = /^(starting|downloading|installing)/.test(st);
+      if (busy || wasBusy) {
+        void renderLcpp();
+        wasBusy = busy;
+        setTimeout(check, 1500);
+      } else if (retries < 8) {
+        retries++;
+        setTimeout(check, 1500);
+      }
+    };
+    check();
+  };
+  void pollLcpp();
 
   // --- llama.cpp engine options (Settings → Engine → llama.cpp tab) ---
   // toggles default to llama.cpp's own defaults; an explicit off writes

@@ -186,6 +186,36 @@ func TestEngineInstallSwitchRemove(t *testing.T) {
 	if engines[1].Size <= 0 {
 		t.Fatalf("size not counted: %+v", engines[1])
 	}
+	// both installs recorded their install time (store-backed)
+	for _, e := range engines {
+		if e.InstalledAt < time.Now().Unix()-60 || e.InstalledAt > time.Now().Unix() {
+			t.Fatalf("installed_at not recorded: %+v", e)
+		}
+	}
+	// a legacy dir with no record falls back to its dir mtime
+	legacy := filepath.Join(root, "0.0.1-legacy")
+	if err := os.MkdirAll(legacy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyTime := time.Date(2024, 3, 5, 12, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(legacy, legacyTime, legacyTime); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range api.InstalledEngines() {
+		if e.Version == "0.0.1-legacy" {
+			found = true
+			if e.InstalledAt != legacyTime.Unix() {
+				t.Fatalf("legacy installed_at: got %d, want dir mtime %d", e.InstalledAt, legacyTime.Unix())
+			}
+		}
+	}
+	if !found {
+		t.Fatal("legacy dir missing from listing")
+	}
+	if err := os.RemoveAll(legacy); err != nil {
+		t.Fatal(err)
+	}
 
 	// removing the current one switches the app to the newest remaining
 	if got, err := api.RemoveEngine("8.8.8"); err != nil || got != "9.9.9-m1" {
@@ -203,6 +233,12 @@ func TestEngineInstallSwitchRemove(t *testing.T) {
 	}
 	if saved, _ := st.GetSetting("splash_path"); saved != "" {
 		t.Fatalf("splash_path not cleared: %q", saved)
+	}
+	// the removed versions' install records were cleared with them
+	for _, v := range []string{"9.9.9-m1", "8.8.8"} {
+		if rec, _ := st.GetSetting(engineInstalledAtKey(EngineSplash, v)); rec != "" {
+			t.Fatalf("installed_at record not cleared for %s: %q", v, rec)
+		}
 	}
 }
 

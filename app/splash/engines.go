@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -54,6 +55,11 @@ type InstalledEngine struct {
 	Version string     `json:"version"`
 	Size    int64      `json:"size"`
 	Current bool       `json:"current"`
+	// InstalledAt is when this version was installed (unix seconds):
+	// recorded at install time in the store, falling back to the
+	// installed dir's mtime for installs the app did not perform
+	// (e.g. the shell installer). 0 = unknown.
+	InstalledAt int64 `json:"installed_at"`
 }
 
 // CustomLlamaRunner is a user-imported llama.cpp build. ID is stable and
@@ -218,6 +224,36 @@ func (a API) setEngineReleaseError(kind EngineKind, err error) {
 	a.svc.pushLog("app", "release check failed ("+string(kind)+"): "+err.Error())
 }
 
+func engineInstalledAtKey(kind EngineKind, version string) string {
+	return "engine_installed_at:" + string(kind) + ":" + version
+}
+
+// recordEngineInstalledAt stamps one installed version with the current
+// time in the store; InstalledEnginesFor reads it back. Best-effort: a
+// missing store just leaves the dir-mtime fallback in effect.
+func (a API) recordEngineInstalledAt(kind EngineKind, version string) {
+	st, err := a.store()
+	if err != nil {
+		return
+	}
+	_ = st.SetSetting(engineInstalledAtKey(kind, version), fmt.Sprint(time.Now().Unix()))
+}
+
+// engineInstalledAt returns the recorded install time of one version,
+// or 0 when none was recorded (legacy or shell-script installs).
+func (a API) engineInstalledAt(kind EngineKind, version string) int64 {
+	st, err := a.store()
+	if err != nil {
+		return 0
+	}
+	v, err := st.GetSetting(engineInstalledAtKey(kind, version))
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.ParseInt(v, 10, 64)
+	return n
+}
+
 // EngineReleaseErrorFor returns the exact last release-source error.
 func (a API) EngineReleaseErrorFor(kind EngineKind) string {
 	st, err := a.store()
@@ -288,8 +324,18 @@ func (a API) InstalledEnginesFor(kind EngineKind) []InstalledEngine {
 		if kind == EngineLlamaCpp && e.Name() == "custom" {
 			continue
 		}
-		size, _ := dirSize(filepath.Join(enginesRootFor(kind), e.Name()))
-		out = append(out, InstalledEngine{Kind: kind, Version: e.Name(), Size: size, Current: e.Name() == cur})
+		dir := filepath.Join(enginesRootFor(kind), e.Name())
+		size, _ := dirSize(dir)
+		installedAt := a.engineInstalledAt(kind, e.Name())
+		if installedAt == 0 {
+			// no record (legacy or shell-script install): the dir's
+			// mtime is the best available install-time signal — Go
+			// extracts discard tar times, so it lands at extract time
+			if fi, err := e.Info(); err == nil {
+				installedAt = fi.ModTime().Unix()
+			}
+		}
+		out = append(out, InstalledEngine{Kind: kind, Version: e.Name(), Size: size, Current: e.Name() == cur, InstalledAt: installedAt})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Version > out[j].Version })
 	return out
@@ -785,6 +831,7 @@ func (a API) InstallEngineFromArchiveFor(kind EngineKind, archive string) (strin
 	if err != nil {
 		return "", err
 	}
+	a.recordEngineInstalledAt(kind, v)
 	if kind == EngineMLXServe {
 		if err := a.applyCurrentMLXServe(); err != nil {
 			return v, err
@@ -960,6 +1007,7 @@ func (a API) installWebFor(kind EngineKind, version string) {
 		fail(err)
 		return
 	}
+	a.recordEngineInstalledAt(kind, v)
 	if kind == EngineMLXServe {
 		if err := a.applyCurrentMLXServe(); err != nil {
 			fail(err)
@@ -1080,6 +1128,9 @@ func (a API) RemoveEngineVersion(kind EngineKind, version string) (string, error
 	}
 	if err := os.RemoveAll(filepath.Join(root, version)); err != nil {
 		return replacedBy, err
+	}
+	if st, err := a.store(); err == nil {
+		_ = st.SetSetting(engineInstalledAtKey(kind, version), "")
 	}
 	// clear the install status message so the UI doesn't show a stale
 	// "installed X.Y" badge after the version is gone.
