@@ -228,7 +228,10 @@ function sections(s: SplashState) {
     ["other", m.decode_gap_causes?.other],
   ];
   const causes = causeRows.filter(([, c]) => c?.ms > 0);
-  const causesText = causes.length ? causes.map(([k, c]) => `${k} ${c.ms.toFixed(1)} ms`).join(" · ") : "all clear";
+  // measured gaps with no attributed cause are not "all clear" — say so
+  const causesText = causes.length
+    ? causes.map(([k, c]) => `${k} ${c.ms.toFixed(1)} ms`).join(" · ")
+    : gap?.p50 ? "unattributed" : "all clear";
   const accounts = (st.memory_governor.accounts ?? [])
     .filter((a) => a.current_bytes > 0)
     .map((a) => [a.name, bytes(a.current_bytes)] as [string, string]);
@@ -269,6 +272,10 @@ function sections(s: SplashState) {
       Card("Window", `${num(st.kv.window.full_pages)} full · ${num(st.kv.window.slim_pages)} slim`, ""),
       accounts.length ? TableCard("Accounts", accounts) : null,
     ], "chip", Badge(st.memory_pressure || "ok", "ok")),
+    Section("Cache", [
+      Card("Prefix hit rate", st.cache?.hit_rate != null ? pct(st.cache.hit_rate) : "—",
+        `${num(st.cache?.reused_tokens ?? 0)} tok reused`),
+    ], "diamond"),
     Section("Model", [
       Card("Context", num(st.maximum_context_tokens),
         `window ${num(st.memory_plan.model.maximum_context_tokens)} · bound ${st.memory_plan.budget.context_bounds.bound || "—"}`),
