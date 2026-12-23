@@ -617,6 +617,9 @@ func (p *ProcessManager) startChain() bool {
 			p.mu.Unlock()
 			continue
 		}
+		for _, w := range plan.Warnings {
+			p.logf("warning: %s", w)
+		}
 		p.launchPlan(kind, plan, modelID, modelPath, port, seq)
 		return true
 	}

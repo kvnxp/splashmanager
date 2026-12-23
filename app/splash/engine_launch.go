@@ -21,6 +21,9 @@ type EngineLaunch struct {
 	Bin  string
 	Args []string
 	Env  []string
+	// Warnings ride along to be logged before launch (launchEngine is a
+	// pure resolver with no logger); the load proceeds despite them.
+	Warnings []string
 }
 
 // launchEngine resolves the command that serves one model with one engine.
@@ -46,9 +49,24 @@ func launchEngine(kind EngineKind, binPath, modelID, modelPath, format string, o
 		if err != nil {
 			return EngineLaunch{}, err
 		}
+		// Glimmer fractional_q4 preflight (glimmer_preflight.go): the
+		// draft resolved exactly like buildServeArgs (per-model override
+		// over the launch option, existing dir, non-DSpark)
+		draft := ""
+		if d := stringDefault(overrideFlags[store.OverrideDraftPath], launchOpts[store.OverrideDraftPath]); d != "" && pathExists(d) && draftKind(d) != "dspark" {
+			draft = d
+		}
+		fatal, warn := glimmerPreflight(modelPath, draft)
+		if fatal != "" {
+			return EngineLaunch{}, fmt.Errorf("%s", fatal)
+		}
 		args := buildServeArgs(modelID, modelPath, overrideFlags, launchOpts, port, persistentCacheTakesValue(bin, launchArgs))
 		args = append(launchArgs, args...)
-		return EngineLaunch{Kind: kind, Bin: bin, Args: args}, nil
+		launch := EngineLaunch{Kind: kind, Bin: bin, Args: args}
+		if warn != "" {
+			launch.Warnings = []string{warn}
+		}
+		return launch, nil
 	}
 }
 
