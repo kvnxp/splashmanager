@@ -22,6 +22,9 @@ jobs:
     # macos-14 arm64 retires 2026-11-02; macos-latest currently
     # resolves to macos-26 — avoid floating labels for releases.
     runs-on: macos-15
+    # Fail visibly instead of hanging on a wedged runner (the v1.7.0 job
+    # executed zero steps in 15 min before GitHub cancelled it).
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,7 +76,13 @@ jobs:
 
       - name: Build (.app + .dmg)
         working-directory: app
-        run: bun run build
+        # One retry: a flaky tool on a crowded runner should not burn
+        # the whole release (the build itself takes ~1 min).
+        run: |
+          bun run build || {
+            echo "::warning::build failed once, retrying"
+            bun run build
+          }
 
       - name: Zip app bundle (self-update asset)
         # The in-app updater downloads this zip, verifies it against
@@ -99,6 +108,20 @@ jobs:
           cat SHA256SUMS
         env:
           VERSION: ${{ steps.version.outputs.version }}
+
+      - name: Upload build artifacts (backup)
+        # Keep the binaries if the publish step below is lost to a
+        # runner cancel — the release can then be assembled by hand
+        # from the run artifacts instead of rebuilding.
+        uses: actions/upload-artifact@v4
+        with:
+          name: splashmanager-${{ steps.version.outputs.version }}-arm64
+          path: |
+            app/build/darwin-arm64/splashmanager-${{ steps.version.outputs.version }}-arm64.dmg
+            app/build/darwin-arm64/splashmanager-${{ steps.version.outputs.version }}-arm64.zip
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Resolve changelog
         id: changelog
