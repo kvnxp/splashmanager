@@ -544,32 +544,80 @@ export function App(root: HTMLElement) {
 
   window.addEventListener("splash:toggle-engine-updates", toggleUpdates);
 
+  // Per-kind engine update check. Automatic runs honor the per-engine
+  // Settings toggles (launch options engine_update_checks_<kind> /
+  // engine_update_notifications_<kind>, default on); a manual recheck
+  // (force) bypasses both and the shown-once guard, but still respects
+  // a persisted Dismiss. Returns true when the pending set changed.
+  const checkEngineKind = async (kind: EngineKind, force = false): Promise<boolean> => {
+    const opts = (await API.launchOptions().catch(() => ({}))) as Record<string, string>;
+    if (!force && opts[`engine_update_checks_${kind}`] === "off") return false;
+    const status = await API.engineInstallStatusFor(kind).catch(() => "");
+    if (/^(starting|downloading|installing)/.test(status)) return false; // never interrupt an install in progress
+    const latest = await latestVersionFor(kind);
+    if (!latest) return false;
+    const current = await currentVersionFor(kind);
+    if (current === latest) {
+      // installed version caught up (e.g. via Settings): drop the stale card
+      return pendingByKey.delete(kind);
+    }
+    if (isUpdateDismissed(kind, latest)) return false;
+    if (!force) {
+      if (opts[`engine_update_notifications_${kind}`] === "off") return false;
+      if (shownUpdates.has(`${kind}:${latest}`)) return false;
+    }
+    shownUpdates.add(`${kind}:${latest}`);
+    // One card per engine: the newest release replaces any older pending
+    // card for this engine (delete + set also moves it to the bottom).
+    pendingByKey.delete(kind);
+    pendingByKey.set(kind, { kind, current, latest });
+    return true;
+  };
+
   const checkEngineUpdates = async () => {
     const el = ensureUpdateContainer();
     let changed = false;
     for (const kind of ENGINE_KINDS) {
-      const status = await API.engineInstallStatusFor(kind).catch(() => "");
-      if (/^(starting|downloading|installing)/.test(status)) continue; // never interrupt an install in progress
-      const latest = await latestVersionFor(kind);
-      if (!latest) continue;
-      const current = await currentVersionFor(kind);
-      if (current === latest) {
-        // installed version caught up (e.g. via Settings): drop the stale card
-        if (pendingByKey.delete(kind)) changed = true;
-        continue;
-      }
-      const key = `${kind}:${latest}`;
-      if (shownUpdates.has(key) || isUpdateDismissed(kind, latest)) continue;
-      shownUpdates.add(key);
-      // One card per engine: the newest release replaces any older pending
-      // card for this engine (delete + set also moves it to the bottom).
-      pendingByKey.delete(kind);
-      pendingByKey.set(kind, { kind, current, latest });
-      changed = true;
+      if (await checkEngineKind(kind)) changed = true;
     }
     if (changed) updatesVisible = true;
     if (changed || el.children.length === 0) renderUpdateList();
   };
+
+  window.addEventListener("splash:recheck-engine-update", (e) => {
+    void (async () => {
+      const kind = (e as CustomEvent<{ kind?: string }>).detail?.kind as EngineKind | undefined;
+      if (!kind || !ENGINE_KINDS.includes(kind)) return;
+      ensureUpdateContainer();
+      if (await checkEngineKind(kind, true)) {
+        updatesVisible = true;
+        renderUpdateList();
+      }
+    })();
+  });
+  window.addEventListener("splash:engine-update-settings-changed", (e) => {
+    void (async () => {
+      const kind = (e as CustomEvent<{ kind?: string }>).detail?.kind as EngineKind | undefined;
+      if (!kind || !ENGINE_KINDS.includes(kind)) return;
+      const opts = (await API.launchOptions().catch(() => ({}))) as Record<string, string>;
+      if (opts[`engine_update_notifications_${kind}`] === "off") {
+        const had = pendingByKey.get(kind);
+        if (had) {
+          pendingByKey.delete(kind);
+          // clear the shown guard so re-enabling notifications reshows
+          // (the automatic path stays gated off while they are off)
+          shownUpdates.delete(`${kind}:${had.latest}`);
+          renderUpdateList();
+        }
+        return;
+      }
+      ensureUpdateContainer();
+      if (await checkEngineKind(kind)) {
+        updatesVisible = true;
+        renderUpdateList();
+      }
+    })();
+  });
 
   // App self-update check on the same cadence as the engine checks:
   // shows the card once per version (dismissals persist, × hides for
