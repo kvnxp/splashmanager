@@ -1,5 +1,6 @@
-# CI checks for dev/main (push and PR). No build, no release — the
-# release build runs only on version tags from main (release.yml).
+# CI checks for main (push and PR) only — pushes to dev run no
+# Actions. No build, no release — the release build runs only on
+# version tags from main (release.yml).
 # Linux runner is enough: the app is pure Go (no cgo; modernc sqlite
 # is transpiled Go, mygo reaches WebKit via purego) and the frontend
 # typechecks anywhere.
@@ -7,9 +8,9 @@ name: CI
 
 on:
   push:
-    branches: [dev, main]
+    branches: [main]
   pull_request:
-    branches: [dev, main]
+    branches: [main]
 
 permissions:
   contents: read
