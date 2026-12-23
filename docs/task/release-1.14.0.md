@@ -10,13 +10,16 @@ Dashboard density rework (auto-fit cards, two-column panels).
       Bump the app version to 1.14.0 in `app/mygo.config.ts`
       (single source; the workflow also injects it from the
       tag), commit on `dev`.
-- [ ] 2. Merge, notes, tag, push
-      Merge `dev` into `main`, add curated
-      `docs/release-notes/1.14.0.md` on `main` (ANE calibration
-      button, Dashboard density), tag `v1.14.0` from that
-      commit, push `main` and the tag; wait for the Release run
-      to succeed (re-tag onto a new commit if GitHub cancels it
-      while queued, as with 1.13.0).
+- [ ] 2. Merge, notes, tag, push — via dispatch on macos-26
+      The first tag runs queued on the `macos-15` pool with no
+      job assigned (the 1.13.0 run waited 5 min for a runner;
+      execution itself is ~2 min), and re-tagging could not
+      supersede them (per-ref concurrency, cancel=false). So:
+      switch the release job to explicit `macos-26`, add
+      `workflow_dispatch` by tag with per-tag
+      cancel-in-progress concurrency, merge to `main`, and
+      dispatch the existing `v1.14.0` tag (no retagging); wait
+      for the Release run to succeed.
 - [ ] 3. Verify the published release
       The GitHub Release for v1.14.0 is public (not draft) with
       the DMG, app zip and SHA256SUMS and the curated notes;
