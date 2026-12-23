@@ -281,7 +281,9 @@ export function App(root: HTMLElement) {
     "z-index:10000;padding:0;font-size:0.85rem;line-height:1.35;pointer-events:auto";
   let updateContainer: HTMLElement | null = null;
   let updatesVisible = true;
-  const pendingByKey = new Map<string, { kind: EngineKind; current: string | null; latest: string }>();
+  // One pending card per engine kind: a newer release replaces the older
+  // pending card for that engine instead of stacking another one.
+  const pendingByKey = new Map<EngineKind, { kind: EngineKind; current: string | null; latest: string }>();
 
   const ensureUpdateContainer = () => {
     if (updateContainer) return updateContainer;
@@ -297,19 +299,21 @@ export function App(root: HTMLElement) {
     if (!updateContainer) return;
     updateContainer.replaceChildren();
     let hasAny = false;
-    for (const [key, item] of pendingByKey) {
+    for (const item of pendingByKey.values()) {
       hasAny = true;
       const { kind, current, latest } = item;
+      const accent = `var(--engine-${kind})`;
       const card = document.createElement("div");
+      card.dataset.engine = kind;
       card.style.cssText =
-        "border:1px solid var(--hairline,#cbd5e1);background:var(--card,#ffffff);" +
+        "border:1px solid var(--hairline,#cbd5e1);border-left:4px solid " + accent + ";background:var(--card,#ffffff);" +
         "color:var(--fg,#0f172a);border-radius:8px;box-shadow:0 6px 16px rgba(0,0,0,0.08);" +
         "padding:10px 12px;display:flex;flex-direction:column;gap:6px;font-size:0.85rem;" +
         "line-height:1.35;pointer-events:auto";
       card.innerHTML = `
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
           <div style="min-width:0">
-            <div style="font-weight:600">Update available for ${engineLabel(kind)}</div>
+            <div style="font-weight:600;color:${accent}">Update available for ${engineLabel(kind)}</div>
             <div style="opacity:0.75;font-size:0.8rem">Current ${current ?? "unknown"} → ${latest}</div>
             <div style="margin-top:6px;font-size:0.78rem;opacity:0.8">Downloads and applies automatically.</div>
           </div>
@@ -327,8 +331,8 @@ export function App(root: HTMLElement) {
       const installBtn = card.querySelector("button.btn-primary") as HTMLButtonElement | null;
 
       const removeNotice = () => {
-        pendingByKey.delete(key);
-        if (updateContainer) updateContainer.removeChild(card);
+        if (pendingByKey.get(kind)?.latest === latest) pendingByKey.delete(kind);
+        if (updateContainer && card.parentElement === updateContainer) updateContainer.removeChild(card);
         if (pendingByKey.size === 0 && updateContainer) {
           updateContainer.hidden = true;
           updateContainer.replaceChildren();
@@ -337,7 +341,7 @@ export function App(root: HTMLElement) {
       };
       const dismissUpdate = () => {
         markUpdateDismissed(kind, latest);
-        shownUpdates.add(key);
+        shownUpdates.add(`${kind}:${latest}`);
         removeNotice();
       };
       closeBtn?.addEventListener("click", removeNotice);
@@ -382,11 +386,18 @@ export function App(root: HTMLElement) {
       const latest = await latestVersionFor(kind);
       if (!latest) continue;
       const current = await currentVersionFor(kind);
-      if (current === latest) continue;
+      if (current === latest) {
+        // installed version caught up (e.g. via Settings): drop the stale card
+        if (pendingByKey.delete(kind)) changed = true;
+        continue;
+      }
       const key = `${kind}:${latest}`;
-      if (pendingByKey.has(key) || shownUpdates.has(key) || isUpdateDismissed(kind, latest)) continue;
+      if (shownUpdates.has(key) || isUpdateDismissed(kind, latest)) continue;
       shownUpdates.add(key);
-      pendingByKey.set(key, { kind, current, latest });
+      // One card per engine: the newest release replaces any older pending
+      // card for this engine (delete + set also moves it to the bottom).
+      pendingByKey.delete(kind);
+      pendingByKey.set(kind, { kind, current, latest });
       changed = true;
     }
     if (changed) updatesVisible = true;

@@ -52,3 +52,10 @@ Example format:
 ## Verification Before Completion
 - Before ending or marking a task complete, verify that the code is right: build, typecheck/lint, and run tests if available.
 - Only then should the task file be moved to `./docs/task/complete/` (or `./docs/fix/complete/`).
+
+## Deploy / Version Bumps
+- The agent owns deploy versioning: bump the placeholder on pushes to `dev` without being asked.
+- Small changes and fixes: bump the tenths digit (minor in `X.Y.Z`, patch resets) — e.g. `0.1.1` → `0.2.0`.
+- Large changes: bump the integer (major, minor and patch reset) — e.g. `0.2.0` → `1.0.0`.
+- Bump both places together: `version:` in `app/mygo.config.ts` and its mention in `README.md`.
+- Releases stay tag-driven per `./docs/release.md` (the tag on `main` matches the placeholder at cut time); do not merge to `main` or tag unless asked.
