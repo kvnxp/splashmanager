@@ -362,6 +362,21 @@ export function App(root: HTMLElement) {
   // pending card for that engine instead of stacking another one.
   const pendingByKey = new Map<EngineKind, { kind: EngineKind; current: string | null; latest: string }>();
 
+  // App self-update: a pending card when a newer GitHub release exists
+  // (SplashManager itself, not an engine). The × button hides it for
+  // this session; Dismiss persists per version, like engine notices.
+  let appUpdate: { current: string; latest: string; htmlUrl: string; writable: boolean } | null = null;
+  let shownAppUpdateVersion = "";
+  const appUpdateDismissedKey = (version: string) => `splashmanager:app-update-dismissed:${version}`;
+  const isAppUpdateDismissed = (version: string) => {
+    try { return localStorage.getItem(appUpdateDismissedKey(version)) === "1"; }
+    catch { return false; }
+  };
+  const markAppUpdateDismissed = (version: string) => {
+    try { localStorage.setItem(appUpdateDismissedKey(version), "1"); }
+    catch { /* no storage: shown again once per session */ }
+  };
+
   const ensureUpdateContainer = () => {
     if (updateContainer) return updateContainer;
     const el = document.createElement("div");
@@ -437,17 +452,92 @@ export function App(root: HTMLElement) {
       card.addEventListener("click", (e) => { if (e.target === card) removeNotice(); });
       updateContainer.append(card);
     }
+    if (appUpdate) {
+      hasAny = true;
+      const { current, latest, htmlUrl, writable } = appUpdate;
+      const accent = "var(--accent)";
+      const card = document.createElement("div");
+      card.dataset.appUpdate = latest;
+      card.style.cssText =
+        "border:1px solid var(--hairline,#cbd5e1);border-left:4px solid " + accent + ";background:var(--card,#ffffff);" +
+        "color:var(--fg,#0f172a);border-radius:8px;box-shadow:0 6px 16px rgba(0,0,0,0.08);" +
+        "padding:10px 12px;display:flex;flex-direction:column;gap:6px;font-size:0.85rem;" +
+        "line-height:1.35;pointer-events:auto";
+      card.innerHTML = `
+        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
+          <div style="min-width:0">
+            <div style="font-weight:600;color:${accent}">Update available for SplashManager</div>
+            <div style="opacity:0.75;font-size:0.8rem">Current ${current || "unknown"} → ${latest}</div>
+            <div style="margin-top:6px;font-size:0.78rem;opacity:0.8">${writable ? "Downloads and installs, then the app reopens updated." : "This copy can't update itself — download it from the release page."}</div>
+          </div>
+          <button aria-label="Close" style="background:none;border:none;font-size:1.2rem;line-height:1;padding:2px 6px;cursor:pointer;opacity:0.5">&times;</button>
+        </div>
+        <div style="display:flex;gap:6px;margin-top:8px">
+          <button class="btn btn-ghost" style="flex:1">Dismiss</button>
+          <button class="btn btn-ghost btn-changelog" style="flex:1">Release notes</button>
+          <button class="btn btn-primary" style="flex:1">${writable ? "Update" : "Download"}</button>
+        </div>
+      `;
+      const closeBtn = card.querySelector("button[aria-label='Close']") as HTMLButtonElement | null;
+      const dismissBtn = card.querySelector("button.btn-ghost:not(.btn-changelog)") as HTMLButtonElement | null;
+      const notesBtn = card.querySelector("button.btn-changelog") as HTMLButtonElement | null;
+      const updateBtn = card.querySelector("button.btn-primary") as HTMLButtonElement | null;
+      const hideCard = () => { appUpdate = null; renderUpdateList(); };
+      const dismissAppUpdate = () => { markAppUpdateDismissed(latest); hideCard(); };
+      closeBtn?.addEventListener("click", hideCard);
+      dismissBtn?.addEventListener("click", dismissAppUpdate);
+      notesBtn?.addEventListener("click", async () => {
+        try { await API.openURL(htmlUrl); }
+        catch (e) { alert(String(e)); }
+      });
+      updateBtn?.addEventListener("click", () => {
+        const actionBtn = h("button", {
+          class: "btn btn-primary",
+          onclick: async () => {
+            dlg.close();
+            if (!writable) {
+              try { await API.openURL(htmlUrl); }
+              catch (e) { alert(String(e)); }
+              return;
+            }
+            try {
+              await API.installAppUpdate();
+            } catch (e) {
+              Toast(`App update failed to start: ${e instanceof Error ? e.message : String(e)}`);
+              return;
+            }
+            hideCard();
+            Toast("Updating SplashManager — the app will close and reopen");
+          },
+        }, writable ? "Update now" : "Open release page");
+        const body = h("div", {},
+          h("p", { style: "margin:0 0 12px" },
+            writable
+              ? `SplashManager ${latest} will be downloaded and installed. The app will close and reopen updated — your models and settings stay untouched.`
+              : `This copy of SplashManager can't replace itself because it isn't running from a writable location. Open the GitHub release page to download version ${latest} manually.`),
+          h("div", { class: "row", style: "justify-content:flex-end;gap:8px" },
+            h("button", { class: "btn", onclick: () => { dlg.close(); } }, "Cancel"),
+            actionBtn,
+          ),
+        );
+        const dlg = Modal(writable ? "Update SplashManager" : "Download SplashManager", body);
+        openModal(dlg);
+      });
+      card.addEventListener("click", (e) => { if (e.target === card) hideCard(); });
+      updateContainer.append(card);
+    }
     updateContainer.hidden = !hasAny || !updatesVisible;
     window.dispatchEvent(new CustomEvent("splash:engine-updates-changed"));
   };
 
   const toggleUpdates = () => {
     updatesVisible = !updatesVisible;
-    if (updateContainer) updateContainer.hidden = !updatesVisible || pendingByKey.size === 0;
+    if (updateContainer) updateContainer.hidden = !updatesVisible || (pendingByKey.size === 0 && !appUpdate);
   };
 
+  // Bell count: pending engine cards + the app card when one is showing.
   (window as any).__splashEngineUpdates = {
-    count: () => pendingByKey.size,
+    count: () => pendingByKey.size + (appUpdate ? 1 : 0),
     toggle: toggleUpdates,
   };
   renderUpdateBadge();
@@ -481,10 +571,32 @@ export function App(root: HTMLElement) {
     if (changed || el.children.length === 0) renderUpdateList();
   };
 
+  // App self-update check on the same cadence as the engine checks:
+  // shows the card once per version (dismissals persist, × hides for
+  // the session) and drops it once the running version catches up.
+  const checkAppUpdate = async () => {
+    const info = await API.appUpdateInfo().catch(() => null);
+    if (!info) return;
+    if (!info.latest) {
+      if (appUpdate && info.current === appUpdate.latest) {
+        appUpdate = null;
+        renderUpdateList();
+      }
+      return;
+    }
+    if (info.latest === shownAppUpdateVersion || isAppUpdateDismissed(info.latest)) return;
+    shownAppUpdateVersion = info.latest;
+    appUpdate = { current: info.current, latest: info.latest, htmlUrl: info.html_url, writable: info.writable };
+    updatesVisible = true;
+    ensureUpdateContainer();
+    renderUpdateList();
+  };
+
   void checkEngineUpdates();
-  const updateTimer = window.setInterval(() => { void checkEngineUpdates(); }, 5 * 60 * 1000);
+  void checkAppUpdate();
+  const updateTimer = window.setInterval(() => { void checkEngineUpdates(); void checkAppUpdate(); }, 5 * 60 * 1000);
   const recheckOnVisibility = () => {
-    if (document.visibilityState === "visible") void checkEngineUpdates();
+    if (document.visibilityState === "visible") { void checkEngineUpdates(); void checkAppUpdate(); }
   };
   document.addEventListener("visibilitychange", recheckOnVisibility);
 

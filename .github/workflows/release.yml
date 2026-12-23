@@ -75,11 +75,26 @@ jobs:
         working-directory: app
         run: bun run build
 
+      - name: Zip app bundle (self-update asset)
+        # The in-app updater downloads this zip, verifies it against
+        # SHA256SUMS, swaps it over the running bundle and reopens.
+        # ditto preserves the bundle structure/symlinks a plain zip
+        # would lose; --keepParent keeps the .app as the top entry.
+        run: |
+          APP="app/build/darwin-arm64/SplashManager.app"
+          test -d "$APP"
+          (cd app/build/darwin-arm64 && ditto -c -k --sequesterRsrc --keepParent SplashManager.app "splashmanager-${VERSION}-arm64.zip")
+          ls -la app/build/darwin-arm64/*.zip
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+
       - name: Checksums
         run: |
           DMG="app/build/darwin-arm64/splashmanager-${VERSION}-arm64.dmg"
+          ZIP="app/build/darwin-arm64/splashmanager-${VERSION}-arm64.zip"
           test -f "$DMG"
-          (cd "$(dirname "$DMG")" && shasum -a 256 "$(basename "$DMG")" > SHA256SUMS)
+          test -f "$ZIP"
+          (cd "$(dirname "$DMG")" && shasum -a 256 "$(basename "$DMG")" "$(basename "$ZIP")" > SHA256SUMS)
           cp "$(dirname "$DMG")/SHA256SUMS" ./SHA256SUMS
           cat SHA256SUMS
         env:
@@ -119,4 +134,5 @@ jobs:
           body: ${{ steps.changelog.outputs.source == 'file' && steps.changelog.outputs.body || '' }}
           files: |
             app/build/darwin-arm64/splashmanager-${{ steps.version.outputs.version }}-arm64.dmg
+            app/build/darwin-arm64/splashmanager-${{ steps.version.outputs.version }}-arm64.zip
             SHA256SUMS

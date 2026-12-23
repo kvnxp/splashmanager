@@ -28,6 +28,19 @@ export interface ActiveRequest {
 }
 
 /**
+ * AppUpdateInfo is the frontend's view of the update check: Latest is
+ * empty when no newer release exists. Writable is false when this copy
+ * cannot replace its own bundle (not in a bundle, or no write access to
+ * its parent folder) — the UI then offers the release page instead.
+ */
+export interface AppUpdateInfo {
+  current: string;
+  latest: string;
+  html_url: string;
+  writable: boolean;
+}
+
+/**
  * AutoLoadResult is the load-on-demand answer: Served = proxy now,
  * Retry = the model is loading and the caller should keep waiting,
  * Reason = why it cannot be served yet.
@@ -621,6 +634,14 @@ export const API = {
    */
   addedInterfaces: bind<[], Iface[]>("API.AddedInterfaces", () => []),
   /**
+   * AppUpdateInfo reports the running version against the latest GitHub
+   * release. Latest stays empty when the release is not newer (or the
+   * check fails — the error is returned alongside).
+   */
+  appUpdateInfo: bind<[], AppUpdateInfo>("API.AppUpdateInfo", () => []),
+  /** AppVersion returns the running app's version ("" outside a bundle). */
+  appVersion: bind<[], string>("API.AppVersion", () => []),
+  /**
    * AppendBenchmarkHistory saves one test result to the history, newest first,
    * capped at benchmarkHistoryLimit entries. At zero → now.
    */
@@ -783,6 +804,15 @@ export const API = {
   getOverride: bind<[string], Override>("API.GetOverride", (modelID: string) => [modelID]),
   /** GetState returns the latest polled snapshot (no network call). */
   getState: bind<[], SplashState>("API.GetState", () => []),
+  /**
+   * InstallAppUpdate starts the in-place update in the background
+   * (progress in the Logs "updates" filter). It errors synchronously
+   * when this copy cannot replace itself; the UI offers the release
+   * page in that case (AppUpdateInfo.Writable). On success this app
+   * quits (front exit: the engine/router keep serving) and a detached
+   * helper swaps the bundle and reopens the updated app.
+   */
+  installAppUpdate: bind<[], void>("API.InstallAppUpdate", () => []),
   /**
    * InstallEngineFromArchive installs a local release archive and makes it
    * current.
