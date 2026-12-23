@@ -45,6 +45,9 @@ func TestStatusDecodesSchemaV8(t *testing.T) {
 	if s.Cache.HitRate == nil || *s.Cache.HitRate != 0.5 || s.Cache.ReusedTokens != 61728 {
 		t.Errorf("cache: %+v", s.Cache)
 	}
+	if s.AneFfn == nil || s.AneFfn.State != "split" || s.AneFfn.Share != 0.5128205128 || s.AneFfn.AneMS != 91317.14954 || s.AneFfn.Evaluations != 1479 || s.AneFfn.SplitCommands != 16 || s.AneFfn.Reruns != 0 {
+		t.Errorf("ane_ffn: %+v", s.AneFfn)
+	}
 	if s.MemoryGovernor.HeadroomBytes != 6614892032 {
 		t.Errorf("headroom: %v", s.MemoryGovernor.HeadroomBytes)
 	}

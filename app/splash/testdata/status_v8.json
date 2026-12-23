@@ -18,6 +18,7 @@
   "kv": { "pages_allocated": 1152, "pages_active": 12, "allocated_bytes": 968884224, "active_bytes": 1349517312, "window": { "full_pages": 499, "slim_pages": 1621, "slim_bytes": 934281216 } },
   "cache": { "hit_rate": 0.5, "reused_tokens": 61728 },
   "weights": { "idle_release_seconds": 600, "released": false, "restoring": false, "restores": 0 },
+  "ane_ffn": { "state": "split", "share": 0.5128205128, "minimum_rows": 327, "reason": "split policy", "split_commands": 16, "reruns": 0, "ane_ms": 91317.14954, "evaluations": 1479 },
   "metrics": {
     "decode_tokens_per_second": 49.48,
     "prefill_tokens_per_second": 523.62,

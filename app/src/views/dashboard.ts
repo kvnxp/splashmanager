@@ -38,8 +38,11 @@ const tok = (n: number | undefined | null) => (n != null ? `${n.toFixed(1)} tok/
 
 const PHASE_TONE: Record<string, BadgeTone> = { decode: "ok", prefill: "neutral" };
 
-// Per-request throughput, from consecutive /status samples (the poll is
-// the "second to second" clock): Δ processed tokens / Δ request age.
+// Per-request decode throughput, from consecutive /status samples (the
+// poll is the "second to second" clock): Δ generated tokens / Δ request
+// age. Prefill does NOT use this: prompt_processed advances in whole
+// 2048-token chunks (~13 s each), so Δ/Δage aliases to chunk/poll spikes
+// (2048/2 s = 1024 tok/s) — prefill rows use the engine's per-batch rate.
 const lastSample = new Map<number, { done: number; ageMs: number; rate: number }>();
 
 function requestRate(r: ActiveRequest, done: number): number | null {
@@ -55,7 +58,7 @@ function requestRate(r: ActiveRequest, done: number): number | null {
   return rate;
 }
 
-function requestRow(r: ActiveRequest) {
+function requestRow(r: ActiveRequest, prefillRate: number | null = null) {
   let done: number, total: number | null;
   if (r.phase === "prefill") { done = r.prompt_processed; total = r.prompt_tokens; }
   else if (r.phase === "decode") { done = r.generated_tokens; total = r.max_new_tokens ?? null; }
@@ -63,7 +66,11 @@ function requestRow(r: ActiveRequest) {
   const pctV = total && total > 0 ? Math.min(100, Math.round((done / total) * 100)) : null;
   const bar = h("div", { class: "progress live-progress", "aria-label": `${r.phase} progress` },
     h("div", { class: `progress-bar${pctV === null ? " indeterminate" : ""}`, style: pctV !== null ? `width:${pctV}%` : undefined }));
-  const rate = r.phase === "prefill" || r.phase === "decode" ? requestRate(r, done) : null;
+  // prefill: the engine's live per-batch rate (renewed every chunk),
+  // else this request's cumulative average; decode: sampled Δ rate.
+  const rate = r.phase === "prefill"
+    ? (prefillRate ?? (done > 0 && r.age_ms > 0 ? done / (r.age_ms / 1000) : null))
+    : r.phase === "decode" ? requestRate(r, done) : null;
   const stats = [
     rate != null ? `${rate.toFixed(1)} tok/s` : "",
     total !== null ? `${num(done)} / ${num(total)} tok · ${num(total - done)} left` : `${num(done)} tok`,
@@ -151,7 +158,9 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
   } else {
     for (const id of lastSample.keys())
       if (!(st?.active_requests ?? []).some((r) => r.id === id)) lastSample.delete(id);
-    rows.push(...(st?.active_requests ?? []).map(requestRow));
+    const cp = st?.metrics?.current_prefill_batch;
+    const prefillRate = cp && cp.tokens_per_second > 0 ? cp.tokens_per_second : null;
+    rows.push(...(st?.active_requests ?? []).map((r) => requestRow(r, prefillRate)));
     if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, st ? "no active requests" : "waiting for /status…"));
   }
   const title = h("div", { class: "live-model", style: "display:flex;justify-content:space-between;align-items:center" },
@@ -219,12 +228,16 @@ function sections(s: SplashState) {
     ["other", m.decode_gap_causes?.other],
   ];
   const causes = causeRows.filter(([, c]) => c?.ms > 0);
-  const causesText = causes.length ? causes.map(([k, c]) => `${k} ${c.ms.toFixed(1)} ms`).join(" · ") : "all clear";
+  // measured gaps with no attributed cause are not "all clear" — say so
+  const causesText = causes.length
+    ? causes.map(([k, c]) => `${k} ${c.ms.toFixed(1)} ms`).join(" · ")
+    : gap?.p50 ? "unattributed" : "all clear";
   const accounts = (st.memory_governor.accounts ?? [])
     .filter((a) => a.current_bytes > 0)
     .map((a) => [a.name, bytes(a.current_bytes)] as [string, string]);
   const cd = m.current_decode_batch;
   const cp = m.current_prefill_batch;
+  const ane = st.ane_ffn;
   const dtype = st.identity?.cache?.dtype ?? "";
   // canonical order for every engine: Performance → Requests → Memory →
   // Cache → Model → System; sections the engine does not report are omitted
@@ -236,6 +249,8 @@ function sections(s: SplashState) {
         st.model_timing?.prefill?.last_wall_ms ? `last batch ${ms(st.model_timing.prefill.last_wall_ms)}` : "prompt processing"),
       Card("Batches now", cd ? `${cd.width} wide · ${ms(cd.wall_ms)}` : "—",
         cp ? `prefill ${ms(cp.wall_ms)} · ${cp.tokens_per_second.toFixed(0)} tok/s` : "decode idle"),
+      ...(ane ? [Card("ANE", ane.state === "split" ? `${pct(ane.share)} FFN` : ane.state || "off",
+        `${ms(ane.ane_ms)} · ${num(ane.evaluations)} evals · ${num(ane.split_commands)} splits · ${num(ane.reruns)} reruns`)] : []),
       Card("TTFT p50", ms(p50(m.ttft_ms)), p95(m.ttft_ms) != null ? `p95 ${ms(p95(m.ttft_ms))}` : ""),
       Card("ITL p50", ms(p50(m.itl_ms)),
         [p95(m.itl_ms) != null ? `p95 ${ms(p95(m.itl_ms))}` : "", gap?.p50 != null ? `gap ${ms(gap.p50)}` : ""].filter(Boolean).join(" · ")),
@@ -257,6 +272,10 @@ function sections(s: SplashState) {
       Card("Window", `${num(st.kv.window.full_pages)} full · ${num(st.kv.window.slim_pages)} slim`, ""),
       accounts.length ? TableCard("Accounts", accounts) : null,
     ], "chip", Badge(st.memory_pressure || "ok", "ok")),
+    Section("Cache", [
+      Card("Prefix hit rate", st.cache?.hit_rate != null ? pct(st.cache.hit_rate) : "—",
+        `${num(st.cache?.reused_tokens ?? 0)} tok reused`),
+    ], "diamond"),
     Section("Model", [
       Card("Context", num(st.maximum_context_tokens),
         `window ${num(st.memory_plan.model.maximum_context_tokens)} · bound ${st.memory_plan.budget.context_bounds.bound || "—"}`),
