@@ -284,6 +284,18 @@ export interface LiveBatch {
   output_tokens: number;
 }
 
+/** AneFfn is the schema-v8 "ane_ffn" report: Neural Engine FFN splitting. */
+export interface AneFfn {
+  state: string;
+  share: number;
+  minimum_rows: number;
+  reason: string;
+  split_commands: number;
+  reruns: number;
+  ane_ms: number;
+  evaluations: number;
+}
+
 /**
  * LlamaMetrics is the subset of llama-server's /metrics the dashboard
  * shows. Values stay float64 — Prometheus counters and gauges are floats.
@@ -572,6 +584,7 @@ export interface Status {
   kv: { pages_allocated: number; pages_active: number; allocated_bytes: number; active_bytes: number; window: { full_pages: number; slim_pages: number; slim_bytes: number } };
   cache: { hit_rate: number | null; reused_tokens: number };
   weights: { idle_release_seconds: number | null; released: boolean; restoring: boolean; restores: number; restore_failures: number };
+  ane_ffn: AneFfn | null;
   metrics: { decode_tokens_per_second: number | null; prefill_tokens_per_second: number | null; ttft_ms: Distribution | null; itl_ms: Distribution | null; decode_gap_ms: Distribution | null; draft_acceptance_rate: number | null; drafted_tokens: number; accepted_draft_tokens: number; current_decode_batch: LiveBatch | null; current_prefill_batch: LiveBatch | null; decode_gap_causes: { prefill_unit: GapCause; claim_wait: GapCause; ssd_read: GapCause; pool_release: GapCause; replan: GapCause; other: GapCause }; ttft_parts_ms: Record<string, Distribution | null> };
   model_timing: { prefill: { last_wall_ms: number }; decode: { last_wall_ms: number } };
   memory_plan: { device: { device_name: string; gpu_core_count: number; physical_memory_bytes: number }; model: { maximum_context_tokens: number }; budget: { context_bounds: { window: number; resident: number; spilled: number; bound: string } } };

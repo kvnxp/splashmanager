@@ -234,6 +234,7 @@ function sections(s: SplashState) {
     .map((a) => [a.name, bytes(a.current_bytes)] as [string, string]);
   const cd = m.current_decode_batch;
   const cp = m.current_prefill_batch;
+  const ane = st.ane_ffn;
   const dtype = st.identity?.cache?.dtype ?? "";
   // canonical order for every engine: Performance → Requests → Memory →
   // Cache → Model → System; sections the engine does not report are omitted
@@ -245,6 +246,8 @@ function sections(s: SplashState) {
         st.model_timing?.prefill?.last_wall_ms ? `last batch ${ms(st.model_timing.prefill.last_wall_ms)}` : "prompt processing"),
       Card("Batches now", cd ? `${cd.width} wide · ${ms(cd.wall_ms)}` : "—",
         cp ? `prefill ${ms(cp.wall_ms)} · ${cp.tokens_per_second.toFixed(0)} tok/s` : "decode idle"),
+      ...(ane ? [Card("ANE", ane.state === "split" ? `${pct(ane.share)} FFN` : ane.state || "off",
+        `${ms(ane.ane_ms)} · ${num(ane.evaluations)} evals · ${num(ane.split_commands)} splits · ${num(ane.reruns)} reruns`)] : []),
       Card("TTFT p50", ms(p50(m.ttft_ms)), p95(m.ttft_ms) != null ? `p95 ${ms(p95(m.ttft_ms))}` : ""),
       Card("ITL p50", ms(p50(m.itl_ms)),
         [p95(m.itl_ms) != null ? `p95 ${ms(p95(m.itl_ms))}` : "", gap?.p50 != null ? `gap ${ms(gap.p50)}` : ""].filter(Boolean).join(" · ")),

@@ -29,10 +29,10 @@ type Status struct {
 	} `json:"requests"`
 	ActiveRequests []ActiveRequest `json:"active_requests"`
 	Scheduler      struct {
-		Queued         int `json:"queued"`
-		WaitingResources int `json:"waiting_resources"`
-		Prefilling     int `json:"prefilling"`
-		Decoding       int `json:"decoding"`
+		Queued            int      `json:"queued"`
+		WaitingResources  int      `json:"waiting_resources"`
+		Prefilling        int      `json:"prefilling"`
+		Decoding          int      `json:"decoding"`
 		DecodeGapTargetMS *float64 `json:"decode_gap_target_ms"`
 	} `json:"scheduler"`
 	MemoryActual struct {
@@ -40,8 +40,8 @@ type Status struct {
 		PeakBytes    int64 `json:"peak_bytes"`
 	} `json:"memory_actual"`
 	MemoryGovernor struct {
-		ChargedBytes  int64 `json:"charged_bytes"`
-		HeadroomBytes int64 `json:"headroom_bytes"`
+		ChargedBytes  int64           `json:"charged_bytes"`
+		HeadroomBytes int64           `json:"headroom_bytes"`
 		Accounts      []MemoryAccount `json:"accounts"`
 		Owed          struct {
 			Bytes    int64   `json:"bytes"`
@@ -76,6 +76,7 @@ type Status struct {
 		Restores           int64    `json:"restores"`
 		RestoreFailures    int64    `json:"restore_failures"`
 	} `json:"weights"`
+	AneFfn  *AneFfn `json:"ane_ffn"`
 	Metrics struct {
 		DecodeTokensPerSecond  *float64      `json:"decode_tokens_per_second"`
 		PrefillTokensPerSecond *float64      `json:"prefill_tokens_per_second"`
@@ -87,7 +88,7 @@ type Status struct {
 		AcceptedDraftTokens    int64         `json:"accepted_draft_tokens"`
 		CurrentDecodeBatch     *LiveBatch    `json:"current_decode_batch"`
 		CurrentPrefillBatch    *LiveBatch    `json:"current_prefill_batch"`
-		DecodeGapCauses struct {
+		DecodeGapCauses        struct {
 			// Named fields on purpose: the payload's "prefill_ms" key is a
 			// bare number, so a map[string]GapCause would fail the decode.
 			PrefillUnit GapCause `json:"prefill_unit"`
@@ -172,7 +173,7 @@ type Status struct {
 // ActiveRequest is one request the engine holds.
 type ActiveRequest struct {
 	ID              int64   `json:"id"`
-	Phase           string  `json:"phase"` // queued | waiting_resources | waiting_prefix | prefill | decode | waiting_mask
+	Phase           string  `json:"phase"`    // queued | waiting_resources | waiting_prefix | prefill | decode | waiting_mask
 	Priority        string  `json:"priority"` // the engine sends "normal"/"high"/... as text
 	PromptTokens    int64   `json:"prompt_tokens"`
 	PromptProcessed int64   `json:"prompt_processed"`
@@ -184,12 +185,12 @@ type ActiveRequest struct {
 
 // Distribution matches metrics.ttft_ms, itl_ms, decode_gap_ms and friends.
 type Distribution struct {
-	P50   *float64 `json:"p50"`
-	P95   *float64 `json:"p95"`
-	P99   *float64 `json:"p99"`
-	Max   *float64 `json:"max"`
-	Total float64  `json:"total"`
-	Samples int64  `json:"samples"`
+	P50     *float64 `json:"p50"`
+	P95     *float64 `json:"p95"`
+	P99     *float64 `json:"p99"`
+	Max     *float64 `json:"max"`
+	Total   float64  `json:"total"`
+	Samples int64    `json:"samples"`
 }
 
 // Histogram is one latency.* entry: bucket counts plus count/sum.
@@ -209,6 +210,21 @@ type LiveBatch struct {
 	TokensPerSecond float64 `json:"tokens_per_second"`
 	InputTokens     int     `json:"input_tokens"`
 	OutputTokens    int     `json:"output_tokens"`
+}
+
+// AneFfn is the Neural Engine FFN-split report (schema v8 "ane_ffn"):
+// the share of FFN rows offloaded to the ANE plus cumulative counters
+// (ane_ms/evaluations grow while the ANE executes; reruns count GPU
+// fallbacks). Nil when the engine does not report it.
+type AneFfn struct {
+	State         string  `json:"state"`
+	Share         float64 `json:"share"`
+	MinimumRows   int64   `json:"minimum_rows"`
+	Reason        string  `json:"reason"`
+	SplitCommands int64   `json:"split_commands"`
+	Reruns        int64   `json:"reruns"`
+	AneMS         float64 `json:"ane_ms"`
+	Evaluations   int64   `json:"evaluations"`
 }
 
 // GapCause is one entry of metrics.decode_gap_causes.
