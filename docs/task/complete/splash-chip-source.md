@@ -60,7 +60,7 @@ versions as strings, so an M3 Mac holding `1.9.1-m1` is offered
       "Chip & engine source" row with a select in both branches of
       the Splash card (no-engine and configured); changing it
       re-renders so the Latest-version row follows the new source.
-- [ ] 5. Verify and push
+- [x] 5. Verify and push
       `CGO_ENABLED=0 go test ./...` + `go vet ./...` in `app/`,
       `bun run typecheck`, `bun run build:web`; commit and push
       `dev`; confirm CI green on the new head. (Local note:

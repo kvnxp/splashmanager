@@ -15,14 +15,14 @@ panel overhaul (`1.12.0`) on `dev`.
       diff since `v1.10.0` is only the mlx-serve unload fix and the
       downloads panel UI/engine-install unification, with
       `app/mygo.config.ts` and `README.md` at `1.12.0`.
-- [ ] 2. Merge dev into main and add release notes
+- [x] 2. Merge dev into main and add release notes
       Merge `dev` → `main` with `--no-ff`, push `main`, then create
       and commit `docs/release-notes/1.12.0.md` on `main` describing
       the unload fix and the unified, readable downloads panel.
-- [ ] 3. Tag and push v1.12.0
+- [x] 3. Tag and push v1.12.0
       Create annotated tag `v1.12.0` on the `main` release commit and
       push the tag so the Release workflow starts.
-- [ ] 4. Monitor the workflow and verify the published release
+- [x] 4. Monitor the workflow and verify the published release
       Poll the Release run until it concludes; verify the GitHub
       Release for `v1.12.0` is published with the curated notes and
       has `splashmanager-1.12.0-arm64.dmg`,
