@@ -173,8 +173,23 @@ export function jobsSection(jobs: DownloadJob[], speeds: Map<string, number | nu
       actions,
     );
   });
+  const doneCount = jobs.filter((j) => j.status === "done").length;
+  const header = h("div", { class: "row", style: "align-items:center;gap:8px;margin-bottom:6px" },
+    showTitle ? h("h3", { style: "margin:0" }, "Downloads") : h("span"),
+    doneCount > 0
+      ? h("button", {
+          class: "btn",
+          style: "margin-left:auto",
+          title: "Remove completed downloads from the list (the files stay on disk)",
+          onclick: () => {
+            API.clearCompletedDownloads()
+              .then((n) => Toast(n > 0 ? `Cleared ${n} completed download${n === 1 ? "" : "s"}` : "No completed downloads"))
+              .catch((e) => alert(String(e)));
+          },
+        }, "Clear completed")
+      : null);
   return h("div", { class: "model-list", style: "margin-bottom:12px" },
-    ...(showTitle ? [h("h3", { style: "margin:0 0 6px" }, "Downloads")] : []),
+    header,
     ...rows);
 }
 

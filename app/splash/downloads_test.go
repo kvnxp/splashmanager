@@ -1052,3 +1052,36 @@ func TestListHFModelsParamsAndTrending(t *testing.T) {
 		}
 	}
 }
+
+// TestClearCompletedDownloads: only done jobs leave the history; every
+// other status (and the count) behaves as the panel's Clear completed
+// promises.
+func TestClearCompletedDownloads(t *testing.T) {
+	api := newEngineTestService(t)
+	m := NewDownloadManager(api.svc)
+	mk := func(id, status string) *DownloadJob {
+		return &DownloadJob{ID: id, Status: status}
+	}
+	m.jobs = []*DownloadJob{
+		mk("done-1", DLDone),
+		mk("active", DLDownloading),
+		mk("done-2", DLDone),
+		mk("paused", DLPaused),
+		mk("failed", DLFailed),
+		mk("cancelled", DLCancelled),
+		mk("queued", DLQueued),
+	}
+	if n := m.ClearCompletedDownloads(); n != 2 {
+		t.Fatalf("removed = %d, want 2", n)
+	}
+	var ids []string
+	for _, j := range m.jobs {
+		ids = append(ids, j.ID)
+	}
+	if got, want := strings.Join(ids, ","), "active,paused,failed,cancelled,queued"; got != want {
+		t.Fatalf("remaining = %q, want %q", got, want)
+	}
+	if n := m.ClearCompletedDownloads(); n != 0 {
+		t.Fatalf("second clear removed = %d, want 0", n)
+	}
+}

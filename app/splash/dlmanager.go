@@ -663,6 +663,33 @@ func (m *DownloadManager) ClearDownload(id string) error {
 	return nil
 }
 
+// ClearCompletedDownloads removes every completed job from the history
+// (the panel's Clear completed action) and returns how many were
+// removed. Active, paused, failed and cancelled jobs stay; complete
+// files stay on disk, like ClearDownload.
+func (m *DownloadManager) ClearCompletedDownloads() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, j := range m.jobs {
+		if j.Status == DLDone {
+			n++
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	kept := make([]*DownloadJob, 0, len(m.jobs)-n)
+	for _, j := range m.jobs {
+		if j.Status != DLDone {
+			kept = append(kept, j)
+		}
+	}
+	m.jobs = kept
+	m.save()
+	return n
+}
+
 // DeleteDownload removes a job from the history and, with deleteFiles,
 // also deletes the downloaded model directory.
 func (m *DownloadManager) DeleteDownload(id string, deleteFiles bool) error {

@@ -754,6 +754,15 @@ func (a API) ClearDownload(id string) error {
 	return a.svc.dlm.ClearDownload(id)
 }
 
+// ClearCompletedDownloads drops every completed job from the history and
+// returns how many were removed; other jobs and all files stay.
+func (a API) ClearCompletedDownloads() (int, error) {
+	if a.svc.dlm == nil {
+		return 0, fmt.Errorf("download manager not started")
+	}
+	return a.svc.dlm.ClearCompletedDownloads(), nil
+}
+
 // DeleteDownload drops a job from the history and, with deleteFiles, also
 // removes the downloaded model directory.
 func (a API) DeleteDownload(id string, deleteFiles bool) error {

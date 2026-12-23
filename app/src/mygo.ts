@@ -705,6 +705,11 @@ export const API = {
    */
   clearCache: bind<[], void>("API.ClearCache", () => []),
   /**
+   * ClearCompletedDownloads drops every completed job from the history and
+   * returns how many were removed; other jobs and all files stay.
+   */
+  clearCompletedDownloads: bind<[], number>("API.ClearCompletedDownloads", () => []),
+  /**
    * ClearDownload drops a finished/failed/cancelled job from the history and
    * deletes its partial files; complete files stay on disk.
    */
