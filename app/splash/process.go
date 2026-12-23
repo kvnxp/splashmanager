@@ -132,6 +132,37 @@ func (p *ProcessManager) Serving() string {
 	return p.loadID
 }
 
+// IsServing reports whether id is actively being served: the current
+// load is starting or ready, or id is a live mlx-serve resident. A
+// failed/stopped load keeps its loadID by design (the UI shows the
+// failure against that model), so loadID alone must not count as
+// serving — guards like model deletion would otherwise refuse forever
+// after a failed load.
+func (p *ProcessManager) IsServing(id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.curKind == EngineMLXServe && p.status == "ready" {
+		if _, ok := p.residents[id]; ok {
+			return true
+		}
+	}
+	if p.loadID != id {
+		return false
+	}
+	return p.status == "starting" || p.status == "ready"
+}
+
+// ForgetModel drops any stale load/resident state for a deleted model
+// (its loadID may linger from a failed load by design).
+func (p *ProcessManager) ForgetModel(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.loadID == id {
+		p.loadID = ""
+	}
+	delete(p.residents, id)
+}
+
 // ResidentLimit returns the configured multi-model resident cap for mlx-serve.
 // Splash and llama.cpp always have an effective cap of 1.
 func (p *ProcessManager) ResidentLimit() int {

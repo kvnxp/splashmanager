@@ -668,7 +668,7 @@ func (a API) DeleteModel(id string) error {
 	if st == nil {
 		return fmt.Errorf("store not ready")
 	}
-	if pm != nil && pm.Serving() == id {
+	if pm != nil && pm.IsServing(id) {
 		return fmt.Errorf("model %s is being served — unload it before deleting", id)
 	}
 	var m store.Model
@@ -723,6 +723,9 @@ func (a API) DeleteModel(id string) error {
 	}
 	if err := st.DeleteOverride(id); err != nil {
 		return err
+	}
+	if pm != nil {
+		pm.ForgetModel(id) // drop any stale failed-load state for the gone model
 	}
 	return nil
 }

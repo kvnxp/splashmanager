@@ -710,6 +710,49 @@ func TestStopClearsFailureAndLoadProgress(t *testing.T) {
 	}
 }
 
+func TestIsServingIgnoresFailedLoads(t *testing.T) {
+	// a failed (or stopped) load keeps its loadID for the UI, but it is
+	// not serving anymore — the delete guard must not refuse forever
+	cases := []struct {
+		name   string
+		pm     *ProcessManager
+		id     string
+		served bool
+	}{
+		{name: "failed load", pm: &ProcessManager{status: "failed", loadID: "m"}, id: "m"},
+		{name: "stopped load", pm: &ProcessManager{status: "stopped", loadID: "m"}, id: "m"},
+		{name: "starting load", pm: &ProcessManager{status: "starting", loadID: "m"}, id: "m", served: true},
+		{name: "ready load", pm: &ProcessManager{status: "ready", loadID: "m"}, id: "m", served: true},
+		{name: "other model ready", pm: &ProcessManager{status: "ready", loadID: "other"}, id: "m"},
+		{name: "mlx resident ready", pm: &ProcessManager{status: "ready", loadID: "other", curKind: EngineMLXServe, residents: map[string]int64{"m": 1}}, id: "m", served: true},
+		{name: "mlx resident after failure", pm: &ProcessManager{status: "failed", loadID: "m", curKind: EngineMLXServe, residents: map[string]int64{"m": 1}}, id: "m"},
+		{name: "splash resident map ignored", pm: &ProcessManager{status: "ready", loadID: "other", curKind: EngineSplash, residents: map[string]int64{"m": 1}}, id: "m"},
+	}
+	for _, tc := range cases {
+		if got := tc.pm.IsServing(tc.id); got != tc.served {
+			t.Fatalf("%s: IsServing = %v, want %v", tc.name, got, tc.served)
+		}
+	}
+}
+
+func TestForgetModelClearsStaleLoad(t *testing.T) {
+	p := &ProcessManager{
+		status:    "failed",
+		loadID:    "gone",
+		residents: map[string]int64{"gone": 1, "kept": 2},
+	}
+	p.ForgetModel("gone")
+	if p.loadID != "" {
+		t.Fatalf("loadID = %q, want cleared", p.loadID)
+	}
+	if _, ok := p.residents["gone"]; ok {
+		t.Fatalf("residents still holds the forgotten model: %v", p.residents)
+	}
+	if _, ok := p.residents["kept"]; !ok {
+		t.Fatalf("residents lost an unrelated model: %v", p.residents)
+	}
+}
+
 func TestLoadFailedPreservesErrorThroughStop(t *testing.T) {
 	p := &ProcessManager{status: "starting", loadID: "m1"}
 	p.chain = nil
