@@ -204,7 +204,7 @@ function Section(title: string, cards: (HTMLElement | null)[], icon: string, hea
 }
 
 function TableCard(title: string, rows: [string, string][]) {
-  return h("div", { class: "card metric-card" },
+  return h("div", { class: "card metric-card span-all" },
     h("div", { class: "card-title" }, title),
     h("div", { class: "kv-table" },
       ...rows.map(([k, v]) => h("div", { class: "kv-table-row" },
@@ -365,7 +365,7 @@ function llamaSections(m: LlamaMetrics | null, loading: boolean, llamaReq: Llama
   const live = req.phase === "decode" && req.tok_s > 0 ? req.tok_s : null;
   const liveCards: (HTMLElement | null)[] = [];
   if (req.phase === "prefill") {
-    const bar = h("div", { class: "progress live-progress", "aria-label": "Prompt prefill progress" },
+    const bar = h("div", { class: "progress live-progress span-all", "aria-label": "Prompt prefill progress" },
       h("div", { class: "progress-bar", style: `width:${Math.min(100, Math.round(req.progress * 100))}%` }));
     liveCards.push(Card("Prefilling", `${num(req.tok_s)} tok/s`,
       `${num(req.tokens)} tok · ${Math.round(req.progress * 100)}%`));
@@ -455,7 +455,7 @@ function cacheSection(stats: CacheStats | null, refreshCache: () => void): HTMLE
 export function DashboardView(): HTMLElement {
   let banner = liveBanner(state, null, null);
   const body = h("div", { class: "dashboard-body" }, ...sections(state));
-  const root = h("section", { class: "view" }, header(state), banner, body);
+  const root = h("section", { class: "view dashboard-view" }, header(state), banner, body);
   let cacheStats: CacheStats | null = null;
   function refreshCache() {
     void API.cacheStats().then((s) => {
