@@ -1017,6 +1017,73 @@ async function generalSection() {
     );
   });
 
+  // --- App updates card (self-update checks + notifications + recheck) ---
+  // Both toggles default on (anything but a persisted "off") and save
+  // immediately, like the engine Allow-downloads switch.
+  const updateChecksToggle = h("input", { class: "switch", type: "checkbox", "aria-label": "Check for app updates automatically" }) as HTMLInputElement;
+  updateChecksToggle.checked = saved.app_update_checks !== "off";
+  const updateNotifyToggle = h("input", { class: "switch", type: "checkbox", "aria-label": "Show app update notifications" }) as HTMLInputElement;
+  updateNotifyToggle.checked = saved.app_update_notifications !== "off";
+  const saveUpdateOpt = async (key: string, on: boolean, label: string) => {
+    saved[key] = on ? "on" : "off";
+    try {
+      await API.saveLaunchOptions({ ...saved });
+      window.dispatchEvent(new CustomEvent("splash:app-update-settings-changed"));
+      Toast(`${label} ${on ? "on" : "off"}`);
+    } catch (e) { alert(String(e)); }
+  };
+  updateChecksToggle.onchange = () => { void saveUpdateOpt("app_update_checks", updateChecksToggle.checked, "Automatic update checks"); };
+  updateNotifyToggle.onchange = () => { void saveUpdateOpt("app_update_notifications", updateNotifyToggle.checked, "Update notifications"); };
+  // The section Save below replaces the whole options map — register
+  // both toggles so a form save preserves them instead of wiping the keys.
+  readControls.push(
+    { key: "app_update_checks", kind: "toggle", read: () => (updateChecksToggle.checked ? "on" : "off") },
+    { key: "app_update_notifications", kind: "toggle", read: () => (updateNotifyToggle.checked ? "on" : "off") },
+  );
+
+  const recheckDesc = h("div", { class: "setting-desc" }, "Ask GitHub for the latest SplashManager release.");
+  const recheckBtn = h("button", {
+    class: "btn",
+    onclick: async () => {
+      recheckBtn.disabled = true;
+      recheckDesc.textContent = "Checking GitHub…";
+      try {
+        const info = await API.appUpdateInfo();
+        const current = info.current || "unknown";
+        if (info.latest) {
+          recheckDesc.textContent = `SplashManager ${info.latest} is available — you're on ${current}. See the notifications bell 🔔.`;
+          window.dispatchEvent(new CustomEvent("splash:recheck-app-update"));
+        } else {
+          recheckDesc.textContent = `You're up to date (SplashManager ${current}).`;
+        }
+      } catch {
+        recheckDesc.textContent = "Couldn't check for updates (offline?). Try again later.";
+      } finally {
+        recheckBtn.disabled = false;
+      }
+    },
+  }, "Recheck for updates") as HTMLButtonElement;
+  void API.appVersion().then((v) => {
+    if (v) recheckDesc.textContent = `Current version: ${v}. Ask GitHub for the latest release.`;
+  }).catch(() => { /* keep the generic hint */ });
+
+  const updateRow = (title: string, desc: string | HTMLElement, control: HTMLElement) => {
+    const row = h("div", { class: "setting-row" },
+      h("div", { class: "setting-text" },
+        h("div", { class: "setting-title" }, title),
+        typeof desc === "string" ? h("div", { class: "setting-desc" }, desc) : desc));
+    row.append(control);
+    return row;
+  };
+  const updatesCard = h("div", { class: "settings-group" },
+    h("div", { class: "sidebar-section", style: "padding-left:0" }, "APP UPDATES"),
+    h("div", { class: "settings-card" },
+      updateRow("Automatic checks", "Check GitHub for a newer SplashManager at startup and every few minutes. Recheck below always works, even with this off.", updateChecksToggle),
+      updateRow("Update notifications", "Show the update card in the notifications panel (and count it on the bell 🔔) when a new version is waiting. Off hides the card; a manual recheck still reports here.", updateNotifyToggle),
+      updateRow("Recheck for updates", recheckDesc, recheckBtn),
+    ),
+  );
+
   const save = h("button", { class: "btn btn-primary", onclick: async () => {
     const out: Record<string, string> = {};
     for (const c of readControls) {
@@ -1041,6 +1108,7 @@ async function generalSection() {
   return h("div", { class: "settings-section" },
     h("p", { class: "muted" }, "Machine-wide launch flags applied to the Splash server when a model loads. Per-model flags live in the model modal."),
     ...cards,
+    updatesCard,
     h("div", { class: "settings-foot" }, restore, save),
   );
 }

@@ -574,7 +574,13 @@ export function App(root: HTMLElement) {
   // App self-update check on the same cadence as the engine checks:
   // shows the card once per version (dismissals persist, × hides for
   // the session) and drops it once the running version catches up.
-  const checkAppUpdate = async () => {
+  // Automatic runs honor the Settings → General toggles (launch
+  // options app_update_checks / app_update_notifications, default on);
+  // a manual recheck (force) bypasses both but still respects a
+  // persisted Dismiss.
+  const checkAppUpdate = async (force = false) => {
+    const opts = (await API.launchOptions().catch(() => ({}))) as Record<string, string>;
+    if (!force && opts.app_update_checks === "off") return;
     const info = await API.appUpdateInfo().catch(() => null);
     if (!info) return;
     if (!info.latest) {
@@ -584,13 +590,32 @@ export function App(root: HTMLElement) {
       }
       return;
     }
-    if (info.latest === shownAppUpdateVersion || isAppUpdateDismissed(info.latest)) return;
+    if (isAppUpdateDismissed(info.latest)) return;
+    if (!force) {
+      if (opts.app_update_notifications === "off") return;
+      if (info.latest === shownAppUpdateVersion) return;
+    }
     shownAppUpdateVersion = info.latest;
     appUpdate = { current: info.current, latest: info.latest, htmlUrl: info.html_url, writable: info.writable };
     updatesVisible = true;
     ensureUpdateContainer();
     renderUpdateList();
   };
+  window.addEventListener("splash:recheck-app-update", () => { void checkAppUpdate(true); });
+  window.addEventListener("splash:app-update-settings-changed", () => {
+    void (async () => {
+      const opts = (await API.launchOptions().catch(() => ({}))) as Record<string, string>;
+      if (opts.app_update_notifications === "off" && appUpdate) {
+        // hide now; clearing the shown guard lets re-enabling reshow it
+        // (the automatic path stays gated off while notifications are off)
+        appUpdate = null;
+        shownAppUpdateVersion = "";
+        renderUpdateList();
+        return;
+      }
+      void checkAppUpdate(false);
+    })();
+  });
 
   void checkEngineUpdates();
   void checkAppUpdate();
