@@ -19,6 +19,7 @@ function compact(n: number): string {
 const JOB_TONE: Record<string, string> = {
   queued: "neutral",
   downloading: "ok",
+  paused: "warn",
   done: "ok",
   failed: "error",
   cancelled: "warn",
@@ -113,7 +114,7 @@ function jobsSection(jobs: DownloadJob[], speeds: Map<string, number | null>): H
     const bar = h("div", { class: "progress", style: "width:100%", "aria-label": "Download progress" },
       h("div", { class: "progress-bar", style: `width:${Math.min(100, Math.round(share * 100))}%` }));
     const side: (string | null)[] = [];
-    if (j.status === "downloading" || j.status === "queued") {
+    if (j.status === "downloading" || j.status === "queued" || j.status === "paused") {
       side.push(`${bytes(done)} / ${total > 0 ? bytes(total) : "…"}`);
       if (rate) side.push(`${bytes(rate)}/s`);
       if (j.status === "downloading") side.push(eta(done, total, rate));
@@ -124,6 +125,11 @@ function jobsSection(jobs: DownloadJob[], speeds: Map<string, number | null>): H
     const btn = (label: string, cls: string, fn: () => Promise<void>) =>
       h("button", { class: `btn ${cls}`, onclick: () => { fn().catch((e) => alert(String(e))); } }, label);
     if (j.status === "downloading" || j.status === "queued") {
+      actions.append(btn("Pause", "", async () => { await API.pauseDownload(j.id); }));
+      actions.append(btn("Cancel", "", async () => { await API.cancelDownload(j.id); }));
+    }
+    if (j.status === "paused") {
+      actions.append(btn("Resume", "", async () => { await API.resumeDownload(j.id); }));
       actions.append(btn("Cancel", "", async () => { await API.cancelDownload(j.id); }));
     }
     if (j.status === "failed" || j.status === "cancelled") {
@@ -147,7 +153,7 @@ function jobsSection(jobs: DownloadJob[], speeds: Map<string, number | null>): H
         h("div", { class: "model-name", style: "display:flex;gap:8px;align-items:center" },
           j.repo, h("span", { class: `badge ${JOB_TONE[j.status] ?? "neutral"}` }, j.status)),
         errLine, 
-        (j.status === "downloading" || j.status === "queued") ? bar : null),
+        (j.status === "downloading" || j.status === "queued" || j.status === "paused") ? bar : null),
       h("div", { class: "model-side muted" }, side.filter((x) => x !== null).join(" · ")),
       actions,
     );

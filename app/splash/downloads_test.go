@@ -568,6 +568,87 @@ func TestDownloadCancelAndRetry(t *testing.T) {
 	}
 }
 
+// TestDownloadPauseAndResume: pausing mid-download lands in paused (not
+// cancelled) with the partial intact, and a resume completes the file.
+func TestDownloadPauseAndResume(t *testing.T) {
+	slow := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/owner/repo/tree/"):
+			w.Write([]byte(`[{"type":"file","size":200,"path":"big.bin"}]`))
+		case r.URL.Path == "/owner/repo/resolve/main/big.bin":
+			// drip 1 byte at a time; wait for the test's release on resume
+			for i := 0; i < 200; i++ {
+				select {
+				case <-slow:
+					w.Write([]byte("x"))
+					continue
+				default:
+				}
+				w.Write([]byte("x"))
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	oldHF, oldMS := hfModelURL, msModelURL
+	oldFileHF, oldFileMS := hfFileURL, msFileURL
+	hfModelURL, msModelURL, hfFileURL, msFileURL = srv.URL, srv.URL, srv.URL, srv.URL
+	defer func() { hfModelURL, msModelURL, hfFileURL, msFileURL = oldHF, oldMS, oldFileHF, oldFileMS }()
+	api := newEngineTestService(t)
+	dest := t.TempDir()
+	if _, err := api.AddFolder(dest); err != nil {
+		t.Fatal(err)
+	}
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// wait for real progress, then pause
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		js, _ := api.Downloads()
+		if len(js) > 0 && js[0].ID == id && js[0].Files[0].Done > 20 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := api.PauseDownload(id); err != nil {
+		t.Fatal(err)
+	}
+	j := waitFor(t, api, id, DLPaused, 5*time.Second)
+	if j.Files[0].Done == 0 {
+		t.Fatal("pause must leave partial progress")
+	}
+	if !j.FinishedAt.IsZero() {
+		t.Fatal("paused is not terminal: FinishedAt must stay zero")
+	}
+	part := filepath.Join(dest, "owner", "repo", "big.bin.part")
+	if _, err := os.Stat(part); err != nil {
+		t.Fatalf("partial must survive pause: %v", err)
+	}
+	close(slow)
+	if err := api.ResumeDownload(id); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, api, id, DLDone, 5*time.Second)
+	b, err := os.ReadFile(filepath.Join(dest, "owner", "repo", "big.bin"))
+	if err != nil || len(b) != 200 {
+		t.Fatalf("resumed file: %d bytes %v", len(b), err)
+	}
+	if err := api.ResumeDownload(id); err == nil {
+		t.Fatal("resume on a done job must error")
+	}
+	if err := api.PauseDownload(id); err != nil {
+		t.Fatalf("pause on a done job must be a no-op: %v", err)
+	}
+}
+
 // TestDownloadQueuePersistence: a persisted downloading job re-enters the
 // queue on restart (resume semantics).
 func TestDownloadQueuePersistence(t *testing.T) {

@@ -959,6 +959,11 @@ export const API = {
   /** OpenURL opens a URL in the system browser (gated-model links). */
   openURL: bind<[string], void>("API.OpenURL", (url: string) => [url]),
   /**
+   * PauseDownload pauses a queued or running download (partials stay for
+   * a later resume).
+   */
+  pauseDownload: bind<[string], void>("API.PauseDownload", (id: string) => [id]),
+  /**
    * PickFolder opens the native folder picker and returns the path ("" when
    * canceled).
    */
@@ -1026,6 +1031,11 @@ export const API = {
   residentModels: bind<[], string[]>("API.ResidentModels", () => []),
   /** RestoreSlot loads a saved session into slot id (replacing its state). */
   restoreSlot: bind<[number, string], void>("API.RestoreSlot", (slot: number, name: string) => [slot, name]),
+  /**
+   * ResumeDownload requeues a paused download (completed files skip,
+   * partials continue via Range).
+   */
+  resumeDownload: bind<[string], void>("API.ResumeDownload", (id: string) => [id]),
   /**
    * RetryDownload requeues a failed or cancelled download (completed files
    * skip).

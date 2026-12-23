@@ -22,14 +22,15 @@ import (
 
 // Download manager: background model downloads from the providers
 // (HuggingFace, ModelScope) with a persisted queue, per-file progress,
-// HTTP Range resume from .part files, cancel/retry, disk-space preflight,
-// and a library rescan when a job completes. One download runs at a time
-// (v1); files inside a job are sequential.
+// HTTP Range resume from .part files, pause/resume, cancel/retry,
+// disk-space preflight, and a library rescan when a job completes. One
+// download runs at a time (v1); files inside a job are sequential.
 
 // Download job states.
 const (
 	DLQueued      = "queued"
 	DLDownloading = "downloading"
+	DLPaused      = "paused"
 	DLDone        = "done"
 	DLFailed      = "failed"
 	DLCancelled   = "cancelled"
@@ -262,16 +263,16 @@ func (m *DownloadManager) run(j *DownloadJob, ctx context.Context, cancel contex
 			}
 		}
 		if lastErr != nil {
-			if ctx.Err() != nil || m.statusOf(j.ID) == DLCancelled {
-				m.markTerminal(j, DLCancelled, "")
+			if ctx.Err() != nil || m.statusOf(j.ID) == DLCancelled || m.statusOf(j.ID) == DLPaused {
+				m.markTerminal(j, m.stopStatus(j.ID), "")
 			} else {
 				m.markTerminal(j, DLFailed, f.Path+": "+lastErr.Error())
 			}
 			return
 		}
 	}
-	if ctx.Err() != nil || m.statusOf(j.ID) == DLCancelled {
-		m.markTerminal(j, DLCancelled, "")
+	if ctx.Err() != nil || m.statusOf(j.ID) == DLCancelled || m.statusOf(j.ID) == DLPaused {
+		m.markTerminal(j, m.stopStatus(j.ID), "")
 		return
 	}
 	m.finish(j, DLDone, "")
@@ -448,6 +449,8 @@ func (m *DownloadManager) markTerminal(j *DownloadJob, status string, errMsg str
 		m.logf("%s FAILED — %s", j.Repo, errMsg)
 	case DLCancelled:
 		m.logf("%s cancelled", j.Repo)
+	case DLPaused:
+		m.logf("%s paused", j.Repo)
 	}
 }
 
@@ -464,6 +467,17 @@ func (m *DownloadManager) finish(j *DownloadJob, status string, errMsg string) {
 		m.save()
 	}
 	m.mu.Unlock()
+}
+
+// stopStatus is where a stopped run lands: paused when the user paused
+// it mid-download, cancelled otherwise. finish() never clobbers the
+// paused status PauseDownload already recorded; this only picks the log
+// line (and the state if a queued-job cancel raced the run start).
+func (m *DownloadManager) stopStatus(id string) string {
+	if m.statusOf(id) == DLPaused {
+		return DLPaused
+	}
+	return DLCancelled
 }
 
 // statusOf reads one job's current status (the run loop's view of a
@@ -537,9 +551,33 @@ func (m *DownloadManager) Snapshot() []DownloadJob {
 	return out
 }
 
-// CancelDownload stops a queued or running job; partial files stay for a
-// later retry.
+// CancelDownload stops a queued, running or paused job; partial files
+// stay for a later retry.
 func (m *DownloadManager) CancelDownload(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j := m.byID(id)
+	if j == nil {
+		return fmt.Errorf("no such download")
+	}
+	switch j.Status {
+	case DLQueued, DLDownloading, DLPaused:
+		wasRunning := j.Status == DLDownloading && m.cur == id
+		j.Status = DLCancelled
+		j.FinishedAt = time.Now()
+		m.save()
+		if wasRunning && m.cancel != nil {
+			m.cancel()
+		}
+	}
+	return nil
+}
+
+// PauseDownload stops a queued or running job without cancelling it:
+// partial files stay on disk and ResumeDownload requeues the job, which
+// then continues from the partials via Range. Paused is not terminal
+// (no FinishedAt) and survives restarts untouched.
+func (m *DownloadManager) PauseDownload(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	j := m.byID(id)
@@ -549,12 +587,33 @@ func (m *DownloadManager) CancelDownload(id string) error {
 	switch j.Status {
 	case DLQueued, DLDownloading:
 		wasRunning := j.Status == DLDownloading && m.cur == id
-		j.Status = DLCancelled
-		j.FinishedAt = time.Now()
+		j.Status = DLPaused
 		m.save()
 		if wasRunning && m.cancel != nil {
 			m.cancel()
 		}
+	}
+	return nil
+}
+
+// ResumeDownload requeues a paused job; completed files skip and
+// partials continue via Range, exactly like a retry.
+func (m *DownloadManager) ResumeDownload(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j := m.byID(id)
+	if j == nil {
+		return fmt.Errorf("no such download")
+	}
+	if j.Status != DLPaused {
+		return fmt.Errorf("only paused downloads resume")
+	}
+	j.Status = DLQueued
+	j.Error = ""
+	m.save()
+	select {
+	case m.wake <- struct{}{}:
+	default:
 	}
 	return nil
 }
