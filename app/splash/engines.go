@@ -216,6 +216,101 @@ func (a API) SetSplashEngineSource(source string) (SplashChipInfo, error) {
 	return a.SplashChipInfo()
 }
 
+// aneCalibrateOnceKey is the one-shot launch option behind the
+// Settings → Engine “Calibrate ANE” button: --recalibrate-ane for
+// the next Splash launch only, then cleared.
+const aneCalibrateOnceKey = "ane_calibrate_once"
+
+// darwinCacheDirFunc resolves macOS's per-user cache directory
+// (getconf DARWIN_USER_CACHE_DIR — the /var/folders …/C/ tree, not
+// ~/Library/Caches).
+var darwinCacheDirFunc = func() string {
+	if out, err := exec.Command("/usr/bin/getconf", "DARWIN_USER_CACHE_DIR").Output(); err == nil {
+		if s := strings.TrimSpace(string(out)); s != "" {
+			return s
+		}
+	}
+	if d, err := os.UserCacheDir(); err == nil {
+		return d
+	}
+	return ""
+}
+
+// AneCalibrationInfo summarizes the engine's remembered ANE FFN
+// splits (Settings → Engine).
+type AneCalibrationInfo struct {
+	Calibrated bool   `json:"calibrated"`
+	LastAt     string `json:"last_at"`
+	Records    int    `json:"records"`
+	Pending    bool   `json:"pending"`
+	Dir        string `json:"dir"`
+}
+
+// AneCalibrationInfo scans splash-ane/remembered-* records: the
+// newest record's mtime is the last calibration.
+func (a API) AneCalibrationInfo() (AneCalibrationInfo, error) {
+	info := AneCalibrationInfo{}
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st != nil {
+		if opts, err := st.GetLaunchOptions(); err == nil {
+			info.Pending = opts[aneCalibrateOnceKey] == "1"
+		}
+	}
+	dir := filepath.Join(darwinCacheDirFunc(), "splash-ane")
+	info.Dir = dir
+	entries, _ := filepath.Glob(filepath.Join(dir, "remembered-*"))
+	info.Records = len(entries)
+	var newest time.Time
+	for _, e := range entries {
+		if fi, err := os.Stat(e); err == nil && fi.ModTime().After(newest) {
+			newest = fi.ModTime()
+		}
+	}
+	if info.Records > 0 && !newest.IsZero() {
+		info.Calibrated = true
+		info.LastAt = newest.Format(time.RFC3339)
+	}
+	return info, nil
+}
+
+// CalibrateAne queues a one-shot ANE recalibration for the next
+// Splash launch and reloads the serving model, when one is loaded,
+// so the calibration happens now.
+func (a API) CalibrateAne() (AneCalibrationInfo, error) {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	pm := a.svc.pm
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return AneCalibrationInfo{}, fmt.Errorf("store not ready")
+	}
+	opts, err := st.GetLaunchOptions()
+	if err != nil {
+		return AneCalibrationInfo{}, err
+	}
+	if opts == nil {
+		opts = map[string]string{}
+	}
+	if opts["ane"] == "off" {
+		return AneCalibrationInfo{}, fmt.Errorf("Neural Engine is disabled in launch options")
+	}
+	opts[aneCalibrateOnceKey] = "1"
+	if err := st.SetLaunchOptions(opts); err != nil {
+		return AneCalibrationInfo{}, err
+	}
+	if pm != nil {
+		if serving := pm.Serving(); serving != "" {
+			go func() {
+				_ = pm.UnloadModel()
+				_ = pm.LoadModel(serving)
+			}()
+		}
+	}
+	return a.AneCalibrationInfo()
+}
+
 // InstalledEngine is one engine version under the engines root.
 type InstalledEngine struct {
 	Kind    EngineKind `json:"kind"`

@@ -651,6 +651,18 @@ func (p *ProcessManager) startChain() bool {
 		for _, w := range plan.Warnings {
 			p.logf("warning: %s", w)
 		}
+		if kind == EngineSplash && gl[aneCalibrateOnceKey] == "1" {
+			// Consumed by this launch: clear the persisted
+			// one-shot (gl itself keeps it for buildServeArgs).
+			cleared := make(map[string]string, len(gl))
+			for k, v := range gl {
+				cleared[k] = v
+			}
+			delete(cleared, aneCalibrateOnceKey)
+			if err := p.st.SetLaunchOptions(cleared); err != nil {
+				p.logf("clear ANE calibrate once: %v", err)
+			}
+		}
 		p.launchPlan(kind, plan, modelID, modelPath, port, seq)
 		return true
 	}
@@ -1668,7 +1680,7 @@ func buildServeArgs(modelID, modelPath string, overrideFlags map[string]any, lau
 	if get("ane") == "off" {
 		args = append(args, "--disable-ane")
 	}
-	if get("recalibrate_ane") == "on" {
+	if get("recalibrate_ane") == "on" || launchOpts[aneCalibrateOnceKey] == "1" {
 		args = append(args, "--recalibrate-ane")
 	}
 	// per-model draft: a local DFlash2 draft directory (empty = the family's
