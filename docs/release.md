@@ -53,6 +53,13 @@ dev (development) ——merge——▶ main ——tag vX.Y.Z——▶ Release pa
   workflow overrides the version from the tag for that build only.
   The DMG filename embeds the version
   (`splashmanager-<version>-arm64.dmg`).
+- Bump rule for the local-dev placeholder (`app/mygo.config.ts`
+  `version:`, mirrored in `README.md`): the agent owns deploy
+  versioning and bumps it on every push to `dev` — the user does
+  not bump by hand. Small changes and fixes bump the tenths digit
+  (minor; patch resets): `0.1.1` → `0.2.0`. Large changes bump the
+  integer (major; minor and patch reset): `0.2.0` → `1.0.0`. The
+  release tag on `main` matches the placeholder at cut time.
 
 ## Signing (current state)
 
