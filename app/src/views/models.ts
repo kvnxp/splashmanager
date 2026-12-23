@@ -174,7 +174,7 @@ async function doUnload(m?: Model) {
       if (limit > 1) {
         await API.unloadResidentModel(m.id);
       } else {
-        await doUnload(m);
+        await API.unloadModel();
       }
     } else {
       await API.unloadModel();
