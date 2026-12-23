@@ -1164,9 +1164,6 @@ progress.dl-progress:indeterminate::after {
 @container (min-width: 52rem) {
   .dashboard-body { columns: 2; }
 }
-@container (min-width: 84rem) {
-  .dashboard-body { columns: 3; }
-}
 .metric-section .card {
   background: var(--fill-soft);
   border: none;
