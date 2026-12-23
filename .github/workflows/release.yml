@@ -1,41 +1,62 @@
-# Release build: runs ONLY on version tags (v*) pushed to main.
-# The tag is the explicit "ship this" signal — a dev -> main merge
-# without a tag publishes nothing. See docs/release.md for the
-# runbook (notes file, bump, tag, verify).
+# Release build: runs ONLY on version tags (v*) pushed to main, or
+# via workflow_dispatch for an existing tag (recovery path when a
+# queued run never got a runner — no retagging). The tag is the
+# explicit "ship this" signal — a dev -> main merge without a tag
+# publishes nothing. See docs/release.md for the runbook.
 name: Release
 
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing version tag to build and publish (e.g. v1.14.0)"
+        required: true
+        type: string
 
 permissions:
   contents: write
 
+# Keyed by the TARGET tag (push ref_name or the dispatch input), not
+# the triggering ref: a dispatch from main for vX must supersede a
+# stuck queued run for vX. cancel-in-progress replaces the queued
+# attempt instead of waiting behind it (the old per-ref group with
+# cancel=false left re-triggered runs pending behind a wedged one).
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: true
 
 jobs:
   release:
-    # macos-15 arm64 (M1, 3 CPU / 7 GB): the long-lived arm64 label.
-    # macos-14 arm64 retires 2026-11-02; macos-latest currently
-    # resolves to macos-26 — avoid floating labels for releases.
-    runs-on: macos-15
+    # macos-26 arm64: the current GA pool (what macos-latest resolves
+    # to since Jul 2026), named explicitly instead of the floating
+    # label. The older macos-15 pool left v1.13.0 queued 5 min and
+    # v1.14.0 with no job assigned at all, while execution is ~2 min.
+    runs-on: macos-26
     # Fail visibly instead of hanging on a wedged runner (the v1.7.0 job
     # executed zero steps in 15 min before GitHub cancelled it).
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
+          # dispatch builds the input tag; a tag push builds itself
+          ref: ${{ inputs.tag || github.ref_name }}
           # full history so the changelog fallback can find the
           # previous tag's range
           fetch-depth: 0
 
       - name: Resolve version from tag
         id: version
+        env:
+          TARGET_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${TARGET_TAG}"
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v${TAG}" ;;
+          esac
           VERSION="${TAG#v}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
