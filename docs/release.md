@@ -11,15 +11,17 @@ dev (development) ——merge——▶ main ——tag vX.Y.Z——▶ Release pa
                               (.dmg + .zip + SHA256SUMS + notes)
 ```
 
-- Develop on `dev` (push + CI there). `main` only receives merges.
+- Develop on `dev` (push only — no Actions run on `dev` pushes).
+  `main` only receives merges.
 - A `dev → main` merge by itself publishes **nothing** — the tag is
   the explicit "ship this" signal.
 
 ## Cut a release
 
-1. Make sure `dev` is green in CI (`go vet`, `go test`, `bun run
-   typecheck`).
-2. Merge `dev → main` (PR or direct merge). CI runs on `main` too.
+1. Verify locally on `dev` (`go vet`, `go test`, `bun run
+   typecheck`) — no Actions run on `dev` pushes.
+2. Merge `dev → main` (PR or direct merge) and make sure the CI
+   run on the resulting `main` push is green before tagging.
 3. On `main`, write the release notes: create
    `docs/release-notes/<version>.md` (e.g. `docs/release-notes/1.2.0.md`)
    and commit it. This file becomes the GitHub Release body. If it is
@@ -82,7 +84,8 @@ membership ($99/yr). Revisit only if distribution widens.
 
 ## CI (no releases)
 
-`.github/workflows/ci.yml` runs on push/PR to `dev` and `main` on a
-Linux runner: `go vet`, `go test ./...` (pure Go, `CGO_ENABLED=0`),
+`.github/workflows/ci.yml` runs on push/PR to `main` only (pushes
+to `dev` run no Actions) on a Linux runner: `go vet`,
+`go test ./...` (pure Go, `CGO_ENABLED=0`),
 `bun run typecheck`. It never builds the `.app`/DMG and never
 publishes anything.
