@@ -508,6 +508,71 @@ func TestChipGenerationParsing(t *testing.T) {
 	}
 }
 
+func TestAneCalibrationStatusAndQueue(t *testing.T) {
+	dir := t.TempDir()
+	aneDir := filepath.Join(dir, "splash-ane")
+	if err := os.MkdirAll(aneDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := darwinCacheDirFunc
+	darwinCacheDirFunc = func() string { return dir }
+	defer func() { darwinCacheDirFunc = old }()
+
+	api := newEngineTestService(t)
+	info, err := api.AneCalibrationInfo()
+	if err != nil || info.Calibrated || info.Records != 0 || info.Pending {
+		t.Fatalf("empty calibration: %+v %v", info, err)
+	}
+	for _, tc := range []struct {
+		name string
+		when time.Time
+	}{
+		{"remembered-aaaaaaaaaaaaaaaa", time.Date(2025, 1, 2, 3, 4, 0, 0, time.Local)},
+		{"remembered-bbbbbbbbbbbbbbbb", time.Date(2026, 1, 2, 3, 4, 0, 0, time.Local)},
+	} {
+		p := filepath.Join(aneDir, tc.name)
+		if err := os.WriteFile(p, []byte("3:8:32.9"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, tc.when, tc.when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	info, err = api.AneCalibrationInfo()
+	if err != nil || !info.Calibrated || info.Records != 2 || !strings.HasPrefix(info.LastAt, "2026-01-02") {
+		t.Fatalf("calibration status: %+v %v", info, err)
+	}
+
+	st := api.svc.st
+	opts, _ := st.GetLaunchOptions()
+	if opts == nil {
+		opts = map[string]string{}
+	}
+	opts["ane"] = "off"
+	if err := st.SetLaunchOptions(opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.CalibrateAne(); err == nil {
+		t.Fatal("expected a refusal while the Neural Engine is disabled")
+	}
+	delete(opts, "ane")
+	if err := st.SetLaunchOptions(opts); err != nil {
+		t.Fatal(err)
+	}
+	info, err = api.CalibrateAne()
+	if err != nil || !info.Pending {
+		t.Fatalf("queued calibration: %+v %v", info, err)
+	}
+	if got, _ := st.GetLaunchOptions(); got[aneCalibrateOnceKey] != "1" {
+		t.Fatalf("one-shot not persisted: %v", got)
+	}
+
+	joined := strings.Join(buildServeArgs("m", "/models/m", nil, map[string]string{aneCalibrateOnceKey: "1"}, 8000, false), " ")
+	if !strings.Contains(joined, "--recalibrate-ane") || strings.Contains(joined, "ane_calibrate_once") {
+		t.Fatalf("serve args must carry the flag only: %s", joined)
+	}
+}
+
 // The Splash release source follows the chip: M3+ talks to incoai
 // (latest tag + archive download), M1/M2 and unknown chips to the
 // paperniuk port. Both URL vars are stubbed to servers that record

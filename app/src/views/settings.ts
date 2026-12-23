@@ -318,6 +318,21 @@ async function engineSection() {
         ? `${chipInfo.brand || "unknown chip"} · downloads from ${chipInfo.source}${chipInfo.override ? " (manual)" : " (auto)"}. Pick the other source to download that chip's engine build instead.`
         : "Detecting this Mac's chip…",
       [chipSourceSelect]);
+    const aneInfo = await API.aneCalibrationInfo().catch(() => null);
+    const calibrateBtn = h("button", { class: "btn sm", disabled: aneInfo?.pending || undefined, onclick: async () => {
+      try {
+        await API.calibrateAne();
+        Toast("ANE recalibration queued — Splash recalibrates at the next engine load");
+        void renderSplash();
+      } catch (e) { alert(String(e)); }
+    } }, aneInfo?.pending ? "Calibration queued" : "Calibrate ANE");
+    const aneCalibRow = settingRow("ANE calibration",
+      aneInfo?.pending
+        ? "Recalibration queued for the next Splash engine start."
+        : aneInfo?.calibrated
+          ? `Calibrated · last ${new Date(aneInfo.last_at).toLocaleString()} · ${aneInfo.records} record(s). Recalibrate when this Mac runs busier than usual or the model changed.`
+          : "Not calibrated yet: Splash measures the best ANE FFN split share on the first model load.",
+      [calibrateBtn]);
 
     const select = h("select", { class: "select" }) as HTMLSelectElement;
     for (const e of versions) {
@@ -400,6 +415,7 @@ async function engineSection() {
             h("div", { class: "setting-desc" }, "Install the latest Splash runtime from the release source, or point at any Splash runtime: its `splash` launcher, install/launcher.py, the engine binary (engine/splash), the runtime root folder, or Splash.app itself.")),
           h("div", { class: "setting-control" }, busy ? cancel : installLatest, change)),
         chipSourceRow,
+        aneCalibRow,
         h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "UPDATES"),
         settingRow("Latest version", offline ? (releaseError || "Could not reach the release source.") : "Latest release on the source.",
           [offline ? Badge("offline", "warn") : Badge(`Splash ${latest}`, "ok"), downloadBtn]),
@@ -434,6 +450,7 @@ async function engineSection() {
           h("div", { class: "setting-desc" }, parts.join(" · "))),
         selectControl ?? change),
       chipSourceRow,
+      aneCalibRow,
       // updates
       h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "UPDATES"),
       settingRow("Latest version", offline ? (releaseError || "Could not reach the release source.") : "Latest release on the source.",

@@ -172,9 +172,12 @@ body {
 .updated-at { font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 
 /* ---------- Cards (grouped boxes) ---------- */
+/* auto-fit (not auto-fill): unused tracks collapse, so sparse
+   sections (1–2 cards) stretch to the panel width instead of
+   reserving ghost columns. */
 .metric-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(8.75rem, 100%), 1fr));
   gap: 0.375rem;
 }
 
@@ -1139,19 +1142,27 @@ progress.dl-progress:indeterminate::after {
 .live-stats { font-size: 0.75rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* Dashboard panels — one bordered panel per section with inset stat
-   cells; on wide windows the panels tile two per row. */
-.dashboard-body { margin-top: 0.625rem; }
+   cells; multicol packs the varied-height panels tightly (no row
+   ragged edges). The view is the size container, so the column
+   count follows the content width, not the window. */
+.dashboard-view { container-type: inline-size; }
+.dashboard-body { margin-top: 0.625rem; column-gap: 0.75rem; }
 .metric-section {
   background: var(--card);
   border: 1px solid var(--hairline);
   border-radius: 0.625rem;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
   padding: 0.5rem 0.625rem;
-  margin-bottom: 0.5rem;
+  margin-bottom: 0.75rem;
   break-inside: avoid;
 }
-@media (min-width: 56rem) {
-  .dashboard-body { columns: 2; column-gap: 1rem; }
+/* Fallback where container queries are unavailable: 52rem of
+   content ≈ 68.5rem of window (sidebar + padding). */
+@media (min-width: 68.5rem) {
+  .dashboard-body { columns: 2; }
+}
+@container (min-width: 52rem) {
+  .dashboard-body { columns: 2; }
 }
 .metric-section .card {
   background: var(--fill-soft);
@@ -1159,7 +1170,9 @@ progress.dl-progress:indeterminate::after {
   box-shadow: none;
   padding: 0.25rem 0.375rem;
   line-height: 1.2;
+  min-width: 0;
 }
+.metric-grid > .span-all { grid-column: 1 / -1; }
 .section-title {
   display: flex;
   align-items: center;

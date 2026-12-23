@@ -28,6 +28,18 @@ export interface ActiveRequest {
 }
 
 /**
+ * AneCalibrationInfo summarizes the engine's remembered ANE FFN
+ * splits (Settings → Engine).
+ */
+export interface AneCalibrationInfo {
+  calibrated: boolean;
+  last_at: string;
+  records: number;
+  pending: boolean;
+  dir: string;
+}
+
+/**
  * AneFfn is the Neural Engine FFN-split report (schema v8 "ane_ffn"):
  * the share of FFN rows offloaded to the ANE plus cumulative counters
  * (ane_ms/evaluations grow while the ANE executes; reruns count GPU
@@ -664,6 +676,11 @@ export const API = {
    */
   addedInterfaces: bind<[], Iface[]>("API.AddedInterfaces", () => []),
   /**
+   * AneCalibrationInfo scans splash-ane/remembered-* records: the
+   * newest record's mtime is the last calibration.
+   */
+  aneCalibrationInfo: bind<[], AneCalibrationInfo>("API.AneCalibrationInfo", () => []),
+  /**
    * AppUpdateInfo reports the running version against the latest GitHub
    * release. Latest stays empty when the release is not newer (or the
    * check fails — the error is returned alongside).
@@ -712,6 +729,12 @@ export const API = {
   browseEngineArchive: bind<[EngineKind], string>("API.BrowseEngineArchive", (kind: EngineKind) => [kind]),
   /** CacheStats returns app-managed cache file count, total size and free disk. */
   cacheStats: bind<[], CacheStats>("API.CacheStats", () => []),
+  /**
+   * CalibrateAne queues a one-shot ANE recalibration for the next
+   * Splash launch and reloads the serving model, when one is loaded,
+   * so the calibration happens now.
+   */
+  calibrateAne: bind<[], AneCalibrationInfo>("API.CalibrateAne", () => []),
   /** CancelDownload stops a queued or running download (partials stay). */
   cancelDownload: bind<[string], void>("API.CancelDownload", (id: string) => [id]),
   /**
