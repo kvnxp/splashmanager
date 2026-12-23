@@ -23,6 +23,11 @@
   --control: light-dark(#ffffff, #3a3a3c);
   --control-hover: light-dark(#f2f2f7, #48484a);
   --fill-soft: light-dark(rgba(120, 120, 128, 0.12), rgba(120, 120, 128, 0.24));
+  /* Per-engine identity colors (engine update notification cards). Each pair
+     meets 4.5:1 text / 3:1 non-text contrast on --card in both schemes. */
+  --engine-splash: light-dark(#0f766e, #59e6e0);
+  --engine-mlx-serve: light-dark(#7c3aed, #c084fc);
+  --engine-llama-cpp: light-dark(#b45309, #ff9f0a);
 }
 
 @media (prefers-color-scheme: dark) {
