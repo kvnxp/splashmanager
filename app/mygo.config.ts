@@ -15,7 +15,7 @@ export default defineConfig(async ({ command }) => {
   return {
     name: "SplashManager",
     identifier: "com.kvnxp.splashmanager",
-    version: "0.4.0",
+    version: "0.5.0",
     devUrl: `http://localhost:${port}`,
     devCommand: "bun run dev:web",
     buildCommand: "bun run build:web",

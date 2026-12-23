@@ -64,12 +64,18 @@ export function App(root: HTMLElement) {
   const sidebar = h("nav", { class: "sidebar" });
   const statusLabel = h("span", { class: "connection-label muted" }, "—");
   const updateBadge = h("span", { class: "badge ok", style: "display:none;min-width:1rem;text-align:center" }, "");
+  // The bell is always visible next to the downloads button: dimmed with
+  // no badge at zero pending (renderUpdateBadge restores full opacity
+  // when updates appear), and inert to clicks while nothing is pending.
   const updateBell = h("button", {
     class: "btn btn-ghost",
-    style: "display:none;padding:4px 6px",
-    title: "Engine updates",
-    "aria-label": "Engine updates",
-    onclick: () => { window.dispatchEvent(new CustomEvent("splash:toggle-engine-updates")); },
+    style: "padding:4px 6px;opacity:0.45",
+    title: "No engine updates pending",
+    "aria-label": "Engine updates (none pending)",
+    onclick: () => {
+      const pending = (window as any).__splashEngineUpdates?.count?.() ?? 0;
+      if (pending > 0) window.dispatchEvent(new CustomEvent("splash:toggle-engine-updates"));
+    },
   });
   updateBell.append("🔔", updateBadge);
   const content = h("main", { class: "content" });
@@ -275,8 +281,10 @@ export function App(root: HTMLElement) {
     const pending = typeof updateCtrl?.count === "function" ? updateCtrl.count() : 0;
     updateBadge.textContent = pending > 0 ? String(pending) : "";
     updateBadge.style.display = pending > 0 ? "" : "none";
-    updateBell.style.display = pending > 0 ? "" : "none";
-    updateBell.setAttribute("aria-label", `Engine updates (${pending})`);
+    // always visible: dimmed at zero pending, full opacity with badge above
+    updateBell.style.opacity = pending > 0 ? "" : "0.45";
+    updateBell.title = pending > 0 ? "Engine updates" : "No engine updates pending";
+    updateBell.setAttribute("aria-label", pending > 0 ? `Engine updates (${pending})` : "Engine updates (none pending)");
   };
   window.addEventListener("splash:engine-updates-changed", renderUpdateBadge);
 
