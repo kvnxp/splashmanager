@@ -38,8 +38,11 @@ const tok = (n: number | undefined | null) => (n != null ? `${n.toFixed(1)} tok/
 
 const PHASE_TONE: Record<string, BadgeTone> = { decode: "ok", prefill: "neutral" };
 
-// Per-request throughput, from consecutive /status samples (the poll is
-// the "second to second" clock): Δ processed tokens / Δ request age.
+// Per-request decode throughput, from consecutive /status samples (the
+// poll is the "second to second" clock): Δ generated tokens / Δ request
+// age. Prefill does NOT use this: prompt_processed advances in whole
+// 2048-token chunks (~13 s each), so Δ/Δage aliases to chunk/poll spikes
+// (2048/2 s = 1024 tok/s) — prefill rows use the engine's per-batch rate.
 const lastSample = new Map<number, { done: number; ageMs: number; rate: number }>();
 
 function requestRate(r: ActiveRequest, done: number): number | null {
@@ -55,7 +58,7 @@ function requestRate(r: ActiveRequest, done: number): number | null {
   return rate;
 }
 
-function requestRow(r: ActiveRequest) {
+function requestRow(r: ActiveRequest, prefillRate: number | null = null) {
   let done: number, total: number | null;
   if (r.phase === "prefill") { done = r.prompt_processed; total = r.prompt_tokens; }
   else if (r.phase === "decode") { done = r.generated_tokens; total = r.max_new_tokens ?? null; }
@@ -63,7 +66,11 @@ function requestRow(r: ActiveRequest) {
   const pctV = total && total > 0 ? Math.min(100, Math.round((done / total) * 100)) : null;
   const bar = h("div", { class: "progress live-progress", "aria-label": `${r.phase} progress` },
     h("div", { class: `progress-bar${pctV === null ? " indeterminate" : ""}`, style: pctV !== null ? `width:${pctV}%` : undefined }));
-  const rate = r.phase === "prefill" || r.phase === "decode" ? requestRate(r, done) : null;
+  // prefill: the engine's live per-batch rate (renewed every chunk),
+  // else this request's cumulative average; decode: sampled Δ rate.
+  const rate = r.phase === "prefill"
+    ? (prefillRate ?? (done > 0 && r.age_ms > 0 ? done / (r.age_ms / 1000) : null))
+    : r.phase === "decode" ? requestRate(r, done) : null;
   const stats = [
     rate != null ? `${rate.toFixed(1)} tok/s` : "",
     total !== null ? `${num(done)} / ${num(total)} tok · ${num(total - done)} left` : `${num(done)} tok`,
@@ -151,7 +158,9 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
   } else {
     for (const id of lastSample.keys())
       if (!(st?.active_requests ?? []).some((r) => r.id === id)) lastSample.delete(id);
-    rows.push(...(st?.active_requests ?? []).map(requestRow));
+    const cp = st?.metrics?.current_prefill_batch;
+    const prefillRate = cp && cp.tokens_per_second > 0 ? cp.tokens_per_second : null;
+    rows.push(...(st?.active_requests ?? []).map((r) => requestRow(r, prefillRate)));
     if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, st ? "no active requests" : "waiting for /status…"));
   }
   const title = h("div", { class: "live-model", style: "display:flex;justify-content:space-between;align-items:center" },

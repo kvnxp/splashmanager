@@ -153,12 +153,19 @@ export function BenchmarkView(): HTMLElement {
             progressBar(p?.step ?? 0, p && p.steps > 0 ? p.steps : null, "load progress"),
             h("span", { class: "live-stats" }, `${stageLabel(p?.stage ?? "starting")}${pctV !== null ? ` · ${pctV}%` : ""}`)));
         } else {
+          const cp = state.status?.metrics?.current_prefill_batch;
+          const prefillRate = cp && cp.tokens_per_second > 0 ? cp.tokens_per_second : null;
           for (const r of state.status?.active_requests ?? []) {
             let done: number, total: number | null;
             if (r.phase === "prefill") { done = r.prompt_processed; total = r.prompt_tokens; }
             else if (r.phase === "decode") { done = r.generated_tokens; total = r.max_new_tokens ?? null; }
             else { done = 0; total = null; }
-            const rate = r.phase === "prefill" || r.phase === "decode" ? rateOf(r, done) : null;
+            // prefill advances in 2048-token chunks: Δ/Δage would alias to
+            // chunk/poll spikes — use the engine's per-batch rate (else
+            // the cumulative average); decode keeps the sampled Δ rate.
+            const rate = r.phase === "prefill"
+              ? (prefillRate ?? (done > 0 && r.age_ms > 0 ? done / (r.age_ms / 1000) : null))
+              : r.phase === "decode" ? rateOf(r, done) : null;
             const stats = [
               rate != null ? `${rate.toFixed(1)} tok/s` : "",
               total !== null ? `${num(done)} / ${num(total)} tok` : `${num(done)} tok`,
