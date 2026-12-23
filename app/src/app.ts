@@ -9,12 +9,12 @@ window.addEventListener("unhandledrejection", (e) => {
 window.addEventListener("error", (e) => {
   Toast("error: " + ((e as ErrorEvent).message ?? "unknown"));
 });
-import { events, type EngineKind } from "./mygo";
+import { events, type DownloadJob, type EngineKind } from "./mygo";
 import { state, onStateChange } from "./state";
 import { StatusDot } from "./components/status-dot";
 import { DashboardView } from "./views/dashboard";
 import { ModelsView, openModelSettings } from "./views/models";
-import { DownloadView } from "./views/downloads";
+import { DownloadView, jobsSection, sampleJobSpeeds } from "./views/downloads";
 import { ProfilesView } from "./views/profiles";
 import { SessionsView } from "./views/sessions";
 import { BenchmarkView } from "./views/benchmark";
@@ -118,6 +118,70 @@ export function App(root: HTMLElement) {
         : []),
     );
 
+  // Titlebar downloads panel: a floating, non-modal list (newest first,
+  // jobsSection sorts) reachable from any view via the download button
+  // next to the bell. No backdrop and no focus trap — the app stays
+  // usable while it is open; it closes from the button, its ×, or Esc.
+  let downloadsPanel: HTMLElement | null = null;
+  let downloadsPanelBody: HTMLElement | null = null;
+  let downloadsOpen = false;
+  let dlLastJobs: DownloadJob[] = [];
+  const dlPanelSamples = new Map<string, { at: number; done: number; rate: number }>();
+  const downloadBadge = h("span", { class: "badge ok", style: "display:none;min-width:1rem;text-align:center" }, "");
+  const downloadBtn = h("button", {
+    class: "btn btn-ghost",
+    style: "padding:4px 6px",
+    title: "Downloads",
+    "aria-label": "Downloads",
+    "aria-expanded": "false",
+    onclick: () => toggleDownloadsPanel(),
+  });
+  {
+    const svg = icon("downloads");
+    svg.style.width = "16px";
+    svg.style.height = "16px";
+    downloadBtn.append(svg, downloadBadge);
+  }
+  function renderDownloadsPanel() {
+    if (!downloadsPanelBody) return;
+    const speeds = sampleJobSpeeds(dlPanelSamples, dlLastJobs);
+    const sec = jobsSection(dlLastJobs, speeds, false);
+    downloadsPanelBody.replaceChildren(sec ?? h("div", { class: "muted", style: "padding:8px 2px" }, "No downloads yet"));
+  }
+  function ensureDownloadsPanel(): HTMLElement {
+    if (downloadsPanel) return downloadsPanel;
+    const el = document.createElement("div");
+    el.style.cssText = "position:fixed;top:40px;right:16px;width:min(430px,94vw);max-height:min(72vh,640px);overflow-y:auto;background:var(--card,#fff);color:var(--fg,#111);border:1px solid var(--hairline);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.18);z-index:50;padding:10px 12px";
+    const closeBtn = h("button", { class: "btn btn-ghost", style: "padding:2px 8px", title: "Close", "aria-label": "Close downloads", onclick: () => closeDownloadsPanel() }, "×");
+    downloadsPanelBody = h("div", {});
+    el.append(
+      h("div", { style: "display:flex;align-items:center;justify-content:space-between;margin-bottom:2px" },
+        h("h3", { style: "margin:0" }, "Downloads"),
+        closeBtn),
+      downloadsPanelBody,
+    );
+    document.body.append(el);
+    downloadsPanel = el;
+    return el;
+  }
+  function toggleDownloadsPanel() {
+    downloadsOpen = !downloadsOpen;
+    const el = ensureDownloadsPanel();
+    el.hidden = !downloadsOpen;
+    downloadBtn.setAttribute("aria-expanded", String(downloadsOpen));
+    if (downloadsOpen) renderDownloadsPanel();
+  }
+  function closeDownloadsPanel() {
+    if (!downloadsOpen) return;
+    downloadsOpen = false;
+    if (downloadsPanel) downloadsPanel.hidden = true;
+    downloadBtn.setAttribute("aria-expanded", "false");
+    downloadBtn.focus();
+  }
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeDownloadsPanel();
+  });
+
   // downloads-center poll: badge count in the sidebar, toast when a job
   // finishes (seen map makes the toast fire once per job)
   const dlSeen = new Map<string, string>();
@@ -139,6 +203,11 @@ export function App(root: HTMLElement) {
         dlBadge.textContent = active > 0 ? String(active) : "";
         dlBadge.style.display = active > 0 ? "" : "none";
       }
+      dlLastJobs = js ?? [];
+      downloadBadge.textContent = active > 0 ? String(active) : "";
+      downloadBadge.style.display = active > 0 ? "" : "none";
+      downloadBtn.setAttribute("aria-label", active > 0 ? `Downloads (${active} active)` : "Downloads");
+      if (downloadsOpen) renderDownloadsPanel();
     }).catch(() => { /* backend busy */ });
   };
   window.setInterval(() => {
@@ -215,7 +284,7 @@ export function App(root: HTMLElement) {
   root.append(
     sidebar,
     h("div", { class: "titlebar" }, h("div", { class: "spacer" }),
-      h("div", { class: "titlebar-status" }, updateBell, statusLabel, StatusDot(state.online))),
+      h("div", { class: "titlebar-status" }, downloadBtn, updateBell, statusLabel, StatusDot(state.online))),
     content,
   );
 

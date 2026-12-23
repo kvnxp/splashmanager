@@ -73,7 +73,8 @@ function keysModal(onSaved: () => void) {
 // ---- active downloads ----
 
 // dlSpeeds keeps the previous poll's sample per job for the live speed.
-const dlSpeeds = new Map<string, { at: number; done: number; rate: number }>();
+type DlSamples = Map<string, { at: number; done: number; rate: number }>;
+const dlSpeeds: DlSamples = new Map();
 
 function jobProgress(j: DownloadJob): { done: number; total: number } {
   let done = 0, total = 0;
@@ -83,16 +84,27 @@ function jobProgress(j: DownloadJob): { done: number; total: number } {
 
 // speedOf derives tok-style speed from two consecutive polls; idle or
 // first-poll reads null.
-function speedOf(j: DownloadJob, now: number): number | null {
+function speedOf(samples: DlSamples, j: DownloadJob, now: number): number | null {
   const cur = jobProgress(j);
-  const prev = dlSpeeds.get(j.id);
-  dlSpeeds.set(j.id, { at: now, done: cur.done, rate: prev?.rate ?? 0 });
+  const prev = samples.get(j.id);
+  samples.set(j.id, { at: now, done: cur.done, rate: prev?.rate ?? 0 });
   if (!prev || cur.done <= prev.done) return null;
   const dt = (now - prev.at) / 1000;
   if (dt < 0.2) return prev.rate || null;
   const rate = (cur.done - prev.done) / dt;
-  dlSpeeds.get(j.id)!.rate = rate;
+  samples.get(j.id)!.rate = rate;
   return rate;
+}
+
+// sampleJobSpeeds samples every job into `samples` (pruning jobs that
+// vanished) and returns the per-job rates for this poll. Exported so the
+// titlebar downloads panel can show live speeds with its own samples map
+// instead of fighting the view poll over dlSpeeds.
+export function sampleJobSpeeds(samples: DlSamples, jobs: DownloadJob[], now = Date.now()): Map<string, number | null> {
+  const seen = new Map<string, number | null>();
+  for (const j of jobs) seen.set(j.id, speedOf(samples, j, now));
+  for (const id of [...samples.keys()]) if (!seen.has(id)) samples.delete(id);
+  return seen;
 }
 
 function eta(done: number, total: number, rate: number | null): string {
@@ -103,11 +115,14 @@ function eta(done: number, total: number, rate: number | null): string {
   return `${Math.round(s / 3600)}h left`;
 }
 
-// jobsSection renders the active + recent downloads list; returns null
-// when there is nothing to show.
-function jobsSection(jobs: DownloadJob[], speeds: Map<string, number | null>): HTMLElement | null {
+// jobsSection renders the active + recent downloads list, newest first;
+// returns null when there is nothing to show. `showTitle=false` drops the
+// "Downloads" heading for hosts that provide their own (the titlebar
+// floating panel in app.ts).
+export function jobsSection(jobs: DownloadJob[], speeds: Map<string, number | null>, showTitle = true): HTMLElement | null {
   if (jobs.length === 0) return null;
-  const rows = jobs.map((j) => {
+  const sorted = [...jobs].sort((a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0));
+  const rows = sorted.map((j) => {
     const { done, total } = jobProgress(j);
     const rate = speeds.get(j.id) ?? null;
     const share = total > 0 ? done / total : 0;
@@ -159,7 +174,7 @@ function jobsSection(jobs: DownloadJob[], speeds: Map<string, number | null>): H
     );
   });
   return h("div", { class: "model-list", style: "margin-bottom:12px" },
-    h("h3", { style: "margin:0 0 6px" }, "Downloads"),
+    ...(showTitle ? [h("h3", { style: "margin:0 0 6px" }, "Downloads")] : []),
     ...rows);
 }
 
@@ -366,9 +381,7 @@ export function DownloadView(): HTMLElement {
     void API.downloads().then((js) => {
       const now = Date.now();
       lastJobs = js ?? [];
-      const seen = new Map<string, number | null>();
-      for (const j of lastJobs) seen.set(j.id, speedOf(j, now));
-      for (const id of [...dlSpeeds.keys()]) if (!seen.has(id)) dlSpeeds.delete(id);
+      const seen = sampleJobSpeeds(dlSpeeds, lastJobs, now);
       speeds.clear();
       for (const [k, v] of seen) speeds.set(k, v);
       const sec = jobsSection(lastJobs, speeds);
