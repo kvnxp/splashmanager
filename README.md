@@ -90,7 +90,9 @@ Requires macOS 12 or later on Apple Silicon (the DMG is arm64-only).
 ### First run
 
 - On first run with no engine configured, the app installs the latest
-  Splash engine (from `paperniuk/splash`) automatically; MLX-serve
+  Splash engine automatically (official `incoai/splash` on M3 or
+  newer Macs, the `paperniuk/splash` M1/M2 port on older chips);
+  MLX-serve
   and llama.cpp engines install from **Settings → Engine** when you
   need them (each engine has its own install/version panel).
 - Models live in `~/splashmanager/models` by default; downloads also
@@ -145,7 +147,7 @@ Notes:
 
 - The app is a Go + TypeScript (Vite) app via
   [mygo](https://www.npmjs.com/package/mygo-cli): `mygo.config.ts`
-  defines the bundle (`com.kvnxp.splashmanager`), `version: "1.12.0"`
+  defines the bundle (`com.kvnxp.splashmanager`), `version: "1.13.0"`
   is the local-dev version placeholder (releases inject the tag
   version), and `buildCommand`/`devCommand` hard-code `bun`.
 - `start.sh` at the repo root is a gitignored local launcher (not
@@ -213,8 +215,9 @@ is added (the bundled engine binaries keep their own licenses).
 ## Credits
 
 - [paperniuk/splash](https://github.com/paperniuk/splash) — the
-  unofficial M1/M2 port of Inco's Splash this app installs by default.
-- [incoai/splash](https://github.com/incoai/splash) — upstream Splash.
+  unofficial M1/M2 port of Inco's Splash (installed on M1/M2 Macs).
+- [incoai/splash](https://github.com/incoai/splash) — upstream Splash
+  (installed on M3 and newer Macs).
 - [ddalcu/mlx-serve](https://github.com/ddalcu/mlx-serve) and
   [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) — the
   other managed engines.

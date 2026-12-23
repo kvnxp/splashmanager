@@ -28,6 +28,23 @@ export interface ActiveRequest {
 }
 
 /**
+ * AneFfn is the Neural Engine FFN-split report (schema v8 "ane_ffn"):
+ * the share of FFN rows offloaded to the ANE plus cumulative counters
+ * (ane_ms/evaluations grow while the ANE executes; reruns count GPU
+ * fallbacks). Nil when the engine does not report it.
+ */
+export interface AneFfn {
+  state: string;
+  share: number;
+  minimum_rows: number;
+  reason: string;
+  split_commands: number;
+  reruns: number;
+  ane_ms: number;
+  evaluations: number;
+}
+
+/**
  * AppUpdateInfo is the frontend's view of the update check: Latest is
  * empty when no newer release exists. Writable is false when this copy
  * cannot replace its own bundle (not in a bundle, or no write access to
@@ -282,18 +299,6 @@ export interface LiveBatch {
   tokens_per_second: number;
   input_tokens: number;
   output_tokens: number;
-}
-
-/** AneFfn is the schema-v8 "ane_ffn" report: Neural Engine FFN splitting. */
-export interface AneFfn {
-  state: string;
-  share: number;
-  minimum_rows: number;
-  reason: string;
-  split_commands: number;
-  reruns: number;
-  ane_ms: number;
-  evaluations: number;
 }
 
 /**
@@ -556,6 +561,18 @@ export interface SlotState {
   context: number;
   /** first ~120 chars, "" when idle */
   prompt_preview: string;
+}
+
+/**
+ * SplashChipInfo describes this Mac's chip and which Splash source
+ * downloads will come from (Settings → Engine).
+ */
+export interface SplashChipInfo {
+  brand: string;
+  generation: number;
+  auto_source: string;
+  source: string;
+  override: string;
 }
 
 /** SplashState is the snapshot pushed to the frontend every poll tick. */
@@ -1173,6 +1190,11 @@ export const API = {
    * Splash server URL and persists it.
    */
   setSplashBase: bind<[string], void>("API.SetSplashBase", (base: string) => [base]),
+  /**
+   * SetSplashEngineSource persists the manual Splash source override
+   * ("", "auto", "incoai" or "paperniuk") and returns the updated info.
+   */
+  setSplashEngineSource: bind<[string], SplashChipInfo>("API.SetSplashEngineSource", (source: string) => [source]),
   /** SetSplashPath configures the splash binary to run. */
   setSplashPath: bind<[string], void>("API.SetSplashPath", (path: string) => [path]),
   /**
@@ -1182,6 +1204,8 @@ export const API = {
   slots: bind<[], SlotState[]>("API.Slots", () => []),
   /** SplashBase returns the current Splash server URL. */
   splashBase: bind<[], string>("API.SplashBase", () => []),
+  /** SplashChipInfo reports the chip and the effective Splash source. */
+  splashChipInfo: bind<[], SplashChipInfo>("API.SplashChipInfo", () => []),
   /** TestPrompt sends one user message to the served model. */
   testPrompt: bind<[string], TestResult>("API.TestPrompt", (prompt: string) => [prompt]),
   /** UnloadModel stops the Splash server process (soft release first). */
