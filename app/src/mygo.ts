@@ -28,6 +28,19 @@ export interface ActiveRequest {
 }
 
 /**
+ * AppUpdateInfo is the frontend's view of the update check: Latest is
+ * empty when no newer release exists. Writable is false when this copy
+ * cannot replace its own bundle (not in a bundle, or no write access to
+ * its parent folder) — the UI then offers the release page instead.
+ */
+export interface AppUpdateInfo {
+  current: string;
+  latest: string;
+  html_url: string;
+  writable: boolean;
+}
+
+/**
  * AutoLoadResult is the load-on-demand answer: Served = proxy now,
  * Retry = the model is loading and the caller should keep waiting,
  * Reason = why it cannot be served yet.
@@ -621,6 +634,14 @@ export const API = {
    */
   addedInterfaces: bind<[], Iface[]>("API.AddedInterfaces", () => []),
   /**
+   * AppUpdateInfo reports the running version against the latest GitHub
+   * release. Latest stays empty when the release is not newer (or the
+   * check fails — the error is returned alongside).
+   */
+  appUpdateInfo: bind<[], AppUpdateInfo>("API.AppUpdateInfo", () => []),
+  /** AppVersion returns the running app's version ("" outside a bundle). */
+  appVersion: bind<[], string>("API.AppVersion", () => []),
+  /**
    * AppendBenchmarkHistory saves one test result to the history, newest first,
    * capped at benchmarkHistoryLimit entries. At zero → now.
    */
@@ -783,6 +804,15 @@ export const API = {
   getOverride: bind<[string], Override>("API.GetOverride", (modelID: string) => [modelID]),
   /** GetState returns the latest polled snapshot (no network call). */
   getState: bind<[], SplashState>("API.GetState", () => []),
+  /**
+   * InstallAppUpdate starts the in-place update in the background
+   * (progress in the Logs "updates" filter). It errors synchronously
+   * when this copy cannot replace itself; the UI offers the release
+   * page in that case (AppUpdateInfo.Writable). On success this app
+   * quits (front exit: the engine/router keep serving) and a detached
+   * helper swaps the bundle and reopens the updated app.
+   */
+  installAppUpdate: bind<[], void>("API.InstallAppUpdate", () => []),
   /**
    * InstallEngineFromArchive installs a local release archive and makes it
    * current.
@@ -959,6 +989,11 @@ export const API = {
   /** OpenURL opens a URL in the system browser (gated-model links). */
   openURL: bind<[string], void>("API.OpenURL", (url: string) => [url]),
   /**
+   * PauseDownload pauses a queued or running download (partials stay for
+   * a later resume).
+   */
+  pauseDownload: bind<[string], void>("API.PauseDownload", (id: string) => [id]),
+  /**
    * PickFolder opens the native folder picker and returns the path ("" when
    * canceled).
    */
@@ -1026,6 +1061,11 @@ export const API = {
   residentModels: bind<[], string[]>("API.ResidentModels", () => []),
   /** RestoreSlot loads a saved session into slot id (replacing its state). */
   restoreSlot: bind<[number, string], void>("API.RestoreSlot", (slot: number, name: string) => [slot, name]),
+  /**
+   * ResumeDownload requeues a paused download (completed files skip,
+   * partials continue via Range).
+   */
+  resumeDownload: bind<[string], void>("API.ResumeDownload", (id: string) => [id]),
   /**
    * RetryDownload requeues a failed or cancelled download (completed files
    * skip).

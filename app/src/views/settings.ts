@@ -212,6 +212,68 @@ async function engineSection() {
     portRow
   );
 
+  // Per-engine update controls: automatic notification checks +
+  // notifications toggles (launch options, default on, saved
+  // immediately) and a manual recheck — the engine mirror of the App
+  // updates card in Settings → General. These gate the frontend
+  // card/bell checks in app.ts; the Splash backend "Auto-update"
+  // startup check (Go) below is separate and untouched.
+  const engineUpdateControls = async (kind: string, withHeader: boolean) => {
+    const opts = (await API.launchOptions().catch(() => ({}))) as Record<string, string>;
+    const checksToggle = h("input", { class: "switch", type: "checkbox", "aria-label": `Check for ${kind} updates automatically` }) as HTMLInputElement;
+    checksToggle.checked = opts[`engine_update_checks_${kind}`] !== "off";
+    const notifyToggle = h("input", { class: "switch", type: "checkbox", "aria-label": `Show ${kind} update notifications` }) as HTMLInputElement;
+    notifyToggle.checked = opts[`engine_update_notifications_${kind}`] !== "off";
+    const saveKindOpt = async (key: string, on: boolean, label: string) => {
+      try {
+        const cur = (await API.launchOptions().catch(() => ({}))) as Record<string, string>;
+        await API.saveLaunchOptions({ ...cur, [key]: on ? "on" : "off" });
+        window.dispatchEvent(new CustomEvent("splash:engine-update-settings-changed", { detail: { kind } }));
+        Toast(`${label} ${on ? "on" : "off"}`);
+      } catch (e) { alert(String(e)); }
+    };
+    checksToggle.onchange = () => { void saveKindOpt(`engine_update_checks_${kind}`, checksToggle.checked, "Automatic update checks"); };
+    notifyToggle.onchange = () => { void saveKindOpt(`engine_update_notifications_${kind}`, notifyToggle.checked, "Update notifications"); };
+
+    const recheckDesc = h("div", { class: "setting-desc" }, "Ask the release source for the latest version.");
+    const recheckBtn = h("button", {
+      class: "btn",
+      onclick: async () => {
+        recheckBtn.disabled = true;
+        recheckDesc.textContent = "Checking…";
+        try {
+          const latest = kind === "llama-cpp"
+            ? await API.latestLlamaCppVersion().catch(() => "")
+            : await API.latestEngineVersionFor(kind as EngineKind).catch(() => "");
+          const versions = await API.installedEnginesFor(kind as EngineKind).catch(() => [] as InstalledEngine[]);
+          const current = versions.find((e) => e.current)?.version ?? "";
+          if (!latest) {
+            recheckDesc.textContent = "Couldn't reach the release source. Try again later.";
+          } else if (current === latest) {
+            recheckDesc.textContent = `Up to date (${latest} installed).`;
+          } else {
+            recheckDesc.textContent = `${latest} available — you're on ${current || "none"}. See the notifications bell 🔔.`;
+            window.dispatchEvent(new CustomEvent("splash:recheck-engine-update", { detail: { kind } }));
+          }
+        } finally {
+          recheckBtn.disabled = false;
+        }
+      },
+    }, "Recheck for updates") as HTMLButtonElement;
+    const recheckRow = h("div", { class: "setting-row" },
+      h("div", { class: "setting-text" },
+        h("div", { class: "setting-title" }, "Recheck for updates"),
+        recheckDesc));
+    recheckRow.append(recheckBtn);
+
+    return [
+      ...(withHeader ? [h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "UPDATES")] : []),
+      settingRow("Automatic checks", "Check the release source for a new version at startup and every few minutes, and show a notifications card. Recheck below always works, even with this off.", [checksToggle]),
+      settingRow("Update notifications", "Show the card in the notifications panel (and count it on the bell 🔔) when a new version is waiting. Off hides the card; a manual recheck still reports here.", [notifyToggle]),
+      recheckRow,
+    ];
+  };
+
   // --- Splash card (everything: current engine, version selector, updates, installed) ---
   const splashCard = h("div", { class: "settings-card", style: "margin-bottom:0.75rem" });
   const renderSplash = async () => {
@@ -235,6 +297,7 @@ async function engineSection() {
         Toast(on ? "Engine auto-update enabled" : "Engine auto-update disabled");
       } catch (e) { alert(String(e)); }
     };
+    const updRows = await engineUpdateControls(kind, false);
 
     const select = h("select", { class: "select" }) as HTMLSelectElement;
     for (const e of versions) {
@@ -322,6 +385,7 @@ async function engineSection() {
         settingRow("Install from archive", "Pick a local splash-<version>-arm64-macos26.tar.gz release archive.", browseBtn),
         ...(installStatus ? [installStatusRow(installStatus, progressSplash, () => void renderSplash(), kind)] : []),
         settingRow("Auto-update", "Check for a new Splash engine on startup and install it automatically. You will be notified when a new version is available.", [autoUpdateToggle]),
+        ...updRows,
         h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED ENGINES"),
         ...enginesRows,
       );
@@ -354,6 +418,7 @@ async function engineSection() {
         [offline ? Badge("offline", "warn") : Badge(`Splash ${latest}`, "ok"), downloadBtn]),
       settingRow("Install from archive", "Pick a local splash-<version>-arm64-macos26.tar.gz release archive.", browseBtn),
       settingRow("Auto-update", "Check for a new Splash engine on startup and install it automatically. You will be notified when a new version is available.", [autoUpdateToggle]),
+      ...updRows,
       ...(installStatus ? [installStatusRow(installStatus, progressSplash, () => void renderSplash(), kind)] : []),
       // installed engines
       h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "INSTALLED ENGINES"),
@@ -486,6 +551,7 @@ async function engineSection() {
         }
       } catch (e) { alert(String(e)); }
     } }, "Browse…");
+    const updRows = await engineUpdateControls(kind, true);
 
     mlxCard.replaceChildren(
       h("div", { class: "sidebar-section", style: "padding-left:0" }, "MLX-SERVE"),
@@ -515,6 +581,7 @@ async function engineSection() {
           ]
         : []),
       ...(status ? [installStatusRow(status, progressMlx, () => void renderMLX(), kind)] : []),
+      ...updRows,
     );
   };
   void renderMLX();
@@ -687,6 +754,7 @@ async function engineSection() {
         }
       } catch (e) { alert(String(e)); }
     } }, "Browse…");
+    const updRows = await engineUpdateControls(kind, true);
     lcppCard.replaceChildren(
       h("div", { class: "sidebar-section", style: "padding-left:0" }, "LLAMA.CPP"),
       settingRow("Engine", "llama-server (llama.cpp): loads GGUF models at startup with its own OpenAI surface. Reads the context from the model's native window (gpt-oss: 131072).", [busy ? cancel : install, browse]),
@@ -743,6 +811,7 @@ async function engineSection() {
           ]
         : []),
       ...(status ? [installStatusRow(status, progress, () => void renderLcpp(), kind)] : []),
+      ...updRows,
     );
     if (busy) setTimeout(() => { void renderLcpp(); }, 1500);
   };
@@ -1017,6 +1086,73 @@ async function generalSection() {
     );
   });
 
+  // --- App updates card (self-update checks + notifications + recheck) ---
+  // Both toggles default on (anything but a persisted "off") and save
+  // immediately, like the engine Allow-downloads switch.
+  const updateChecksToggle = h("input", { class: "switch", type: "checkbox", "aria-label": "Check for app updates automatically" }) as HTMLInputElement;
+  updateChecksToggle.checked = saved.app_update_checks !== "off";
+  const updateNotifyToggle = h("input", { class: "switch", type: "checkbox", "aria-label": "Show app update notifications" }) as HTMLInputElement;
+  updateNotifyToggle.checked = saved.app_update_notifications !== "off";
+  const saveUpdateOpt = async (key: string, on: boolean, label: string) => {
+    saved[key] = on ? "on" : "off";
+    try {
+      await API.saveLaunchOptions({ ...saved });
+      window.dispatchEvent(new CustomEvent("splash:app-update-settings-changed"));
+      Toast(`${label} ${on ? "on" : "off"}`);
+    } catch (e) { alert(String(e)); }
+  };
+  updateChecksToggle.onchange = () => { void saveUpdateOpt("app_update_checks", updateChecksToggle.checked, "Automatic update checks"); };
+  updateNotifyToggle.onchange = () => { void saveUpdateOpt("app_update_notifications", updateNotifyToggle.checked, "Update notifications"); };
+  // The section Save below replaces the whole options map — register
+  // both toggles so a form save preserves them instead of wiping the keys.
+  readControls.push(
+    { key: "app_update_checks", kind: "toggle", read: () => (updateChecksToggle.checked ? "on" : "off") },
+    { key: "app_update_notifications", kind: "toggle", read: () => (updateNotifyToggle.checked ? "on" : "off") },
+  );
+
+  const recheckDesc = h("div", { class: "setting-desc" }, "Ask GitHub for the latest SplashManager release.");
+  const recheckBtn = h("button", {
+    class: "btn",
+    onclick: async () => {
+      recheckBtn.disabled = true;
+      recheckDesc.textContent = "Checking GitHub…";
+      try {
+        const info = await API.appUpdateInfo();
+        const current = info.current || "unknown";
+        if (info.latest) {
+          recheckDesc.textContent = `SplashManager ${info.latest} is available — you're on ${current}. See the notifications bell 🔔.`;
+          window.dispatchEvent(new CustomEvent("splash:recheck-app-update"));
+        } else {
+          recheckDesc.textContent = `You're up to date (SplashManager ${current}).`;
+        }
+      } catch {
+        recheckDesc.textContent = "Couldn't check for updates (offline?). Try again later.";
+      } finally {
+        recheckBtn.disabled = false;
+      }
+    },
+  }, "Recheck for updates") as HTMLButtonElement;
+  void API.appVersion().then((v) => {
+    if (v) recheckDesc.textContent = `Current version: ${v}. Ask GitHub for the latest release.`;
+  }).catch(() => { /* keep the generic hint */ });
+
+  const updateRow = (title: string, desc: string | HTMLElement, control: HTMLElement) => {
+    const row = h("div", { class: "setting-row" },
+      h("div", { class: "setting-text" },
+        h("div", { class: "setting-title" }, title),
+        typeof desc === "string" ? h("div", { class: "setting-desc" }, desc) : desc));
+    row.append(control);
+    return row;
+  };
+  const updatesCard = h("div", { class: "settings-group" },
+    h("div", { class: "sidebar-section", style: "padding-left:0" }, "APP UPDATES"),
+    h("div", { class: "settings-card" },
+      updateRow("Automatic checks", "Check GitHub for a newer SplashManager at startup and every few minutes. Recheck below always works, even with this off.", updateChecksToggle),
+      updateRow("Update notifications", "Show the update card in the notifications panel (and count it on the bell 🔔) when a new version is waiting. Off hides the card; a manual recheck still reports here.", updateNotifyToggle),
+      updateRow("Recheck for updates", recheckDesc, recheckBtn),
+    ),
+  );
+
   const save = h("button", { class: "btn btn-primary", onclick: async () => {
     const out: Record<string, string> = {};
     for (const c of readControls) {
@@ -1041,6 +1177,7 @@ async function generalSection() {
   return h("div", { class: "settings-section" },
     h("p", { class: "muted" }, "Machine-wide launch flags applied to the Splash server when a model loads. Per-model flags live in the model modal."),
     ...cards,
+    updatesCard,
     h("div", { class: "settings-foot" }, restore, save),
   );
 }

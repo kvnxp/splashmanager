@@ -8,7 +8,7 @@ an untagged push to `main`.
 
 ```
 dev (development) ——merge——▶ main ——tag vX.Y.Z——▶ Release page
-                                          (.dmg + SHA256SUMS + notes)
+                              (.dmg + .zip + SHA256SUMS + notes)
 ```
 
 - Develop on `dev` (push + CI there). `main` only receives merges.
@@ -37,11 +37,17 @@ dev (development) ——merge——▶ main ——tag vX.Y.Z——▶ Release pa
      (working tree only, never committed back),
    - runs `bun run build` (`mygo build`: `build:web` first, then the
      Go compile and DMG),
-   - writes `SHA256SUMS` for the DMG,
-   - publishes the GitHub Release with the DMG + `SHA256SUMS` and the
-     notes from step 3.
+   - zips the built `.app`
+     (`splashmanager-<version>-arm64.zip`, via `ditto`) — the asset
+     the in-app self-updater downloads, verifies and swaps in place,
+   - writes `SHA256SUMS` for the DMG and the zip,
+   - publishes the GitHub Release with the DMG + zip + `SHA256SUMS`
+     and the notes from step 3.
 6. Verify on the Releases page: assets present, notes correct.
-   Download the DMG, install, and launch the app once.
+   Download the DMG, install, and launch the app once. Also confirm
+   the `.zip` asset is attached — releases without it (pre-1.0.0)
+   can't self-update in place; older copies fall back to the
+   release page.
 
 ## Versioning
 

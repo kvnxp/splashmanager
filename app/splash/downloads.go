@@ -718,6 +718,24 @@ func (a API) CancelDownload(id string) error {
 	return a.svc.dlm.CancelDownload(id)
 }
 
+// PauseDownload pauses a queued or running download (partials stay for
+// a later resume).
+func (a API) PauseDownload(id string) error {
+	if a.svc.dlm == nil {
+		return fmt.Errorf("download manager not started")
+	}
+	return a.svc.dlm.PauseDownload(id)
+}
+
+// ResumeDownload requeues a paused download (completed files skip,
+// partials continue via Range).
+func (a API) ResumeDownload(id string) error {
+	if a.svc.dlm == nil {
+		return fmt.Errorf("download manager not started")
+	}
+	return a.svc.dlm.ResumeDownload(id)
+}
+
 // RetryDownload requeues a failed or cancelled download (completed files
 // skip).
 func (a API) RetryDownload(id string) error {
