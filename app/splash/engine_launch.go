@@ -56,10 +56,8 @@ func launchEngine(kind EngineKind, binPath, modelID, modelPath, format string, o
 		if d := stringDefault(overrideFlags[store.OverrideDraftPath], launchOpts[store.OverrideDraftPath]); d != "" && pathExists(d) && draftKind(d) != "dspark" {
 			draft = d
 		}
-		fatal, warn := glimmerPreflight(modelPath, draft)
-		if fatal != "" {
-			return EngineLaunch{}, fmt.Errorf("%s", fatal)
-		}
+		// Warning only — never block the engine's own load attempt.
+		warn := glimmerPreflight(modelPath, draft)
 		args := buildServeArgs(modelID, modelPath, overrideFlags, launchOpts, port, persistentCacheTakesValue(bin, launchArgs))
 		args = append(launchArgs, args...)
 		launch := EngineLaunch{Kind: kind, Bin: bin, Args: args}

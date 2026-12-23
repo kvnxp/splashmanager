@@ -32,20 +32,21 @@ const (
 )
 
 func TestGlimmerPreflight(t *testing.T) {
+	// wantWarnText is a substring the warning must carry; "" means no
+	// warning. The preflight never rejects: every case still launches.
 	cases := []struct {
-		name      string
-		target    string
-		draft     string // "" = no draft attached
-		wantFatal bool
-		wantWarn  bool
+		name         string
+		target       string
+		draft        string // "" = no draft attached
+		wantWarnText string
 	}{
 		{name: "non-glimmer affine passes", target: otherAffine, draft: draftAffine},
 		{name: "glimmer bf16 passes", target: glimmerBF16, draft: draftAffine},
 		{name: "fractional pair passes", target: glimmerFractional, draft: draftFractional},
-		{name: "affine pair is fatal", target: glimmerAffine, draft: draftAffine, wantFatal: true},
-		{name: "fractional target + affine draft is fatal", target: glimmerFractional, draft: draftAffine, wantFatal: true},
-		{name: "affine target without draft warns", target: glimmerAffine, wantWarn: true},
-		{name: "affine target + fractional draft warns", target: glimmerAffine, draft: draftFractional, wantWarn: true},
+		{name: "affine pair warns", target: glimmerAffine, draft: draftAffine, wantWarnText: "fractional_q4"},
+		{name: "fractional target + affine draft warns", target: glimmerFractional, draft: draftAffine, wantWarnText: "fractional_q4"},
+		{name: "affine target without draft warns", target: glimmerAffine, wantWarnText: "text-only"},
+		{name: "affine target + fractional draft warns", target: glimmerAffine, draft: draftFractional, wantWarnText: "text-only"},
 		{name: "fractional target without draft passes", target: glimmerFractional},
 		{name: "missing configs pass", target: "", draft: ""},
 	}
@@ -57,25 +58,13 @@ func TestGlimmerPreflight(t *testing.T) {
 			if tc.draft != "" {
 				draft = writeModelConfig(t, filepath.Join(root, "draft"), tc.draft)
 			}
-			fatal, warn := glimmerPreflight(target, draft)
-			if tc.wantFatal {
-				if fatal == "" || !strings.Contains(fatal, "fractional_q4") {
-					t.Fatalf("fatal = %q, want a fractional_q4 explanation", fatal)
-				}
+			warn := glimmerPreflight(target, draft)
+			if tc.wantWarnText == "" {
 				if warn != "" {
-					t.Fatalf("warn = %q, want empty alongside fatal", warn)
+					t.Fatalf("warn = %q, want none", warn)
 				}
-				return
-			}
-			if fatal != "" {
-				t.Fatalf("fatal = %q, want none", fatal)
-			}
-			if tc.wantWarn {
-				if warn == "" || !strings.Contains(warn, "text-only") {
-					t.Fatalf("warn = %q, want a text-only warning", warn)
-				}
-			} else if warn != "" {
-				t.Fatalf("warn = %q, want none", warn)
+			} else if !strings.Contains(warn, tc.wantWarnText) {
+				t.Fatalf("warn = %q, want it to mention %q", warn, tc.wantWarnText)
 			}
 		})
 	}
@@ -107,14 +96,22 @@ func TestLaunchEngineSplashGlimmerPreflight(t *testing.T) {
 	draft := writeModelConfig(t, filepath.Join(root, "draft"), draftAffine)
 	bin := fakeSplashRuntime(t)
 
-	// the affine pair is rejected before the engine launches
+	// the affine pair still launches: warning only, and the plan keeps
+	// the draft so the engine gets its own attempt
 	ovr := map[string]any{store.OverrideDraftPath: draft}
-	if _, err := launchEngine(EngineSplash, bin, "m", target, "mlx", ovr, nil, 8000, false); err == nil || !strings.Contains(err.Error(), "fractional_q4") {
-		t.Fatalf("affine pair err = %v, want fractional_q4 rejection", err)
+	plan, err := launchEngine(EngineSplash, bin, "m", target, "mlx", ovr, nil, 8000, false)
+	if err != nil {
+		t.Fatalf("affine pair must not be blocked: %v", err)
+	}
+	if len(plan.Warnings) != 1 || !strings.Contains(plan.Warnings[0], "fractional_q4") {
+		t.Fatalf("warnings = %v, want one fractional_q4 warning", plan.Warnings)
+	}
+	if joined := strings.Join(plan.Args, " "); !strings.Contains(joined, "--draft-model") || !strings.Contains(joined, draft) {
+		t.Fatalf("plan lost the draft flag: %q", joined)
 	}
 
 	// without the draft the load proceeds with the text-only warning attached
-	plan, err := launchEngine(EngineSplash, bin, "m", target, "mlx", nil, nil, 8000, false)
+	plan, err = launchEngine(EngineSplash, bin, "m", target, "mlx", nil, nil, 8000, false)
 	if err != nil {
 		t.Fatalf("affine target without draft: %v", err)
 	}

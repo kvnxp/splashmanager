@@ -15,7 +15,8 @@ import (
 // ("only Muse Glimmer's fractional_q4 draft loads quantized weights",
 // "vision tensor shape mismatch"). glimmerPreflight detects the pair from
 // the config.json quantization modes before launch and explains it in
-// SplashManager terms instead.
+// SplashManager terms — as a warning only: it never blocks the engine's
+// own load attempt, whose prepare result stays the authority.
 
 // fractionalQ4Mode is the quantization mode of Meta's packed Glimmer
 // checkpoints (group_size 256).
@@ -52,25 +53,25 @@ func modelQuantization(dir string) (modelType, mode string) {
 }
 
 // glimmerPreflight checks a Muse Glimmer load against the Splash engine's
-// fractional_q4-only Glimmer support. It returns a fatal message (do not
-// launch — the engine would reject the pair in prepare) or a non-fatal
-// warning (the load proceeds but degraded), never both. Non-Glimmer and
-// unquantized targets, and unreadable configs, pass silently: the engine
-// stays the judge of anything we cannot read.
-func glimmerPreflight(modelPath, draftPath string) (fatal, warn string) {
+// fractional_q4-only Glimmer support and returns a warning to log before
+// launch ("" when nothing looks off). It NEVER rejects the launch:
+// SplashManager must not block the engine from trying — the engine's own
+// prepare result decides. Non-Glimmer and unquantized targets, and
+// unreadable configs, pass silently.
+func glimmerPreflight(modelPath, draftPath string) string {
 	modelType, targetMode := modelQuantization(modelPath)
 	if modelType != "muse_glimmer" || targetMode == "" {
-		return "", ""
+		return ""
 	}
 	if draftPath != "" {
 		if _, draftMode := modelQuantization(draftPath); draftMode != "" && draftMode != fractionalQ4Mode {
-			return fmt.Sprintf("Splash engine cannot load this Glimmer pair: target quantization %q with a %q draft. The Splash engine only loads Muse Glimmer fractional_q4 checkpoints (Meta's packed format) — with quantized weights only a fractional_q4 draft works. This MLX affine repack pair is made for oMLX: remove the draft to serve it text-only (the vision tower will be skipped), use Meta's fractional_q4 Glimmer and draft, or run the pair in oMLX.",
-				targetMode, draftMode), ""
+			return fmt.Sprintf("Glimmer pair may be rejected by the Splash engine in prepare: target quantization %q with a %q draft (only a fractional_q4 draft loads quantized Glimmer weights). Attempting the load anyway; if prepare fails, remove the draft to serve text-only, use Meta's fractional_q4 Glimmer and draft, or run the pair in oMLX.",
+				targetMode, draftMode)
 		}
 	}
 	if targetMode != fractionalQ4Mode {
-		return "", fmt.Sprintf("Glimmer target uses %q quantization, not fractional_q4: the Splash engine will serve it text-only (its vision tower layout does not match the fractional_q4 expectation).",
+		return fmt.Sprintf("Glimmer target uses %q quantization, not fractional_q4: the Splash engine will serve it text-only (its vision tower layout does not match the fractional_q4 expectation).",
 			targetMode)
 	}
-	return "", ""
+	return ""
 }
