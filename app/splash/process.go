@@ -70,12 +70,12 @@ type ProcessManager struct {
 	pendOvr      map[string]any // per-model flags of the pending load
 	pendGL       map[string]string
 	pendPort     int
-	stopSeq         int             // bumped by stop(); guards the fallback handoff
-	warmGen         int             // bumped by startChain(); ties the stall watch to one attempt
-	warmStall       *warmStallState // the running attempt's warmup-stall watch
-	stallRetries    int             // warmup-stall retries of the current load (reset on a fresh load)
-	offlineTicks    int             // consecutive poll ticks the ready engine did not answer
-	residents       map[string]int64 // mlx-serve resident model IDs → last-used Unix milli
+	stopSeq      int              // bumped by stop(); guards the fallback handoff
+	warmGen      int              // bumped by startChain(); ties the stall watch to one attempt
+	warmStall    *warmStallState  // the running attempt's warmup-stall watch
+	stallRetries int              // warmup-stall retries of the current load (reset on a fresh load)
+	offlineTicks int              // consecutive poll ticks the ready engine did not answer
+	residents    map[string]int64 // mlx-serve resident model IDs → last-used Unix milli
 }
 
 // LoadProgress is the engine load's progress, parsed from its log lines.
@@ -426,7 +426,7 @@ var warmStallRetryDelay = 2 * time.Second
 type warmStallState struct {
 	gen      int
 	modelID  string
-	lastStep int       // warmN at the last observed change
+	lastStep int // warmN at the last observed change
 	lastMove time.Time
 	kill     bool          // the watch killed the attempt: run() must not restart it
 	done     chan struct{} // closed when the watch stops (retry fired, or superseded)
@@ -905,7 +905,7 @@ func (p *ProcessManager) loadFailed(modelID string, detail string) {
 		p.mu.Lock()
 		if p.loadID == modelID {
 			p.status = "failed"
-			p.lastErr = "all engines failed for " + modelID + " — " + strings.Join(p.tried, "; ")
+			p.lastErr = p.failureMessageLocked(modelID)
 		}
 		p.mu.Unlock()
 		p.logf("all engines failed for %s — %s", modelID, p.triedSnapshot())
@@ -986,9 +986,8 @@ func (p *ProcessManager) fallbackAfterFailure() {
 	if remaining == 0 {
 		p.mu.Lock()
 		p.tried = append(p.tried, string(cur)+": failed to stay up")
-		summary := strings.Join(p.tried, "; ")
 		p.status = "failed"
-		p.lastErr = "all engines failed for " + modelID + " — " + summary
+		p.lastErr = p.failureMessageLocked(modelID)
 		p.mu.Unlock()
 		p.logf("no other engine to fall back to — %s exhausted", cur)
 		return
@@ -1008,6 +1007,7 @@ func (p *ProcessManager) fallbackAfterFailure() {
 		if !p.startChain() {
 			p.mu.Lock()
 			p.status = "failed"
+			p.lastErr = p.failureMessageLocked(modelID)
 			p.mu.Unlock()
 			p.logf("all engines failed for %s — %s", modelID, p.triedSnapshot())
 		}
@@ -1019,6 +1019,39 @@ func (p *ProcessManager) triedSnapshot() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return strings.Join(p.tried, "; ")
+}
+
+// failureMessageLocked renders the terminal load failure for lastErr: the
+// all-engines summary plus the last engine output lines (run() keeps them
+// in lastErr until this point), so the UI's load-error modal shows what
+// the engine actually said instead of only the generic summary. mu held.
+func (p *ProcessManager) failureMessageLocked(modelID string) string {
+	msg := "all engines failed for " + modelID + " — " + strings.Join(p.tried, "; ")
+	prev := strings.TrimSpace(p.lastErr)
+	if prev == "" || strings.HasPrefix(prev, "all engines failed") {
+		return msg
+	}
+	if tail := lastLines(prev, 8); tail != "" {
+		return msg + "\n\n" + tail
+	}
+	return msg
+}
+
+// lastLines returns the last n non-empty lines of out, skipping shell
+// command echoes ("$ ...").
+func lastLines(out string, n int) string {
+	var lines []string
+	for _, l := range strings.Split(out, "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" || strings.HasPrefix(l, "$ ") {
+			continue
+		}
+		lines = append(lines, l)
+	}
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // UnloadModel stops the server, trying the soft path first

@@ -753,6 +753,57 @@ func TestForgetModelClearsStaleLoad(t *testing.T) {
 	}
 }
 
+func TestFailureMessageKeepsEngineTail(t *testing.T) {
+	p := &ProcessManager{
+		tried:   []string{"splash: failed to stay up"},
+		lastErr: "serves text only: vision tensor shape mismatch: x\n$ python launcher.py serve --model m\nerror: cannot prepare /m: only fractional_q4 draft loads quantized weights\n",
+	}
+	p.mu.Lock()
+	msg := p.failureMessageLocked("m")
+	p.mu.Unlock()
+	if !strings.Contains(msg, "all engines failed for m") || !strings.Contains(msg, "error: cannot prepare /m") {
+		t.Fatalf("failure message lost the engine lines: %q", msg)
+	}
+	if strings.Contains(msg, "$ python") {
+		t.Fatalf("command echo leaked into the failure message: %q", msg)
+	}
+
+	// no engine tail -> bare summary, no dangling separator
+	p2 := &ProcessManager{tried: []string{"splash: failed to stay up"}}
+	p2.mu.Lock()
+	msg2 := p2.failureMessageLocked("m")
+	p2.mu.Unlock()
+	if want := "all engines failed for m — splash: failed to stay up"; msg2 != want {
+		t.Fatalf("no-tail message = %q, want %q", msg2, want)
+	}
+
+	// the tail keeps only the last n lines
+	got := lastLines("l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10", 8)
+	lines := strings.Split(got, "\n")
+	if len(lines) != 8 || lines[0] != "l3" || lines[7] != "l10" {
+		t.Fatalf("lastLines cap = %q", got)
+	}
+}
+
+func TestFallbackAfterFailureKeepsEngineTail(t *testing.T) {
+	p := &ProcessManager{
+		status:  "failed",
+		loadID:  "m",
+		curKind: EngineSplash,
+		lastErr: "serves text only: vision tensor shape mismatch: x\nerror: cannot prepare /m: only fractional_q4 draft loads quantized weights",
+	}
+	p.fallbackAfterFailure()
+	p.mu.Lock()
+	msg, status := p.lastErr, p.status
+	p.mu.Unlock()
+	if status != "failed" {
+		t.Fatalf("status = %q, want failed", status)
+	}
+	if !strings.Contains(msg, "all engines failed for m") || !strings.Contains(msg, "fractional_q4 draft loads quantized weights") {
+		t.Fatalf("terminal failure lost the engine error lines: %q", msg)
+	}
+}
+
 func TestLoadFailedPreservesErrorThroughStop(t *testing.T) {
 	p := &ProcessManager{status: "starting", loadID: "m1"}
 	p.chain = nil
