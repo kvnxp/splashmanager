@@ -14,7 +14,7 @@ import { state, onStateChange } from "./state";
 import { StatusDot } from "./components/status-dot";
 import { DashboardView } from "./views/dashboard";
 import { ModelsView, openModelSettings } from "./views/models";
-import { DownloadView, jobsSection, sampleJobSpeeds } from "./views/downloads";
+import { DownloadView, engineInstallsSection, jobsSection, sampleJobSpeeds, type EngineInstallView } from "./views/downloads";
 import { ProfilesView } from "./views/profiles";
 import { SessionsView } from "./views/sessions";
 import { BenchmarkView } from "./views/benchmark";
@@ -132,6 +132,9 @@ export function App(root: HTMLElement) {
   let downloadsPanelBody: HTMLElement | null = null;
   let downloadsOpen = false;
   let dlLastJobs: DownloadJob[] = [];
+  let dlLastInstalls: EngineInstallView[] = [];
+  const DOWNLOAD_KINDS: [EngineKind, string][] = [["splash", "Splash"], ["mlx-serve", "mlx-serve"], ["llama-cpp", "llama.cpp"]];
+  const ENGINE_BUSY = /^(starting|downloading|installing)/;
   const dlPanelSamples = new Map<string, { at: number; done: number; rate: number }>();
   const downloadBadge = h("span", { class: "badge ok", style: "display:none;min-width:1rem;text-align:center" }, "");
   const downloadBtn = h("button", {
@@ -151,8 +154,11 @@ export function App(root: HTMLElement) {
   function renderDownloadsPanel() {
     if (!downloadsPanelBody) return;
     const speeds = sampleJobSpeeds(dlPanelSamples, dlLastJobs);
-    const sec = jobsSection(dlLastJobs, speeds, false);
-    downloadsPanelBody.replaceChildren(sec ?? h("div", { class: "muted", style: "padding:8px 2px" }, "No downloads yet"));
+    const parts = [
+      engineInstallsSection(dlLastInstalls),
+      jobsSection(dlLastJobs, speeds, false),
+    ].filter((x): x is HTMLElement => x !== null);
+    downloadsPanelBody.replaceChildren(...(parts.length ? parts : [h("div", { class: "muted", style: "padding:8px 2px" }, "No downloads yet")]));
   }
   function ensureDownloadsPanel(): HTMLElement {
     if (downloadsPanel) return downloadsPanel;
@@ -192,10 +198,20 @@ export function App(root: HTMLElement) {
   // finishes (seen map makes the toast fire once per job)
   const dlSeen = new Map<string, string>();
   const pollDownloads = () => {
-    void API.downloads().then((js) => {
+    void (async () => {
+      const [js, installs] = await Promise.all([
+        API.downloads().catch(() => null),
+        Promise.all(DOWNLOAD_KINDS.map(async ([kind, label]): Promise<EngineInstallView> => ({
+          kind,
+          label,
+          status: await API.engineInstallStatusFor(kind).catch(() => ""),
+          progress: await API.engineInstallProgressFor(kind).catch(() => 0),
+        }))),
+      ]);
+      if (!js) return; // backend busy — keep the last known state
       let active = 0;
       const now = new Map<string, string>();
-      for (const j of js ?? []) {
+      for (const j of js) {
         now.set(j.id, j.status);
         if (j.status === "downloading" || j.status === "queued") active++;
         const prev = dlSeen.get(j.id);
@@ -205,16 +221,20 @@ export function App(root: HTMLElement) {
       }
       dlSeen.clear();
       for (const [k, v] of now) dlSeen.set(k, v);
+      dlLastJobs = js;
+      dlLastInstalls = installs;
+      // the badge counts every active transfer: model downloads plus
+      // busy engine installs
+      const totalActive = active + installs.filter((i) => ENGINE_BUSY.test(i.status)).length;
       if (dlBadge) {
-        dlBadge.textContent = active > 0 ? String(active) : "";
-        dlBadge.style.display = active > 0 ? "" : "none";
+        dlBadge.textContent = totalActive > 0 ? String(totalActive) : "";
+        dlBadge.style.display = totalActive > 0 ? "" : "none";
       }
-      dlLastJobs = js ?? [];
-      downloadBadge.textContent = active > 0 ? String(active) : "";
-      downloadBadge.style.display = active > 0 ? "" : "none";
-      downloadBtn.setAttribute("aria-label", active > 0 ? `Downloads (${active} active)` : "Downloads");
+      downloadBadge.textContent = totalActive > 0 ? String(totalActive) : "";
+      downloadBadge.style.display = totalActive > 0 ? "" : "none";
+      downloadBtn.setAttribute("aria-label", totalActive > 0 ? `Downloads (${totalActive} active)` : "Downloads");
       if (downloadsOpen) renderDownloadsPanel();
-    }).catch(() => { /* backend busy */ });
+    })().catch(() => { /* backend busy */ });
   };
   window.setInterval(() => {
     if (!document.body.isConnected) return;
