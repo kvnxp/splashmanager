@@ -2,7 +2,7 @@ import { h } from "../ui";
 import { Modal, openModal } from "../components/modal";
 import { Toast } from "../components/toast";
 import { API } from "../mygo";
-import type { DownloadFile, DownloadJob, Folder, ModelEntry, ProviderFile, ProviderList } from "../mygo";
+import type { DownloadFile, DownloadJob, EngineKind, Folder, ModelEntry, ProviderFile, ProviderList } from "../mygo";
 import { bytes, num, pct } from "../format";
 import { Badge } from "../components/badge";
 import type { ModelInfoCard } from "../mygo";
@@ -126,17 +126,34 @@ export function jobsSection(jobs: DownloadJob[], speeds: Map<string, number | nu
     const { done, total } = jobProgress(j);
     const rate = speeds.get(j.id) ?? null;
     const share = total > 0 ? done / total : 0;
-    const bar = h("div", { class: "progress", style: "width:100%", "aria-label": "Download progress" },
-      h("div", { class: "progress-bar", style: `width:${Math.min(100, Math.round(share * 100))}%` }));
-    const side: (string | null)[] = [];
-    if (j.status === "downloading" || j.status === "queued" || j.status === "paused") {
-      side.push(`${bytes(done)} / ${total > 0 ? bytes(total) : "…"}`);
-      if (rate) side.push(`${bytes(rate)}/s`);
-      if (j.status === "downloading") side.push(eta(done, total, rate));
+    const pct = Math.min(100, Math.round(share * 100));
+    const active = j.status === "downloading" || j.status === "queued" || j.status === "paused";
+    // Native <progress>: determinate from the byte share, pinned at
+    // 100% when done, indeterminate only while queued with no total.
+    const bar = j.status === "done" || active
+      ? h("progress", {
+          class: "dl-progress",
+          "aria-label": "Download progress",
+          ...(total > 0 || j.status === "done" ? { value: j.status === "done" ? 100 : pct, max: 100 } : {}),
+        })
+      : null;
+    const metaParts: string[] = [];
+    if (active) {
+      metaParts.push(`${bytes(done)} / ${total > 0 ? bytes(total) : "…"}`);
+      if (rate) metaParts.push(`${bytes(rate)}/s`);
+      if (j.status === "downloading") {
+        const e = eta(done, total, rate);
+        if (e) metaParts.push(e);
+      }
+      const filesDone = j.files.filter((f) => f.size > 0 && f.done >= f.size).length;
+      metaParts.push(`${filesDone}/${j.files.length} files`);
     } else if (j.status === "done") {
-      side.push(total > 0 ? bytes(total) : null);
+      if (total > 0) metaParts.push(bytes(total));
+      metaParts.push(`${j.files.length} files`);
     }
-    const actions = h("div", { class: "row", style: "gap:6px" });
+    const meta = metaParts.join(" · ");
+    const curFile = active ? j.files.find((f) => f.done < f.size) : undefined;
+    const actions = h("div", { class: "dl-actions" });
     const btn = (label: string, cls: string, fn: () => Promise<void>) =>
       h("button", { class: `btn ${cls}`, onclick: () => { fn().catch((e) => alert(String(e))); } }, label);
     if (j.status === "downloading" || j.status === "queued") {
@@ -161,16 +178,18 @@ export function jobsSection(jobs: DownloadJob[], speeds: Map<string, number | nu
       actions.append(btn("Clear", "", async () => { await API.clearDownload(j.id); Toast("Download cleared"); }));
     }
     const errLine = j.status === "failed" && j.error
-      ? h("div", { class: "muted", style: "font-size:0.75rem;word-break:break-all;color:var(--error,#c0392b)" }, j.error)
+      ? h("div", { class: "dl-error" }, j.error)
       : null;
-    return h("div", { class: "model-row", style: "align-items:center" },
-      h("div", { class: "model-main", style: "min-width:0" },
-        h("div", { class: "model-name", style: "display:flex;gap:8px;align-items:center" },
-          j.repo, h("span", { class: `badge ${JOB_TONE[j.status] ?? "neutral"}` }, j.status)),
-        errLine, 
-        (j.status === "downloading" || j.status === "queued" || j.status === "paused") ? bar : null),
-      h("div", { class: "model-side muted" }, side.filter((x) => x !== null).join(" · ")),
-      actions,
+    return h("div", { class: "dl-row" },
+      h("div", { class: "dl-row-head" },
+        h("span", { class: "dl-name", title: j.repo }, j.repo),
+        h("span", { class: `badge ${JOB_TONE[j.status] ?? "neutral"}` }, j.status),
+        active && total > 0 ? h("span", { class: "dl-pct" }, `${pct}%`) : null),
+      bar,
+      meta ? h("div", { class: "dl-meta", title: meta }, meta) : null,
+      curFile ? h("div", { class: "dl-meta dl-file", title: curFile.path }, curFile.path) : null,
+      errLine,
+      actions.childNodes.length ? actions : null,
     );
   });
   const doneCount = jobs.filter((j) => j.status === "done").length;
@@ -188,8 +207,66 @@ export function jobsSection(jobs: DownloadJob[], speeds: Map<string, number | nu
           },
         }, "Clear completed")
       : null);
-  return h("div", { class: "model-list", style: "margin-bottom:12px" },
+  return h("div", { class: "dl-list" },
     header,
+    ...rows);
+}
+
+export interface EngineInstallView {
+  kind: EngineKind;
+  label: string;
+  status: string;
+  progress: number;
+}
+
+const ENGINE_BUSY = /^(starting|downloading|installing)/;
+
+// engineInstallsSection renders in-flight (or failed) engine installs
+// in the same card style as model downloads, so the titlebar panel is
+// the single place for every transfer the app performs. Returns null
+// when no install is running or failed.
+export function engineInstallsSection(installs: EngineInstallView[]): HTMLElement | null {
+  const shown = installs.filter((i) => ENGINE_BUSY.test(i.status) || i.status.startsWith("failed"));
+  if (!shown.length) return null;
+  const rows = shown.map((i) => {
+    const downloading = i.status.startsWith("downloading");
+    const failed = i.status.startsWith("failed");
+    const phase = downloading ? "downloading" : failed ? "failed" : i.status.trim() || "installing";
+    const pct = Math.max(0, Math.min(100, i.progress || 0));
+    const bar = failed ? null
+      : h("progress", {
+          class: "dl-progress",
+          "aria-label": "Install progress",
+          ...(downloading ? { value: pct, max: 100 } : {}),
+        });
+    const err = failed ? i.status.replace(/^failed:?\s*/, "") : "";
+    const meta = downloading ? `${pct}% of the archive` : failed ? "" : "Extracting and installing…";
+    const actions = h("div", { class: "dl-actions" });
+    if (!failed) {
+      actions.append(h("button", {
+        class: "btn",
+        onclick: async () => {
+          try {
+            await API.cancelEngineInstallFor(i.kind);
+            Toast("Install cancelled");
+          } catch (e) {
+            Toast(`Cancel failed: ${e}`);
+          }
+        },
+      }, "Cancel"));
+    }
+    return h("div", { class: "dl-row" },
+      h("div", { class: "dl-row-head" },
+        h("span", { class: "dl-name", title: `Engine · ${i.label}` }, `Engine · ${i.label}`),
+        h("span", { class: `badge ${failed ? "badge-error" : "badge-warn"}` }, phase),
+        downloading ? h("span", { class: "dl-pct" }, `${pct}%`) : null),
+      bar,
+      meta ? h("div", { class: "dl-meta", title: meta }, meta) : null,
+      err ? h("div", { class: "dl-error" }, err) : null,
+      actions.childNodes.length ? actions : null);
+  });
+  return h("div", { class: "dl-list" },
+    h("div", { class: "dl-section-title" }, "Engine installs"),
     ...rows);
 }
 

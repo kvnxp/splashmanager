@@ -6,9 +6,9 @@ The v1.7.0 deploy ran but published nothing: the single `release` job was cancel
 ## Subtasks
 - [x] 1. Harden `.github/workflows/release.yml`
       `timeout-minutes: 45` on the job; build step retries once on failure; new "Upload build artifacts (backup)" step (`actions/upload-artifact@v4`, 7-day retention) after Checksums. Validate YAML parses.
-- [ ] 2. Merge and tag
+- [x] 2. Merge and tag
       Commit on `dev`, push; merge `dev` → `main` (`--no-ff`), push `main`; tag `v1.10.0` and push the tag.
-- [ ] 3. Monitor the release run
+- [x] 3. Monitor the release run
       Poll the GitHub API (no `gh` CLI in this environment) until the `v1.10.0` run concludes; if cancelled again, report queue/step evidence — the uploaded artifacts (subtask 1) are the fallback.
-- [ ] 4. Verify the published release
+- [x] 4. Verify the published release
       `GET /repos/kvnxp/splashmanager/releases/tags/v1.10.0` shows the release with `splashmanager-1.10.0-arm64.dmg`, `-arm64.zip` and `SHA256SUMS` attached.
