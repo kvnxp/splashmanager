@@ -1,5 +1,8 @@
 #!/bin/sh
 # Install Splash for M1/M2 Macs with interactive version selection.
+# On an M3 or newer Mac, use official Splash instead
+# (https://github.com/incoai/splash) — SplashManager installs it
+# automatically on those chips.
 #
 # Usage:
 #   ./install-m1-smart.sh

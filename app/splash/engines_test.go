@@ -363,9 +363,9 @@ func TestReleaseCheckErrorDiagnostics(t *testing.T) {
 		http.Error(w, "rate limit", http.StatusForbidden)
 	}))
 	defer srv.Close()
-	old := githubLatestURL
-	githubLatestURL = srv.URL
-	defer func() { githubLatestURL = old }()
+	old := paperniukLatestURL
+	paperniukLatestURL = srv.URL
+	defer func() { paperniukLatestURL = old }()
 
 	api := newEngineTestService(t)
 	if _, err := api.LatestEngineVersionFor(EngineSplash); err == nil {
@@ -391,9 +391,9 @@ func TestLatestEngineVersion(t *testing.T) {
 		w.Write([]byte(`{"tag_name":"1.2.3-m1"}`))
 	}))
 	defer srv.Close()
-	old := githubLatestURL
-	githubLatestURL = srv.URL
-	defer func() { githubLatestURL = old }()
+	old := paperniukLatestURL
+	paperniukLatestURL = srv.URL
+	defer func() { paperniukLatestURL = old }()
 
 	v, err := newEngineTestService(t).LatestEngineVersion()
 	if err != nil || v != "1.2.3-m1" {
@@ -447,10 +447,10 @@ func TestInstallEngineWeb(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	oldArchive, oldLatest := archiveURLFor, githubLatestURL
-	archiveURLFor = func(v string) string { return srv.URL + "/releases/download/" + v + "/" + name }
-	githubLatestURL = srv.URL + "/releases/latest"
-	defer func() { archiveURLFor, githubLatestURL = oldArchive, oldLatest }()
+	oldArchive, oldLatest := paperniukArchiveURLFor, paperniukLatestURL
+	paperniukArchiveURLFor = func(v string) string { return srv.URL + "/releases/download/" + v + "/" + name }
+	paperniukLatestURL = srv.URL + "/releases/latest"
+	defer func() { paperniukArchiveURLFor, paperniukLatestURL = oldArchive, oldLatest }()
 
 	if err := api.InstallEngineWeb(""); err != nil { // "" = latest
 		t.Fatal(err)
@@ -476,13 +476,109 @@ func TestInstallEngineWeb(t *testing.T) {
 		}
 	}))
 	defer srv2.Close()
-	archiveURLFor = func(v string) string { return srv2.URL + "/releases/download/" + v + "/" + name }
-	githubLatestURL = srv.URL + "/releases/latest"
+	paperniukArchiveURLFor = func(v string) string { return srv2.URL + "/releases/download/" + v + "/" + name }
+	paperniukLatestURL = srv.URL + "/releases/latest"
 
 	if err := api.InstallEngineWeb("1.2.3-m1"); err != nil {
 		t.Fatal(err)
 	}
 	if s := waitInstallStatus(t, api, "failed:"); !strings.Contains(s, "checksum mismatch") {
 		t.Fatalf("expected a checksum failure, got %q", s)
+	}
+}
+
+func TestChipGenerationParsing(t *testing.T) {
+	old := chipBrandString
+	defer func() { chipBrandString = old }()
+	for brand, want := range map[string]int{
+		"Apple M1 Max":        1,
+		"Apple M2":            2,
+		"Apple M3 Pro":        3,
+		"Apple M4":            4,
+		"Apple M5 Pro":        5,
+		"Intel Core i7-13700": 0,
+		"":                    0,
+		"GenuineIntel":        0,
+	} {
+		b := brand
+		chipBrandString = func() string { return b }
+		if got := chipGeneration(); got != want {
+			t.Errorf("brand %q: generation = %d, want %d", brand, got, want)
+		}
+	}
+}
+
+// The Splash release source follows the chip: M3+ talks to incoai
+// (latest tag + archive download), M1/M2 and unknown chips to the
+// paperniuk port. Both URL vars are stubbed to servers that record
+// which one was hit.
+func TestSplashSourceFollowsChip(t *testing.T) {
+	withEnginesRoot(t)
+	var pulpHits, incoHits int
+	pulpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		pulpHits++
+		w.Write([]byte(`{"tag_name":"1.2.3-m1"}`))
+	}))
+	defer pulpSrv.Close()
+	incoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		incoHits++
+		w.Write([]byte(`{"tag_name":"1.2.3"}`))
+	}))
+	defer incoSrv.Close()
+
+	oldPulp, oldPulpArc := paperniukLatestURL, paperniukArchiveURLFor
+	oldInco, oldIncoArc := incoaiLatestURL, incoaiArchiveURLFor
+	oldBrand := chipBrandString
+	defer func() {
+		paperniukLatestURL, paperniukArchiveURLFor = oldPulp, oldPulpArc
+		incoaiLatestURL, incoaiArchiveURLFor = oldInco, oldIncoArc
+		chipBrandString = oldBrand
+	}()
+	paperniukLatestURL = pulpSrv.URL
+	incoaiLatestURL = incoSrv.URL
+	paperniukArchiveURLFor = func(v string) string { return pulpSrv.URL + "/paperniuk/" + v }
+	incoaiArchiveURLFor = func(v string) string { return incoSrv.URL + "/incoai/" + v }
+
+	api := newEngineTestService(t)
+	chipBrandString = func() string { return "Apple M1 Max" }
+	if v, err := api.LatestEngineVersionFor(EngineSplash); err != nil || v != "1.2.3-m1" {
+		t.Fatalf("M1 latest: %q %v", v, err)
+	}
+	if got := splashArchiveURLForRepo(api.splashRepo(), "1.2.3-m1"); !strings.Contains(got, "/paperniuk/") {
+		t.Fatalf("M1 archive URL: %q", got)
+	}
+
+	chipBrandString = func() string { return "Apple M3 Max" }
+	if v, err := api.LatestEngineVersionFor(EngineSplash); err != nil || v != "1.2.3" {
+		t.Fatalf("M3 latest: %q %v", v, err)
+	}
+	if got := splashArchiveURLForRepo(api.splashRepo(), "1.2.3"); !strings.Contains(got, "/incoai/") {
+		t.Fatalf("M3 archive URL: %q", got)
+	}
+	if pulpHits == 0 || incoHits == 0 {
+		t.Fatalf("expected both sources hit, paperniuk=%d incoai=%d", pulpHits, incoHits)
+	}
+
+	// A manual override beats the chip: on M3, paperniuk still wins
+	// when the user picks it (and the reverse on M1).
+	if _, err := api.SetSplashEngineSource("paperniuk"); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := api.LatestEngineVersionFor(EngineSplash); err != nil || v != "1.2.3-m1" {
+		t.Fatalf("override latest: %q %v", v, err)
+	}
+	info, err := api.SplashChipInfo()
+	if err != nil || info.Source != "paperniuk/splash" || info.AutoSource != "incoai/splash" ||
+		info.Override != "paperniuk" || info.Generation != 3 || info.Brand != "Apple M3 Max" {
+		t.Fatalf("chip info under override: %+v %v", info, err)
+	}
+	if _, err := api.SetSplashEngineSource("auto"); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := api.SplashChipInfo(); info.Source != "incoai/splash" || info.Override != "" {
+		t.Fatalf("auto not restored: %+v", info)
+	}
+	if _, err := api.SetSplashEngineSource("bogus"); err == nil {
+		t.Fatal("expected an error for a bogus source")
 	}
 }

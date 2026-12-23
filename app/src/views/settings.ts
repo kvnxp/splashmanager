@@ -298,6 +298,26 @@ async function engineSection() {
       } catch (e) { alert(String(e)); }
     };
     const updRows = await engineUpdateControls(kind, false);
+    const chipInfo = await API.splashChipInfo().catch(() => null);
+    const chipSourceSelect = h("select", { class: "select" }) as HTMLSelectElement;
+    chipSourceSelect.append(
+      h("option", { value: "auto", selected: !chipInfo?.override || undefined }, `Auto — ${chipInfo?.auto_source ?? "…"}`),
+      h("option", { value: "paperniuk", selected: chipInfo?.override === "paperniuk" || undefined }, "paperniuk/splash (M1/M2 port)"),
+      h("option", { value: "incoai", selected: chipInfo?.override === "incoai" || undefined }, "incoai/splash (official, M3+)"),
+    );
+    chipSourceSelect.onchange = async () => {
+      const v = chipSourceSelect.value;
+      try {
+        const info = await API.setSplashEngineSource(v === "auto" ? "" : v);
+        Toast(`Splash downloads from ${info.source}`);
+        void renderSplash();
+      } catch (e) { alert(String(e)); }
+    };
+    const chipSourceRow = settingRow("Chip & engine source",
+      chipInfo
+        ? `${chipInfo.brand || "unknown chip"} · downloads from ${chipInfo.source}${chipInfo.override ? " (manual)" : " (auto)"}. Pick the other source to download that chip's engine build instead.`
+        : "Detecting this Mac's chip…",
+      [chipSourceSelect]);
 
     const select = h("select", { class: "select" }) as HTMLSelectElement;
     for (const e of versions) {
@@ -379,8 +399,9 @@ async function engineSection() {
             h("div", { class: "setting-title" }, "No engine configured"),
             h("div", { class: "setting-desc" }, "Install the latest Splash runtime from the release source, or point at any Splash runtime: its `splash` launcher, install/launcher.py, the engine binary (engine/splash), the runtime root folder, or Splash.app itself.")),
           h("div", { class: "setting-control" }, busy ? cancel : installLatest, change)),
+        chipSourceRow,
         h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "UPDATES"),
-        settingRow("Latest version", offline ? (releaseError || "Could not reach the release source.") : "Latest release on the source (paperniuk/splash).",
+        settingRow("Latest version", offline ? (releaseError || "Could not reach the release source.") : "Latest release on the source.",
           [offline ? Badge("offline", "warn") : Badge(`Splash ${latest}`, "ok"), downloadBtn]),
         settingRow("Install from archive", "Pick a local splash-<version>-arm64-macos26.tar.gz release archive.", browseBtn),
         ...(installStatus ? [installStatusRow(installStatus, progressSplash, () => void renderSplash(), kind)] : []),
@@ -412,9 +433,10 @@ async function engineSection() {
           ...(info.real && info.real !== info.path ? [h("div", { class: "setting-desc" }, `runs ${info.real}`)] : []),
           h("div", { class: "setting-desc" }, parts.join(" · "))),
         selectControl ?? change),
+      chipSourceRow,
       // updates
       h("div", { class: "sidebar-section", style: "padding-left:0;margin-top:12px" }, "UPDATES"),
-      settingRow("Latest version", offline ? (releaseError || "Could not reach the release source.") : "Latest release on the source (paperniuk/splash).",
+      settingRow("Latest version", offline ? (releaseError || "Could not reach the release source.") : "Latest release on the source.",
         [offline ? Badge("offline", "warn") : Badge(`Splash ${latest}`, "ok"), downloadBtn]),
       settingRow("Install from archive", "Pick a local splash-<version>-arm64-macos26.tar.gz release archive.", browseBtn),
       settingRow("Auto-update", "Check for a new Splash engine on startup and install it automatically. You will be notified when a new version is available.", [autoUpdateToggle]),

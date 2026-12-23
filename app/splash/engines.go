@@ -35,12 +35,20 @@ var enginesRoot = func() string { return filepath.Join(store.DataDir(), "engines
 // Splash runtime keeps the flat engines/<version> layout).
 func mlxServeEnginesRoot() string { return filepath.Join(enginesRoot(), "mlx-serve") }
 
-// The release sources, as in engine/install-m1-smart.sh (paperniuk/splash)
-// and mlx-serve's own distribution (ddalcu/mlx-serve).
+// The release sources. Splash splits by chip generation:
+// paperniuk/splash is the M1/M2 port (versions like 1.9.1-m1), while
+// official incoai/splash needs M3 or newer (plain 1.9.1 tags). Both
+// publish the same splash-<v>-arm64-macos26.tar.gz layout, so only the
+// repo base differs. mlx-serve keeps its own distribution
+// (ddalcu/mlx-serve). The URL vars stay individually stubbable.
 var (
-	githubLatestURL = "https://api.github.com/repos/paperniuk/splash/releases/latest"
-	archiveURLFor   = func(v string) string {
+	paperniukLatestURL     = "https://api.github.com/repos/paperniuk/splash/releases/latest"
+	paperniukArchiveURLFor = func(v string) string {
 		return "https://github.com/paperniuk/splash/releases/download/" + v + "/splash-" + v + "-arm64-macos26.tar.gz"
+	}
+	incoaiLatestURL     = "https://api.github.com/repos/incoai/splash/releases/latest"
+	incoaiArchiveURLFor = func(v string) string {
+		return "https://github.com/incoai/splash/releases/download/" + v + "/splash-" + v + "-arm64-macos26.tar.gz"
 	}
 	mlxServeLatestURL     = "https://api.github.com/repos/ddalcu/mlx-serve/releases/latest"
 	mlxServeArchiveURLFor = func(v string) string {
@@ -48,6 +56,165 @@ var (
 	}
 	llamaCppReleasesURL = "https://api.github.com/repos/ggml-org/llama.cpp/releases"
 )
+
+// chipBrandString is the sysctl brand string the chip generation is
+// parsed from (test-overridable, like the URL vars above).
+var chipBrandString = func() string {
+	out, err := exec.Command("sysctl", "-n", "machdep.cpu.brand_string").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+var chipGenRe = regexp.MustCompile(`Apple M(\d+)`)
+
+// chipGeneration is the Apple-silicon generation (1, 2, 3, …) of this
+// Mac, or 0 when it cannot be determined.
+func chipGeneration() int {
+	m := chipGenRe.FindStringSubmatch(chipBrandString())
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
+// splashIsIncoai reports whether this Mac takes the official incoai
+// Splash build (M3 or newer); M1/M2 and unknown chips take the
+// paperniuk port.
+func splashIsIncoai() bool { return chipGeneration() >= 3 }
+
+// splashLatestURLFor and splashArchiveURLForRepo resolve one repo's
+// ("incoai" / "paperniuk") Splash release URLs.
+func splashLatestURLFor(repo string) string {
+	if repo == "incoai" {
+		return incoaiLatestURL
+	}
+	return paperniukLatestURL
+}
+
+func splashArchiveURLForRepo(repo, v string) string {
+	if repo == "incoai" {
+		return incoaiArchiveURLFor(v)
+	}
+	return paperniukArchiveURLFor(v)
+}
+
+// splashRepoLabel names a repo the way the UI shows it.
+func splashRepoLabel(repo string) string {
+	if repo == "incoai" {
+		return "incoai/splash"
+	}
+	return "paperniuk/splash"
+}
+
+// splashEngineSourceKey is the launch-option key holding the user's
+// Splash source override: "" (auto, follow the chip), "incoai" or
+// "paperniuk".
+const splashEngineSourceKey = "splash_engine_source"
+
+// splashAutoRepo is the repo this chip dictates: incoai on M3+, the
+// paperniuk port on M1/M2 (and when the chip is unknown).
+func splashAutoRepo() string {
+	if splashIsIncoai() {
+		return "incoai"
+	}
+	return "paperniuk"
+}
+
+// splashOverrideRepo returns the persisted manual source override, or
+// "" for auto.
+func (a API) splashOverrideRepo() string {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return ""
+	}
+	opts, err := st.GetLaunchOptions()
+	if err != nil {
+		return ""
+	}
+	switch opts[splashEngineSourceKey] {
+	case "incoai", "paperniuk":
+		return opts[splashEngineSourceKey]
+	}
+	return ""
+}
+
+// splashRepo resolves the effective Splash repo: the manual override
+// when set, otherwise the chip's auto source.
+func (a API) splashRepo() string {
+	if o := a.splashOverrideRepo(); o != "" {
+		return o
+	}
+	return splashAutoRepo()
+}
+
+// SplashChipInfo describes this Mac's chip and which Splash source
+// downloads will come from (Settings → Engine).
+type SplashChipInfo struct {
+	Brand      string `json:"brand"`
+	Generation int    `json:"generation"`
+	AutoSource string `json:"auto_source"`
+	Source     string `json:"source"`
+	Override   string `json:"override"`
+}
+
+// SplashChipInfo reports the chip and the effective Splash source.
+func (a API) SplashChipInfo() (SplashChipInfo, error) {
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return SplashChipInfo{}, fmt.Errorf("store not ready")
+	}
+	auto := splashAutoRepo()
+	override := a.splashOverrideRepo()
+	effective := auto
+	if override != "" {
+		effective = override
+	}
+	return SplashChipInfo{
+		Brand:      chipBrandString(),
+		Generation: chipGeneration(),
+		AutoSource: splashRepoLabel(auto),
+		Source:     splashRepoLabel(effective),
+		Override:   override,
+	}, nil
+}
+
+// SetSplashEngineSource persists the manual Splash source override
+// ("", "auto", "incoai" or "paperniuk") and returns the updated info.
+func (a API) SetSplashEngineSource(source string) (SplashChipInfo, error) {
+	if source == "auto" {
+		source = ""
+	}
+	switch source {
+	case "", "incoai", "paperniuk":
+	default:
+		return SplashChipInfo{}, fmt.Errorf("unknown Splash source %q", source)
+	}
+	a.svc.mu.RLock()
+	st := a.svc.st
+	a.svc.mu.RUnlock()
+	if st == nil {
+		return SplashChipInfo{}, fmt.Errorf("store not ready")
+	}
+	opts, err := st.GetLaunchOptions()
+	if err != nil {
+		return SplashChipInfo{}, err
+	}
+	if opts == nil {
+		opts = map[string]string{}
+	}
+	opts[splashEngineSourceKey] = source
+	if err := st.SetLaunchOptions(opts); err != nil {
+		return SplashChipInfo{}, err
+	}
+	return a.SplashChipInfo()
+}
 
 // InstalledEngine is one engine version under the engines root.
 type InstalledEngine struct {
@@ -117,7 +284,7 @@ func (a API) LatestEngineVersion() (string, error) {
 // newest tag (5 s budget, as the install script). Offline yields "" and an
 // error.
 func (a API) LatestEngineVersionFor(kind EngineKind) (string, error) {
-	url := latestEngineVersionURL(kind)
+	url := a.latestEngineVersionURL(kind)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -149,14 +316,14 @@ func (a API) LatestEngineVersionFor(kind EngineKind) (string, error) {
 }
 
 // latestEngineVersionURL names one engine kind's release source.
-func latestEngineVersionURL(kind EngineKind) string {
+func (a API) latestEngineVersionURL(kind EngineKind) string {
 	switch kind {
 	case EngineMLXServe:
 		return mlxServeLatestURL
 	case EngineLlamaCpp:
 		return llamaCppReleasesURL
 	}
-	return githubLatestURL
+	return splashLatestURLFor(a.splashRepo())
 }
 
 // llamaCppArchiveURLFor resolves the macos-arm64 release asset download URL
@@ -981,7 +1148,7 @@ func (a API) installWebFor(kind EngineKind, version string) {
 		dlURL = u
 		archive = filepath.Join(tmp, filepath.Base(u))
 	default:
-		dlURL = archiveURLFor(version)
+		dlURL = splashArchiveURLForRepo(a.splashRepo(), version)
 		archive = filepath.Join(tmp, filepath.Base(dlURL))
 	}
 	cancel := func() bool {
