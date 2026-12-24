@@ -141,10 +141,24 @@ export function LogsView(): HTMLElement {
 
   const match = (l: Line) => source !== "requests" && (source === "all" || l.source === source);
 
+  // one grid cell of a request row (or of the header row) — path and
+  // model ellipsize when narrow, full text stays in the title
+  const cell = (text: string, cls = "", title?: string) =>
+    h("span", { class: cls ? `cell ${cls}` : "cell", ...(title ? { title } : {}) }, text);
+
+  // plain-text form of a request line — the Copy button's clipboard
+  // format (the list itself renders grid cells)
   const reqText = (r: RequestRecord) =>
     r.status === 0
       ? `${r.method} ${r.path} → … in flight · total ${bytes(r.req_bytes + r.res_bytes)}${r.model ? ` · ${r.model}` : ""}${r.effort ? ` · thinking: ${r.effort}` : ""}`
       : `${r.method} ${r.path} → ${r.status} · ${(r.dur_ms / 1000).toFixed(2)}s · total ${bytes(r.req_bytes + r.res_bytes)}${r.model ? ` · ${r.model}` : ""}${r.effort ? ` · thinking: ${r.effort}` : ""}`;
+
+  const reqHead = () =>
+    h("div", { class: "log-line log-requests log-head" },
+      h("span", {}), h("span", {}),
+      cell("Method"), cell("Path"), cell("Status"),
+      cell("Time", "cell-num"), cell("Total", "cell-num"),
+      cell("Model"), cell("Thinking"));
 
   const reqLine = (r: RequestRecord) =>
     h("div", {
@@ -179,7 +193,13 @@ export function LogsView(): HTMLElement {
     },
       h("span", { class: "log-time muted" }, fmtClock(r.at)),
       h("span", { class: "log-src" }, "[requests]"),
-      h("span", { class: "log-text" }, reqText(r)),
+      cell(r.method),
+      cell(r.path, "", r.path),
+      cell(r.status === 0 ? "…" : String(r.status), "cell-status"),
+      cell(r.status === 0 ? "in flight" : `${(r.dur_ms / 1000).toFixed(2)}s`, "cell-num"),
+      cell(bytes(r.req_bytes + r.res_bytes), "cell-num"),
+      cell(r.model ?? "", "", r.model || undefined),
+      cell(r.effort ? `thinking: ${r.effort}` : ""),
     );
 
   const filteredReqs = () =>
@@ -193,9 +213,9 @@ export function LogsView(): HTMLElement {
         (statusF === "5xx" && r.status >= 500)));
 
   const renderReqs = () => {
-    // newest first
+    // newest first, under a sticky column header
     const list = filteredReqs().reverse();
-    pre.replaceChildren(...list.map(reqLine));
+    pre.replaceChildren(...(list.length ? [reqHead()] : []), ...list.map(reqLine));
     if (list.length === 0) {
       pre.append(lineEl({
         source: "requests",

@@ -411,8 +411,30 @@ body {
 .log-api .log-src { color: var(--ok); }
 .log-app .log-src { color: var(--muted); }
 .log-requests .log-src { color: #64d2ff; }
-.log-requests .log-text { cursor: pointer; }
-.log-err .log-text { color: var(--error); }
+.log-requests {
+  display: grid;
+  grid-template-columns: 4rem 4.8rem 3rem minmax(8rem, 1.5fr) 2.2rem 4.4rem 3.8rem minmax(7rem, 1fr) 5.8rem;
+  column-gap: 0.5rem;
+  white-space: normal;
+  cursor: pointer;
+}
+.log-requests .cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-requests .cell-num { text-align: right; }
+.log-err .cell-status { color: var(--error); }
+.log-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--card);
+  border-bottom: 1px solid var(--hairline);
+  color: var(--muted);
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: default;
+  padding-block: 0.25rem;
+  margin-bottom: 2px;
+}
 
 /* ---------- Modal (native <dialog>) ---------- */
 .modal-sheet {
