@@ -144,7 +144,7 @@ export function LogsView(): HTMLElement {
     h("div", {
       class: `log-line log-requests${r.status >= 400 ? " log-err" : ""}`,
       title: "Click for details · right-click for filter options",
-      onclick: () => openReqDetail(r),
+      onclick: () => void openReqDetail(r),
       oncontextmenu: (ev: MouseEvent) => {
         ev.preventDefault();
         const excluded = filters.exclude.includes(r.path);
@@ -210,7 +210,15 @@ export function LogsView(): HTMLElement {
   // openReqDetail shows one request in tabs: Overview (timing and status),
   // Request (headers in + body in) and Response (headers out + body out).
   // Headers and bodies are only there when capture is on.
-  const openReqDetail = (r: RequestRecord) => {
+  const openReqDetail = async (r: RequestRecord) => {
+    // the polled list is metadata-only (bodies would make every poll a
+    // multi-MB payload); fetch this one record whole for the modal. If
+    // it was evicted meanwhile, fall back to the list record.
+    try {
+      r = await API.apiRequest(r.seq);
+    } catch {
+      // keep the list record
+    }
     const kv = (k: string, v: string) =>
       h("div", { style: "display:flex;gap:8px;margin-bottom:4px" },
         h("span", { class: "muted", style: "flex:none;min-width:5.5rem" }, k),

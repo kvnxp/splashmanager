@@ -674,6 +674,12 @@ export const API = {
    */
   apiConfig: bind<[], APIConfig>("API.APIConfig", () => []),
   /**
+   * APIRequest fetches one full ring record (bodies and headers included)
+   * by seq — the detail the Logs modal shows on click. The polled list
+   * (APIRequests) is metadata-only; this is the on-demand big payload.
+   */
+  apiRequest: bind<[number], RequestRecord>("API.APIRequest", (seq: number) => [seq]),
+  /**
    * APIRequests polls the router's request ring (oldest first). An
    * unreachable router is an error — the Logs view keeps what it has.
    */

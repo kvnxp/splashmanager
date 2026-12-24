@@ -301,6 +301,7 @@ func (r *Router) mux() *http.ServeMux {
 	mux.HandleFunc("GET /models", r.appModels)
 	mux.HandleFunc("GET /v1/models", r.appModels)
 	mux.HandleFunc("GET /logs/requests", r.listRequests)
+	mux.HandleFunc("GET /logs/request", r.getRequest)
 	mux.HandleFunc("POST /logs/requests/clear", r.clearRequests)
 	// single catch-all: "GET /" would be a subtree pattern and swallow every
 	// GET path, so the root dispatch lives inside the handler
@@ -401,6 +402,12 @@ func (r *Router) recordAll(next http.Handler) http.Handler {
 		r.mu.Lock()
 		capture := r.st.CaptureBodies
 		r.mu.Unlock()
+		// /rpc is the app's own bridge plumbing: its payloads can be huge
+		// (they carry binding results back to the UI) and storing them
+		// would eat the whole body budget. Metadata only.
+		if p == "/rpc" {
+			capture = false
+		}
 		sr := &statusRecorder{ResponseWriter: w, capture: capture}
 		next.ServeHTTP(sr, rec)
 		r.recordFinished(start, rec, sr)
@@ -819,19 +826,51 @@ func autoLoadRPC(ctx context.Context, key string, uiPort int, modelID string) (b
 	return envelope.Value.Served, envelope.Value.Retry, envelope.Value.Reason, nil
 }
 
-// listRequests answers the ring buffer (oldest first) for the app backend.
+// listRequests returns the ring WITHOUT bodies or headers: the app polls
+// this every few seconds, and with full bodies kept it grew to hundreds
+// of MB per poll (its payload travelled back over the /rpc bridge, whose
+// recorded responses then ate the body budget — a feedback loop). The
+// detail modal fetches one record via getRequest instead.
 func (r *Router) listRequests(w http.ResponseWriter, _ *http.Request) {
 	r.reqMu.Lock()
-	out := append([]apiRecord(nil), r.reqs...)
+	out := make([]apiRecord, len(r.reqs))
+	for i, rec := range r.reqs {
+		rec.ReqBody, rec.ResBody = "", ""
+		rec.ReqHeaders, rec.ResHeaders = "", ""
+		out[i] = rec
+	}
 	r.reqMu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(out)
+}
+
+// getRequest returns one full record (bodies and headers included) by
+// seq — the payload the detail modal shows.
+func (r *Router) getRequest(w http.ResponseWriter, rec *http.Request) {
+	seq, err := strconv.ParseInt(rec.URL.Query().Get("seq"), 10, 64)
+	if err != nil {
+		writeErr(w, "/logs/request", http.StatusBadRequest, "seq query parameter required", "invalid_request_error")
+		return
+	}
+	r.reqMu.Lock()
+	for i := range r.reqs {
+		if r.reqs[i].Seq == seq {
+			out := r.reqs[i]
+			r.reqMu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(out)
+			return
+		}
+	}
+	r.reqMu.Unlock()
+	writeErr(w, "/logs/request", http.StatusNotFound, "no such request", "invalid_request_error")
 }
 
 // clearRequests empties the ring (the Logs view's Clear button).
 func (r *Router) clearRequests(w http.ResponseWriter, _ *http.Request) {
 	r.reqMu.Lock()
 	r.reqs = nil
+	r.bodyBytes = 0
 	r.reqMu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"ok":true}`))

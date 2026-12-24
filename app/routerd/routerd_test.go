@@ -440,6 +440,84 @@ func TestWebAndBridgePathsRecorded(t *testing.T) {
 	}
 }
 
+func TestListStripsBodiesDetailKeeps(t *testing.T) {
+	// the polled list must stay metadata-only (it travelled back over the
+	// /rpc bridge every few seconds); bodies ride the detail endpoint
+	url, records := testRouter(t, routerstate.State{APIKey: "k", CaptureBodies: true}, "")
+	req, _ := http.NewRequest(http.MethodGet, url+"/", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	recs := records()
+	if len(recs) != 1 || recs[0].ResHeaders == "" {
+		t.Fatalf("ring = %+v, want one record with captured headers", recs)
+	}
+	seq := recs[0].Seq
+
+	get := func(path string) (*http.Response, []byte) {
+		r2, _ := http.NewRequest(http.MethodGet, url+path, nil)
+		r2.Header.Set("Authorization", "Bearer k")
+		resp2, err := http.DefaultClient.Do(r2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp2.Body.Close()
+		b, _ := io.ReadAll(resp2.Body)
+		return resp2, b
+	}
+
+	_, listBody := get("/logs/requests")
+	var listed []apiRecord
+	if err := json.Unmarshal(listBody, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].ResHeaders != "" || listed[0].ResBody != "" {
+		t.Fatalf("list leaked bodies/headers: %+v", listed)
+	}
+
+	resp3, detailBody := get("/logs/request?seq=" + strconv.FormatInt(seq, 10))
+	if resp3.StatusCode != http.StatusOK {
+		t.Fatalf("detail status = %d, want 200", resp3.StatusCode)
+	}
+	var detail apiRecord
+	if err := json.Unmarshal(detailBody, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Seq != seq || detail.ResHeaders == "" {
+		t.Fatalf("detail = %+v, want the full record", detail)
+	}
+
+	resp4, _ := get("/logs/request?seq=99999")
+	if resp4.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown seq status = %d, want 404", resp4.StatusCode)
+	}
+	resp5, _ := get("/logs/request")
+	if resp5.StatusCode != http.StatusBadRequest {
+		t.Fatalf("missing seq status = %d, want 400", resp5.StatusCode)
+	}
+}
+
+func TestRPCBodiesNotCaptured(t *testing.T) {
+	// /rpc is bridge plumbing: recorded as metadata, bodies never kept
+	url, records := testRouter(t, routerstate.State{APIKey: "k", CaptureBodies: true}, "")
+	req, _ := http.NewRequest(http.MethodPost, url+"/rpc", strings.NewReader(`{"big":"payload"}`))
+	req.Header.Set("Authorization", "Bearer k")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	recs := records()
+	if len(recs) != 1 || recs[0].Path != "/rpc" {
+		t.Fatalf("ring = %+v, want one /rpc record", recs)
+	}
+	if recs[0].ReqBody != "" || recs[0].ResBody != "" || recs[0].ReqHeaders != "" {
+		t.Fatalf("/rpc bodies leaked into the ring: %+v", recs[0])
+	}
+}
+
 func TestHeadersCaptured(t *testing.T) {
 	// with capture on, the request and response header dumps land in the
 	// record — both for a normal request and for an auth refusal

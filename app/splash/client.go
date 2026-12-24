@@ -1181,6 +1181,37 @@ func (a API) APIRequests() ([]RequestRecord, error) {
 	return out, nil
 }
 
+// APIRequest fetches one full ring record (bodies and headers included)
+// by seq — the detail the Logs modal shows on click. The polled list
+// (APIRequests) is metadata-only; this is the on-demand big payload.
+func (a API) APIRequest(seq int64) (RequestRecord, error) {
+	st, err := a.store()
+	if err != nil {
+		return RequestRecord{}, err
+	}
+	base := fmt.Sprintf("http://127.0.0.1:%d", apiPort(st))
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/logs/request?seq=%d", base, seq), nil)
+	if err != nil {
+		return RequestRecord{}, err
+	}
+	if key, _ := st.GetSetting("api_key"); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return RequestRecord{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return RequestRecord{}, fmt.Errorf("router returned %d", resp.StatusCode)
+	}
+	var out RequestRecord
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return RequestRecord{}, err
+	}
+	return out, nil
+}
+
 // ClearAPIRequests empties the router's request ring.
 func (a API) ClearAPIRequests() error {
 	return a.routerRequest(http.MethodPost, "/logs/requests/clear")
