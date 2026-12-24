@@ -2,6 +2,7 @@ import { h } from "../ui";
 import { Toast } from "../components/toast";
 import { Modal, openModal } from "../components/modal";
 import { reassembleSSE, formatJSON } from "../sse";
+import { bytes } from "../format";
 import { events, API, type Line, type RequestRecord, type LogFilterRules } from "../mygo";
 
 const SOURCES = ["all", "app", "engine", "downloads"] as const;
@@ -137,8 +138,8 @@ export function LogsView(): HTMLElement {
 
   const reqText = (r: RequestRecord) =>
     r.status === 0
-      ? `${r.method} ${r.path} → … in flight${r.model ? ` · ${r.model}` : ""}${r.effort ? ` · thinking: ${r.effort}` : ""}`
-      : `${r.method} ${r.path} → ${r.status} · ${(r.dur_ms / 1000).toFixed(2)}s${r.model ? ` · ${r.model}` : ""}${r.effort ? ` · thinking: ${r.effort}` : ""}`;
+      ? `${r.method} ${r.path} → … in flight · req ${bytes(r.req_bytes)}${r.model ? ` · ${r.model}` : ""}${r.effort ? ` · thinking: ${r.effort}` : ""}`
+      : `${r.method} ${r.path} → ${r.status} · ${(r.dur_ms / 1000).toFixed(2)}s · req ${bytes(r.req_bytes)} · res ${bytes(r.res_bytes)}${r.model ? ` · ${r.model}` : ""}${r.effort ? ` · thinking: ${r.effort}` : ""}`;
 
   const reqLine = (r: RequestRecord) =>
     h("div", {
@@ -269,7 +270,7 @@ export function LogsView(): HTMLElement {
             ...(r.model ? [kv("Model", r.model)] : []),
             kv("Status", r.status === 0 ? "in flight" : String(r.status)),
             kv("Duration", `${(r.dur_ms / 1000).toFixed(2)}s`),
-            kv("Bytes", `request ${r.req_bytes} · response ${r.res_bytes}`)),
+            kv("Bytes", `request ${bytes(r.req_bytes)} · response ${bytes(r.res_bytes)}`)),
       },
       {
         id: "request",
