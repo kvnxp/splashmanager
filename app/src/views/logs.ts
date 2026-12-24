@@ -7,6 +7,11 @@ import { events, API, type Line, type RequestRecord, type LogFilterRules } from 
 
 const SOURCES = ["all", "app", "engine", "downloads"] as const;
 
+// true byte length (UTF-8) of a captured text — the detail modal shows
+// each section's weight next to its title
+const encoder = new TextEncoder();
+const byteLen = (s: string): number => encoder.encode(s).length;
+
 // "requests" is the unified request list — the router's ring, which records
 // every method and path (the relay's text access lines keep showing under
 // "all"). Its source button only exists while the "Requests" toggle is on.
@@ -227,7 +232,7 @@ export function LogsView(): HTMLElement {
         h("span", { style: "word-break:break-all" }, v));
     const section = (title: string, text: string) =>
       h("div", { style: "margin-bottom:12px" },
-        h("div", { class: "muted", style: "margin-bottom:4px" }, title),
+        h("div", { class: "muted", style: "margin-bottom:4px" }, `${title} · ${bytes(byteLen(text))}`),
         bodyPre(text));
     const notCaptured = () =>
       h("p", { class: "muted", style: "margin:8px 0 0" },
@@ -240,7 +245,7 @@ export function LogsView(): HTMLElement {
     const bodySection = (title: string, raw: string, shown: string) => {
       const pre = bodyPre(shown);
       const parts: HTMLElement[] = [
-        h("div", { class: "muted", style: "margin-bottom:4px" }, title),
+        h("div", { class: "muted", style: "margin-bottom:4px" }, `${title} · ${bytes(byteLen(raw))}`),
       ];
       if (shown !== raw) {
         let rawOn = false;
