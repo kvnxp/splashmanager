@@ -518,6 +518,97 @@ func TestRPCBodiesNotCaptured(t *testing.T) {
 	}
 }
 
+func TestAwaitRefusalRecorded(t *testing.T) {
+	// a generation request the app refuses during load-on-demand (503)
+	// still lands in the ring — the log's promise is every request
+	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true,"value":{"served":false,"retry":false,"reason":"model is loading"}}`))
+	}))
+	t.Cleanup(bridge.Close)
+	u, err := url.Parse(bridge.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	url, records := testRouter(t, routerstate.State{APIKey: "k", UIPort: port, EngineBase: "http://127.0.0.1:1"}, "")
+
+	req, _ := http.NewRequest(http.MethodPost, url+"/v1/chat/completions", strings.NewReader(`{"model":"m","messages":[]}`))
+	req.Header.Set("Authorization", "Bearer k")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.StatusCode)
+	}
+	recs := records()
+	if len(recs) != 1 {
+		t.Fatalf("ring = %+v, want the single refused request", recs)
+	}
+	rec := recs[0]
+	if rec.Path != "/v1/chat/completions" || rec.Status != http.StatusServiceUnavailable || rec.Model != "m" {
+		t.Fatalf("record = %+v, want the 503 chat request for model m", rec)
+	}
+}
+
+func TestNoEngineV1RefusalRecorded(t *testing.T) {
+	// with no engine configured the mux 503s /v1/* before proxyLogged —
+	// the refusal must still land in the ring exactly once
+	url, records := testRouter(t, routerstate.State{APIKey: "k"}, "")
+
+	req, _ := http.NewRequest(http.MethodPost, url+"/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
+	req.Header.Set("Authorization", "Bearer k")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.StatusCode)
+	}
+	recs := records()
+	if len(recs) != 1 || recs[0].Path != "/v1/chat/completions" || recs[0].Status != http.StatusServiceUnavailable {
+		t.Fatalf("ring = %+v, want one recorded 503", recs)
+	}
+}
+
+func TestNonGenPostReqBytes(t *testing.T) {
+	// a non-generation POST (embeddings) never reads its body for a
+	// profile — the ring must still record its size from ContentLength
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	t.Cleanup(engine.Close)
+	url, records := testRouter(t, routerstate.State{APIKey: "k", EngineBase: engine.URL}, "")
+
+	body := `{"input":"hello"}`
+	req, _ := http.NewRequest(http.MethodPost, url+"/v1/embeddings", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer k")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	recs := records()
+	if len(recs) != 1 {
+		t.Fatalf("ring = %+v, want one embeddings record", recs)
+	}
+	if recs[0].ReqBytes != int64(len(body)) {
+		t.Fatalf("req_bytes = %d, want %d (the posted body)", recs[0].ReqBytes, len(body))
+	}
+}
+
 func TestHeadersCaptured(t *testing.T) {
 	// with capture on, the request and response header dumps land in the
 	// record — both for a normal request and for an auth refusal

@@ -465,6 +465,7 @@ func (r *Router) ready(w http.ResponseWriter, rec *http.Request) {
 // into HTML), else to the relay's built UI (production). With no engine the
 // API answers the same 503 model_not_served the embedded relay uses.
 func (r *Router) handle(w http.ResponseWriter, rec *http.Request) {
+	start := time.Now()
 	p := rec.URL.Path
 	if isBridgePath(p) {
 		proxyTo(r.relayBase(), "relay unavailable")(w, rec)
@@ -487,6 +488,15 @@ func (r *Router) handle(w http.ResponseWriter, rec *http.Request) {
 	r.mu.Unlock()
 	if st.EngineBase == "" {
 		w.Header().Set("Retry-After", "5")
+		// /v1/* flows are owned by proxyLogged's in-flight pair, which this
+		// guard bypasses, and the recordAll wrapper skips them — record the
+		// refusal here (/v1/models is recorded by the wrapper as usual)
+		if strings.HasPrefix(p, "/v1/") && p != "/v1/models" {
+			sr := &statusRecorder{ResponseWriter: w, capture: st.CaptureBodies}
+			writeErr(sr, p, 503, "model_not_served: no engine", "server_error")
+			r.recordFinished(start, rec, sr)
+			return
+		}
 		writeErr(w, p, 503, "model_not_served: no engine", "server_error")
 		return
 	}
@@ -711,17 +721,6 @@ func (r *Router) proxyLogged(w http.ResponseWriter, rec *http.Request, st router
 		strings.Contains(rec.Header.Get("Content-Type"), "json") {
 		model, reqBody, effort = r.applyProfile(rec, st)
 	}
-	// load-on-demand: a generation request for a registered but unloaded
-	// model waits for the app to load it, like the embedded relay does.
-	if model != "" {
-		if reason, retry := r.awaitModel(rec, model); reason != "" {
-			if retry {
-				w.Header().Set("Retry-After", "10")
-			}
-			writeErr(w, p, 503, "model_not_served: "+reason, "server_error")
-			return
-		}
-	}
 	// bodies (both sides) are opt-in: the request body is only kept when
 	// the app enabled capture, like the response stream below
 	reqLog := []byte(nil)
@@ -730,22 +729,57 @@ func (r *Router) proxyLogged(w http.ResponseWriter, rec *http.Request, st router
 		reqLog = reqBody
 		reqHeaders = headerText(rec.Header)
 	}
+	// non-generation POSTs never read their body for a profile — fall back
+	// to ContentLength so their recorded size is not a bogus zero
+	reqBytes := int64(len(reqBody))
+	if reqBytes == 0 && rec.ContentLength > 0 {
+		reqBytes = rec.ContentLength
+	}
 	start := time.Now()
 	sr := &statusRecorder{ResponseWriter: w, capture: st.CaptureBodies}
 	// in-flight record first (Status 0): the Dashboard pairs it with
-	// the engine's active request to show the reasoning effort live
+	// the engine's active request to show the reasoning effort live.
+	// It opens BEFORE the load wait below so a model_not_served refusal
+	// lands in the ring too — every request is logged, refusals included.
 	seq := r.beginRequest(apiRecord{
 		At:         start.UnixMilli(),
 		Method:     rec.Method,
 		Path:       p,
 		Model:      model,
 		Effort:     effort,
-		ReqBytes:   int64(len(reqBody)),
+		ReqBytes:   reqBytes,
 		ReqBody:    string(reqLog),
 		ReqHeaders: reqHeaders,
 	})
+	ended := false
+	finish := func() {
+		if ended {
+			return
+		}
+		ended = true
+		status := sr.status
+		if status == 0 {
+			status = http.StatusBadGateway
+		}
+		r.endRequest(seq, status, time.Since(start).Milliseconds(), sr.bytes, string(sr.buf), sr.hdrs)
+	}
+	// a panic in the proxy must not strand the record at ⏰ forever
+	defer finish()
+
+	// load-on-demand: a generation request for a registered but unloaded
+	// model waits for the app to load it, like the embedded relay does.
+	if model != "" {
+		if reason, retry := r.awaitModel(rec, model); reason != "" {
+			if retry {
+				sr.Header().Set("Retry-After", "10")
+			}
+			writeErr(sr, p, 503, "model_not_served: "+reason, "server_error")
+			finish()
+			return
+		}
+	}
 	proxyTo(st.EngineBase, "model_not_served: engine unreachable")(sr, rec)
-	r.endRequest(seq, sr.status, time.Since(start).Milliseconds(), sr.bytes, string(sr.buf), sr.hdrs)
+	finish()
 }
 
 // loadWait bounds how long a generation request holds on a model that is

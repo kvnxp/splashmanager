@@ -28,7 +28,7 @@ const endpointOf = (path: string): Endpoint => {
   if (path === "/v1/chat/completions") return "chat";
   if (path === "/v1/completions") return "completions";
   if (path === "/v1/messages") return "messages";
-  if (path === "/v1/models" || path === "/models") return "models";
+  if (path === "/v1/models" || path.startsWith("/v1/models/") || path === "/models") return "models";
   if (path === "/status" || path === "/metrics" || path === "/tokenize" ||
       path === "/apply-template" || path === "/ready") return "utility";
   if (path === "/rpc" || path === "/events" || path === "/auth") return "rpc";
@@ -105,12 +105,21 @@ events.logLine.on((l) => {
   if (activeAppend) activeAppend(l);
 });
 
+// Same delegation for the request-ring poll: one app-lifetime interval
+// calling the mounted view's pollRequests. A per-instance interval leaked
+// a timer (retaining its detached DOM) on every Logs visit, since the
+// view factory re-runs on each navigation.
+let activePoll: (() => void) | null = null;
+let pollTimerOn = false;
+
 const REQ_POLL_MS = 3000;
+const LOG_CAP = 2000; // mirrors the Go logbuf ring — the text list is capped too
 
 export function LogsView(): HTMLElement {
   const pre = h("div", { class: "log-view" });
   let source: Source = "all";
   let shown: Line[] = []; // the log lines currently displayed — Copy takes these
+  let placeholderEl: HTMLElement | null = null; // the "(no log lines yet…)" row, dropped on first real line
   let loadGeneration = 0;
 
   // request-log state: the router's ring, polled while this view is mounted
@@ -217,7 +226,7 @@ export function LogsView(): HTMLElement {
       !matchesAny(r.path, filters.exclude) &&
       (endpoint === "all" || endpointOf(r.path) === endpoint) &&
       (statusF === "all" ||
-        (statusF === "2xx" && r.status < 300) ||
+        (statusF === "2xx" && r.status > 0 && r.status < 300) ||
         (statusF === "4xx" && r.status >= 400 && r.status < 500) ||
         (statusF === "5xx" && r.status >= 500)));
 
@@ -265,9 +274,11 @@ export function LogsView(): HTMLElement {
         bodyPre(text));
     const notCaptured = () =>
       h("p", { class: "muted", style: "margin:8px 0 0" },
-        fetchFailed
-          ? "Couldn't load this record's details from the router — it may have been evicted from the ring, or capture was off for it."
-          : 'Headers and bodies were not captured — enable "Include request & response details" in log settings (only future requests are affected).');
+        r.status === 0
+          ? "⏰ Still in flight — the response isn't complete yet; reopen in a moment."
+          : fetchFailed
+            ? "Couldn't load this record's details from the router — it may have been evicted from the ring, or capture was off for it."
+            : 'Headers and bodies were not captured — enable "Include request & response details" in log settings (only future requests are affected).');
     // bodySection renders a body formatted (pretty JSON, or one merged
     // JSON for event streams); when that differs from the raw capture a
     // "Raw" checkbox flips between the two.
@@ -449,7 +460,11 @@ export function LogsView(): HTMLElement {
       if (source === "requests") renderReqs();
     } catch { /* router unreachable — keep what we have */ }
   };
-  window.setInterval(() => { void pollRequests(); }, REQ_POLL_MS);
+  activePoll = () => { void pollRequests(); };
+  if (!pollTimerOn) {
+    pollTimerOn = true;
+    window.setInterval(() => activePoll?.(), REQ_POLL_MS);
+  }
 
   const gearIcon = () => {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -578,6 +593,7 @@ export function LogsView(): HTMLElement {
     }
     loadGeneration++;
     shown = [];
+    placeholderEl = null;
     pre.replaceChildren();
   };
 
@@ -636,15 +652,20 @@ export function LogsView(): HTMLElement {
     pre.replaceChildren(...[...shown].reverse().map(lineEl));
     if (shown.length === 0) {
       const placeholder = { source: "app" as const, at: "--:--:--", text: "(no log lines yet — engine/app/api lines appear here as they happen)" };
-      pre.append(lineEl(placeholder));
+      placeholderEl = lineEl(placeholder);
+      pre.append(placeholderEl);
     }
   };
 
   const append = (l: Line) => {
     if (!match(l)) return;
     shown.push(l);
-    // newest first: prepend instead of appending at the bottom
+    if (shown.length > LOG_CAP) shown.splice(0, shown.length - LOG_CAP);
+    if (placeholderEl) { placeholderEl.remove(); placeholderEl = null; }
+    // newest first: prepend instead of appending at the bottom; trim the
+    // DOM tail to the same cap — an unbounded list janks over time
     pre.prepend(lineEl(l));
+    while (pre.children.length > LOG_CAP) pre.removeChild(pre.lastElementChild!);
   };
 
   activeAppend = append;
