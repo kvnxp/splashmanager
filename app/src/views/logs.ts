@@ -203,7 +203,7 @@ export function LogsView(): HTMLElement {
   const bodyPre = (text: string) =>
     h("pre", {
       style:
-        "margin:0 0 8px;max-height:10rem;overflow:auto;background:var(--sidebar);padding:8px;border-radius:6px;white-space:pre-wrap;word-break:break-all;font:inherit",
+        "margin:0 0 8px;max-height:45vh;overflow:auto;background:var(--sidebar);padding:8px;border-radius:6px;white-space:pre-wrap;word-break:break-all;font:inherit",
     }, text);
 
   // openReqDetail shows one request in tabs: Overview (timing and status),
@@ -269,7 +269,7 @@ export function LogsView(): HTMLElement {
       tabContent.replaceChildren(cur ? cur.render() : document.createTextNode(""));
     };
     redraw();
-    const dlg = Modal(`${r.method} ${r.path}`, h("div", {}, tabBar, tabContent), { wide: true });
+    const dlg = Modal(`${r.method} ${r.path}`, h("div", {}, tabBar, tabContent), { full: true });
     openModal(dlg);
   };
 
