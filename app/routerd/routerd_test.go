@@ -204,11 +204,11 @@ func TestBeginEndRequest(t *testing.T) {
 		t.Fatalf("in-flight record = %+v", r.reqs)
 	}
 	r.reqMu.Unlock()
-	r.endRequest(seq, http.StatusOK, 1234, 99, "ok")
+	r.endRequest(seq, http.StatusOK, 1234, 99, "ok", "Content-Type: text/plain")
 	r.reqMu.Lock()
 	defer r.reqMu.Unlock()
 	rec := r.reqs[0]
-	if rec.Status != http.StatusOK || rec.DurMS != 1234 || rec.ResBytes != 99 || rec.ResBody != "ok" || rec.Effort != "high" {
+	if rec.Status != http.StatusOK || rec.DurMS != 1234 || rec.ResBytes != 99 || rec.ResBody != "ok" || rec.ResHeaders != "Content-Type: text/plain" || rec.Effort != "high" {
 		t.Fatalf("ended record = %+v", rec)
 	}
 }
@@ -398,6 +398,54 @@ func TestWebAndBridgePathsRecorded(t *testing.T) {
 	}
 	if len(records()) != 4 {
 		t.Fatalf("ring grew on /logs/requests: %+v", records())
+	}
+}
+
+func TestHeadersCaptured(t *testing.T) {
+	// with capture on, the request and response header dumps land in the
+	// record — both for a normal request and for an auth refusal
+	url, records := testRouter(t, routerstate.State{APIKey: "k", CaptureBodies: true}, "")
+
+	req, _ := http.NewRequest(http.MethodGet, url+"/", nil)
+	req.Header.Set("X-Test-Header", "yes")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	// a /v1/* refusal with a bad key
+	req2, _ := http.NewRequest(http.MethodPost, url+"/v1/chat/completions", strings.NewReader(`{}`))
+	req2.Header.Set("Authorization", "Bearer wrong")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+
+	recs := records()
+	if len(recs) != 2 {
+		t.Fatalf("ring = %+v, want two records", recs)
+	}
+	var ok, refusal apiRecord
+	for _, rec := range recs {
+		if rec.Path == "/" {
+			ok = rec
+		} else {
+			refusal = rec
+		}
+	}
+	if !strings.Contains(ok.ReqHeaders, "X-Test-Header: yes") {
+		t.Fatalf("req_headers = %q, want the custom request header", ok.ReqHeaders)
+	}
+	if ok.ResHeaders == "" || !strings.Contains(ok.ResHeaders, "Content-Type") {
+		t.Fatalf("res_headers = %q, want a response header dump", ok.ResHeaders)
+	}
+	if !strings.Contains(refusal.ReqHeaders, "Authorization: Bearer wrong") {
+		t.Fatalf("refusal req_headers = %q, want the captured Authorization header", refusal.ReqHeaders)
+	}
+	if refusal.ResHeaders == "" {
+		t.Fatal("refusal res_headers empty, want the 401 header dump")
 	}
 }
 

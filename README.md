@@ -147,7 +147,7 @@ Notes:
 
 - The app is a Go + TypeScript (Vite) app via
   [mygo](https://www.npmjs.com/package/mygo-cli): `mygo.config.ts`
-  defines the bundle (`com.kvnxp.splashmanager`), `version: "1.20.0"`
+  defines the bundle (`com.kvnxp.splashmanager`), `version: "1.21.0"`
   is the local-dev version placeholder (releases inject the tag
   version), and `buildCommand`/`devCommand` hard-code `bun`.
 - `start.sh` at the repo root is a gitignored local launcher (not

@@ -206,35 +206,70 @@ export function LogsView(): HTMLElement {
         "margin:0 0 8px;max-height:10rem;overflow:auto;background:var(--sidebar);padding:8px;border-radius:6px;white-space:pre-wrap;word-break:break-all;font:inherit",
     }, text);
 
-  // openReqDetail shows one request: timing, status and — when captured —
-  // the truncated bodies.
+  // openReqDetail shows one request in tabs: Overview (timing and status),
+  // Request (headers in + body in) and Response (headers out + body out).
+  // Headers and bodies are only there when capture is on.
   const openReqDetail = (r: RequestRecord) => {
     const kv = (k: string, v: string) =>
       h("div", { style: "display:flex;gap:8px;margin-bottom:4px" },
         h("span", { class: "muted", style: "flex:none;min-width:5.5rem" }, k),
         h("span", { style: "word-break:break-all" }, v));
-    const body = h("div", {},
-      kv("Time", new Date(r.at).toLocaleString()),
-      kv("Request", `${r.method} ${r.path}`),
-      ...(r.model ? [kv("Model", r.model)] : []),
-      kv("Status", String(r.status)),
-      kv("Duration", `${(r.dur_ms / 1000).toFixed(2)}s`),
-      kv("Bytes", `request ${r.req_bytes} · response ${r.res_bytes}`),
-      h("div", { style: "margin-top:10px" },
-        r.req_body || r.res_body
-          ? h("div", {},
-              ...(r.req_body ? [
-                h("div", { class: "muted", style: "margin-bottom:4px" }, "Request body"),
-                bodyPre(r.req_body),
-              ] : []),
-              ...(r.res_body ? [
-                h("div", { class: "muted", style: "margin-bottom:4px" }, "Response body"),
-                bodyPre(r.res_body),
-              ] : []))
-          : h("p", { class: "muted", style: "margin:8px 0 0" },
-              'Request/response bodies were not captured — enable "Include request & response bodies" in log settings (only future requests are affected).')),
-    );
-    const dlg = Modal(`${r.method} ${r.path}`, body, { wide: true });
+    const section = (title: string, text: string) =>
+      h("div", { style: "margin-bottom:12px" },
+        h("div", { class: "muted", style: "margin-bottom:4px" }, title),
+        bodyPre(text));
+    const notCaptured = () =>
+      h("p", { class: "muted", style: "margin:8px 0 0" },
+        'Headers and bodies were not captured — enable "Include request & response details" in log settings (only future requests are affected).');
+
+    const tabs: { id: string; label: string; render: () => HTMLElement }[] = [
+      {
+        id: "overview",
+        label: "Overview",
+        render: () =>
+          h("div", {},
+            kv("Time", new Date(r.at).toLocaleString()),
+            kv("Request", `${r.method} ${r.path}`),
+            ...(r.model ? [kv("Model", r.model)] : []),
+            kv("Status", r.status === 0 ? "in flight" : String(r.status)),
+            kv("Duration", `${(r.dur_ms / 1000).toFixed(2)}s`),
+            kv("Bytes", `request ${r.req_bytes} · response ${r.res_bytes}`)),
+      },
+      {
+        id: "request",
+        label: "Request",
+        render: () => {
+          const parts: HTMLElement[] = [];
+          if (r.req_headers) parts.push(section("Headers in", r.req_headers));
+          if (r.req_body) parts.push(section("Body in", r.req_body));
+          return parts.length ? h("div", {}, ...parts) : notCaptured();
+        },
+      },
+      {
+        id: "response",
+        label: "Response",
+        render: () => {
+          const parts: HTMLElement[] = [];
+          if (r.res_headers) parts.push(section("Headers out", r.res_headers));
+          if (r.res_body) parts.push(section("Body out", r.res_body));
+          return parts.length ? h("div", {}, ...parts) : notCaptured();
+        },
+      },
+    ];
+    let tab = tabs[0]?.id ?? "overview";
+    const tabBar = h("div", { style: "display:flex;gap:8px;margin-bottom:12px" });
+    const tabContent = h("div", {});
+    const redraw = () => {
+      tabBar.replaceChildren(...tabs.map((t) =>
+        h("button", {
+          class: `btn ${t.id === tab ? "btn-primary" : ""}`,
+          onclick: () => { tab = t.id; redraw(); },
+        }, t.label)));
+      const cur = tabs.find((t) => t.id === tab);
+      tabContent.replaceChildren(cur ? cur.render() : document.createTextNode(""));
+    };
+    redraw();
+    const dlg = Modal(`${r.method} ${r.path}`, h("div", {}, tabBar, tabContent), { wide: true });
     openModal(dlg);
   };
 
@@ -400,8 +435,8 @@ export function LogsView(): HTMLElement {
         master,
       ),
       switchRow(
-        "Include request & response bodies",
-        "Keep truncated (16 KB) bodies for the last 2000 requests in the router's memory. Bodies can contain prompts — off by default; only future requests are affected.",
+        "Include request & response details",
+        "Keep truncated (16 KB) headers and bodies for the last 2000 requests in the router's memory. They can contain prompts and auth headers — off by default; only future requests are affected.",
         bodies,
       ),
     ));

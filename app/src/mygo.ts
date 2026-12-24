@@ -570,6 +570,10 @@ export interface RequestRecord {
   req_body?: string;
   /** truncated, opt-in */
   res_body?: string;
+  /** "Key: value" dump, opt-in */
+  req_headers?: string;
+  /** "Key: value" dump, opt-in */
+  res_headers?: string;
 }
 
 /** Session is one saved slot-state file in <DataDir>/slots. */

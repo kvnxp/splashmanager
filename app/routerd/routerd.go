@@ -354,7 +354,10 @@ func (r *Router) authed(next http.Handler) http.Handler {
 			key := r.st.APIKey
 			r.mu.Unlock()
 			if key != "" && rec.Header.Get("Authorization") != "Bearer "+key {
-				sr := &statusRecorder{ResponseWriter: w}
+				r.mu.Lock()
+				capture := r.st.CaptureBodies
+				r.mu.Unlock()
+				sr := &statusRecorder{ResponseWriter: w, capture: capture, maxBody: bodyCap}
 				writeErr(sr, p, http.StatusUnauthorized, "invalid api key", "authentication_error")
 				if strings.HasPrefix(p, "/v1/") && p != "/v1/models" {
 					// recordAll skips /v1/* generation paths (proxyLogged
@@ -508,9 +511,22 @@ type apiRecord struct {
 	DurMS    int64  `json:"dur_ms"`
 	ReqBytes int64  `json:"req_bytes"`
 	ResBytes int64  `json:"res_bytes"`
-	Effort   string `json:"effort,omitempty"`   // reasoning effort the engine received; "" = not reasoning
-	ReqBody  string `json:"req_body,omitempty"` // truncated, opt-in
-	ResBody  string `json:"res_body,omitempty"` // truncated, opt-in
+	Effort     string `json:"effort,omitempty"`     // reasoning effort the engine received; "" = not reasoning
+	ReqBody    string `json:"req_body,omitempty"`   // truncated, opt-in
+	ResBody    string `json:"res_body,omitempty"`   // truncated, opt-in
+	ReqHeaders string `json:"req_headers,omitempty"` // "Key: value" dump, opt-in
+	ResHeaders string `json:"res_headers,omitempty"` // "Key: value" dump, opt-in
+}
+
+// headerText renders headers as sorted "Key: value" lines (the same shape
+// http.Header.Write produces) for the request-detail modal.
+func headerText(h http.Header) string {
+	if len(h) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	_ = h.Write(&b)
+	return strings.TrimSuffix(b.String(), "\r\n")
 }
 
 func truncateForLog(b []byte) string {
@@ -548,7 +564,7 @@ func (r *Router) appendRequest(rec apiRecord) int64 {
 	return rec.Seq
 }
 
-func (r *Router) endRequest(seq int64, status int, durMS, resBytes int64, resBody string) {
+func (r *Router) endRequest(seq int64, status int, durMS, resBytes int64, resBody, resHeaders string) {
 	r.reqMu.Lock()
 	defer r.reqMu.Unlock()
 	for i := range r.reqs {
@@ -557,6 +573,7 @@ func (r *Router) endRequest(seq int64, status int, durMS, resBytes int64, resBod
 			r.reqs[i].DurMS = durMS
 			r.reqs[i].ResBytes = resBytes
 			r.reqs[i].ResBody = resBody
+			r.reqs[i].ResHeaders = resHeaders
 			return
 		}
 	}
@@ -572,26 +589,34 @@ func (r *Router) recordFinished(start time.Time, rec *http.Request, sr *statusRe
 	if rec.ContentLength > 0 {
 		reqBytes = rec.ContentLength
 	}
+	reqHeaders := ""
+	if sr.capture {
+		reqHeaders = headerText(rec.Header)
+	}
 	r.addRequest(apiRecord{
-		At:       start.UnixMilli(),
-		Method:   rec.Method,
-		Path:     rec.URL.Path,
-		Status:   sr.status,
-		DurMS:    time.Since(start).Milliseconds(),
-		ReqBytes: reqBytes,
-		ResBytes: sr.bytes,
-		ResBody:  truncateForLog(sr.buf),
+		At:         start.UnixMilli(),
+		Method:     rec.Method,
+		Path:       rec.URL.Path,
+		Status:     sr.status,
+		DurMS:      time.Since(start).Milliseconds(),
+		ReqBytes:   reqBytes,
+		ResBytes:   sr.bytes,
+		ResBody:    truncateForLog(sr.buf),
+		ReqHeaders: reqHeaders,
+		ResHeaders: sr.hdrs,
 	})
 }
 
-// statusRecorder captures the response status, byte count and (opt-in) a
-// capped prefix of the body. It forwards Flush and unwraps so SSE streaming
-// and http.ResponseController keep working through it.
+// statusRecorder captures the response status, byte count, and — when
+// capture is on — a snapshot of the response headers and a capped prefix
+// of the body. It forwards Flush and unwraps so SSE streaming and
+// http.ResponseController keep working through it.
 type statusRecorder struct {
 	http.ResponseWriter
 	status  int
 	bytes   int64
 	buf     []byte
+	hdrs    string
 	capture bool
 	maxBody int
 }
@@ -599,6 +624,9 @@ type statusRecorder struct {
 func (sr *statusRecorder) WriteHeader(code int) {
 	if sr.status == 0 {
 		sr.status = code
+		if sr.capture {
+			sr.hdrs = headerText(sr.ResponseWriter.Header())
+		}
 	}
 	sr.ResponseWriter.WriteHeader(code)
 }
@@ -606,6 +634,10 @@ func (sr *statusRecorder) WriteHeader(code int) {
 func (sr *statusRecorder) Write(b []byte) (int, error) {
 	if sr.status == 0 {
 		sr.status = http.StatusOK
+		if sr.capture {
+			// implicit 200: headers are final by the first Write
+			sr.hdrs = headerText(sr.ResponseWriter.Header())
+		}
 	}
 	if sr.capture && len(sr.buf) < sr.maxBody {
 		room := sr.maxBody - len(sr.buf)
@@ -653,24 +685,27 @@ func (r *Router) proxyLogged(w http.ResponseWriter, rec *http.Request, st router
 	// bodies (both sides) are opt-in: the request body is only kept when
 	// the app enabled capture, like the response stream below
 	reqLog := []byte(nil)
+	reqHeaders := ""
 	if st.CaptureBodies {
 		reqLog = reqBody
+		reqHeaders = headerText(rec.Header)
 	}
 	start := time.Now()
 	sr := &statusRecorder{ResponseWriter: w, capture: st.CaptureBodies, maxBody: bodyCap}
 	// in-flight record first (Status 0): the Dashboard pairs it with
 	// the engine's active request to show the reasoning effort live
 	seq := r.beginRequest(apiRecord{
-		At:       start.UnixMilli(),
-		Method:   rec.Method,
-		Path:     p,
-		Model:    model,
-		Effort:   effort,
-		ReqBytes: int64(len(reqBody)),
-		ReqBody:  truncateForLog(reqLog),
+		At:         start.UnixMilli(),
+		Method:     rec.Method,
+		Path:       p,
+		Model:      model,
+		Effort:     effort,
+		ReqBytes:   int64(len(reqBody)),
+		ReqBody:    truncateForLog(reqLog),
+		ReqHeaders: reqHeaders,
 	})
 	proxyTo(st.EngineBase, "model_not_served: engine unreachable")(sr, rec)
-	r.endRequest(seq, sr.status, time.Since(start).Milliseconds(), sr.bytes, truncateForLog(sr.buf))
+	r.endRequest(seq, sr.status, time.Since(start).Milliseconds(), sr.bytes, truncateForLog(sr.buf), sr.hdrs)
 }
 
 // loadWait bounds how long a generation request holds on a model that is
