@@ -18,7 +18,7 @@ import (
 )
 
 func TestStatusRecorder(t *testing.T) {
-	sr := &statusRecorder{ResponseWriter: httptest.NewRecorder(), capture: true, maxBody: 4}
+	sr := &statusRecorder{ResponseWriter: httptest.NewRecorder(), capture: true}
 	// the implicit 200 of the first Write must be recorded
 	if _, err := sr.Write([]byte("abcdefgh")); err != nil {
 		t.Fatal(err)
@@ -29,8 +29,9 @@ func TestStatusRecorder(t *testing.T) {
 	if sr.bytes != 8 {
 		t.Fatalf("bytes = %d, want 8", sr.bytes)
 	}
-	if string(sr.buf) != "abcd" {
-		t.Fatalf("buf = %q, want the capped prefix", sr.buf)
+	// bodies are kept whole — no prefix truncation
+	if string(sr.buf) != "abcdefgh" {
+		t.Fatalf("buf = %q, want the whole body", sr.buf)
 	}
 	// an explicit WriteHeader wins, later ones are ignored
 	sr2 := &statusRecorder{ResponseWriter: httptest.NewRecorder()}
@@ -80,16 +81,54 @@ func TestRequestRing(t *testing.T) {
 	}
 }
 
-func TestTruncateForLog(t *testing.T) {
-	if got := truncateForLog(nil); got != "" {
-		t.Fatalf("nil = %q", got)
+func TestStatusRecorderBodyCap(t *testing.T) {
+	old := respBodyCap
+	respBodyCap = 100
+	defer func() { respBodyCap = old }()
+	sr := &statusRecorder{ResponseWriter: httptest.NewRecorder(), capture: true}
+	if _, err := sr.Write([]byte(strings.Repeat("x", respBodyCap+5))); err != nil {
+		t.Fatal(err)
 	}
-	if got := truncateForLog([]byte("hi")); got != "hi" {
-		t.Fatalf("small = %q", got)
+	if !sr.truncated {
+		t.Fatal("cap exceeded without the truncation flag")
 	}
-	big := make([]byte, bodyCap+5)
-	if got, want := truncateForLog(big), string(big[:bodyCap])+"…"; got != want {
-		t.Fatalf("truncated = %d bytes, want %d", len(got), len(want))
+	if len(sr.buf) != respBodyCap || !strings.HasSuffix(string(sr.buf), truncMark) {
+		t.Fatalf("buf = %q, want %d bytes ending with %q", sr.buf, respBodyCap, truncMark)
+	}
+}
+
+func TestBodyBudgetEvictsOldest(t *testing.T) {
+	old := bodyBudget
+	bodyBudget = 300
+	defer func() { bodyBudget = old }()
+	r := &Router{}
+	body := strings.Repeat("b", 100)
+	for _, p := range []string{"/a", "/b", "/c", "/d"} {
+		r.appendRequest(apiRecord{Path: p, ResBody: body})
+	}
+	// the 4th body did not fit: the oldest one gave its bytes up, the
+	// newest always keeps its body
+	r.reqMu.Lock()
+	if r.bodyBytes != bodyBudget {
+		t.Fatalf("bodyBytes = %d, want %d", r.bodyBytes, bodyBudget)
+	}
+	if r.reqs[0].ResBody != "" {
+		t.Fatal("oldest body should have been evicted")
+	}
+	if r.reqs[3].ResBody != body {
+		t.Fatal("newest body must stay")
+	}
+	r.reqMu.Unlock()
+	// endRequest accounts the completed body the same way
+	seq := r.beginRequest(apiRecord{Path: "/e"})
+	r.endRequest(seq, 200, 1, int64(len(body)), body, "")
+	r.reqMu.Lock()
+	defer r.reqMu.Unlock()
+	if r.bodyBytes != bodyBudget {
+		t.Fatalf("bodyBytes after endRequest = %d, want %d", r.bodyBytes, bodyBudget)
+	}
+	if r.reqs[4].ResBody != body {
+		t.Fatal("completed record must keep its body")
 	}
 }
 

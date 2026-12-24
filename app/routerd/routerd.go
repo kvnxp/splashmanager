@@ -100,9 +100,10 @@ type Router struct {
 	engFailsAt time.Time
 
 	// reqMu guards the API request ring the Logs view reads back.
-	reqMu  sync.Mutex
-	reqs   []apiRecord
-	reqSeq int64
+	reqMu     sync.Mutex
+	reqs      []apiRecord
+	reqSeq    int64
+	bodyBytes int64 // total stored body bytes across the ring (reqMu)
 }
 
 // Run loads the state, binds, and serves until the exit rule fires or a
@@ -357,7 +358,7 @@ func (r *Router) authed(next http.Handler) http.Handler {
 				r.mu.Lock()
 				capture := r.st.CaptureBodies
 				r.mu.Unlock()
-				sr := &statusRecorder{ResponseWriter: w, capture: capture, maxBody: bodyCap}
+				sr := &statusRecorder{ResponseWriter: w, capture: capture}
 				writeErr(sr, p, http.StatusUnauthorized, "invalid api key", "authentication_error")
 				if strings.HasPrefix(p, "/v1/") && p != "/v1/models" {
 					// recordAll skips /v1/* generation paths (proxyLogged
@@ -375,7 +376,7 @@ func (r *Router) authed(next http.Handler) http.Handler {
 // recordAll is the single request-capture point: every request that reaches
 // the router is recorded — every HTTP method, every path (web UI, RPC bridge,
 // engine API surface, utility endpoints, refusals) — with method, path,
-// status, duration, sizes, and, when body capture is on, truncated bodies.
+// status, duration, sizes, and, when body capture is on, full bodies.
 //
 // Excluded: /health and the /logs/* endpoints themselves. The app polls both
 // continuously (health every ~10s, the Logs/Dashboard views every 3s); they
@@ -400,7 +401,7 @@ func (r *Router) recordAll(next http.Handler) http.Handler {
 		r.mu.Lock()
 		capture := r.st.CaptureBodies
 		r.mu.Unlock()
-		sr := &statusRecorder{ResponseWriter: w, capture: capture, maxBody: bodyCap}
+		sr := &statusRecorder{ResponseWriter: w, capture: capture}
 		next.ServeHTTP(sr, rec)
 		r.recordFinished(start, rec, sr)
 	})
@@ -492,8 +493,21 @@ func (r *Router) handle(w http.ResponseWriter, rec *http.Request) {
 	proxyTo(st.EngineBase, "model_not_served: engine unreachable")(w, rec)
 }
 
-// bodyCap caps each captured body side (request or response) in the ring.
-const bodyCap = 16 << 10
+// respBodyCap is the sanity cap for ONE captured response body. Real
+// responses fit whole; only pathological streams (runaway engines, binary
+// dumps) stop here, and the stored body carries a visible truncation
+// marker. Bodies are otherwise kept complete — the modal scrolls.
+// var so tests can shrink it.
+var respBodyCap = 64 << 20
+
+// truncMark is appended when a response body hits respBodyCap.
+const truncMark = "\n…[body truncated]"
+
+// bodyBudget bounds the TOTAL body bytes kept across the ring. When a new
+// body would not fit, the oldest stored bodies are evicted first, so the
+// request being recorded always keeps its bodies. var so tests can shrink
+// it.
+var bodyBudget int64 = 256 << 20
 
 // reqRingCap bounds the in-memory request ring the Logs view reads back.
 // Generous because every path is recorded now (web UI, RPC bridge, API),
@@ -512,8 +526,8 @@ type apiRecord struct {
 	ReqBytes int64  `json:"req_bytes"`
 	ResBytes int64  `json:"res_bytes"`
 	Effort     string `json:"effort,omitempty"`     // reasoning effort the engine received; "" = not reasoning
-	ReqBody    string `json:"req_body,omitempty"`   // truncated, opt-in
-	ResBody    string `json:"res_body,omitempty"`   // truncated, opt-in
+	ReqBody    string `json:"req_body,omitempty"`   // kept whole, opt-in
+	ResBody    string `json:"res_body,omitempty"`   // kept whole, opt-in
 	ReqHeaders string `json:"req_headers,omitempty"` // "Key: value" dump, opt-in
 	ResHeaders string `json:"res_headers,omitempty"` // "Key: value" dump, opt-in
 }
@@ -529,14 +543,21 @@ func headerText(h http.Header) string {
 	return strings.TrimSuffix(b.String(), "\r\n")
 }
 
-func truncateForLog(b []byte) string {
-	if len(b) == 0 {
-		return ""
+// freeBodyBytes evicts stored bodies oldest-first until need bytes fit
+// under the global budget. Callers hold reqMu. The newest records are
+// spared: old records degrade to metadata-only under pressure.
+func (r *Router) freeBodyBytes(need int) {
+	for i := range r.reqs {
+		if r.bodyBytes+int64(need) <= bodyBudget {
+			return
+		}
+		o := &r.reqs[i]
+		n := int64(len(o.ReqBody)) + int64(len(o.ResBody))
+		if n > 0 {
+			o.ReqBody, o.ResBody = "", ""
+			r.bodyBytes -= n
+		}
 	}
-	if len(b) > bodyCap {
-		return string(b[:bodyCap]) + "…"
-	}
-	return string(b)
 }
 
 // addRequest appends one completed record, keeping the ring bounded.
@@ -557,16 +578,22 @@ func (r *Router) appendRequest(rec apiRecord) int64 {
 	defer r.reqMu.Unlock()
 	r.reqSeq++
 	rec.Seq = r.reqSeq
+	r.freeBodyBytes(len(rec.ReqBody) + len(rec.ResBody))
 	r.reqs = append(r.reqs, rec)
-	if len(r.reqs) > reqRingCap {
-		r.reqs = r.reqs[len(r.reqs)-reqRingCap:]
+	if over := len(r.reqs) - reqRingCap; over > 0 {
+		for _, o := range r.reqs[:over] {
+			r.bodyBytes -= int64(len(o.ReqBody)) + int64(len(o.ResBody))
+		}
+		r.reqs = r.reqs[over:]
 	}
+	r.bodyBytes += int64(len(rec.ReqBody)) + int64(len(rec.ResBody))
 	return rec.Seq
 }
 
 func (r *Router) endRequest(seq int64, status int, durMS, resBytes int64, resBody, resHeaders string) {
 	r.reqMu.Lock()
 	defer r.reqMu.Unlock()
+	r.freeBodyBytes(len(resBody))
 	for i := range r.reqs {
 		if r.reqs[i].Seq == seq {
 			r.reqs[i].Status = status
@@ -574,6 +601,7 @@ func (r *Router) endRequest(seq int64, status int, durMS, resBytes int64, resBod
 			r.reqs[i].ResBytes = resBytes
 			r.reqs[i].ResBody = resBody
 			r.reqs[i].ResHeaders = resHeaders
+			r.bodyBytes += int64(len(resBody))
 			return
 		}
 	}
@@ -601,24 +629,24 @@ func (r *Router) recordFinished(start time.Time, rec *http.Request, sr *statusRe
 		DurMS:      time.Since(start).Milliseconds(),
 		ReqBytes:   reqBytes,
 		ResBytes:   sr.bytes,
-		ResBody:    truncateForLog(sr.buf),
+		ResBody:    string(sr.buf),
 		ReqHeaders: reqHeaders,
 		ResHeaders: sr.hdrs,
 	})
 }
 
 // statusRecorder captures the response status, byte count, and — when
-// capture is on — a snapshot of the response headers and a capped prefix
-// of the body. It forwards Flush and unwraps so SSE streaming and
+// capture is on — a snapshot of the response headers and the full body
+// (up to respBodyCap). It forwards Flush and unwraps so SSE streaming and
 // http.ResponseController keep working through it.
 type statusRecorder struct {
 	http.ResponseWriter
-	status  int
-	bytes   int64
-	buf     []byte
-	hdrs    string
-	capture bool
-	maxBody int
+	status    int
+	bytes     int64
+	buf       []byte
+	hdrs      string
+	capture   bool
+	truncated bool
 }
 
 func (sr *statusRecorder) WriteHeader(code int) {
@@ -639,10 +667,15 @@ func (sr *statusRecorder) Write(b []byte) (int, error) {
 			sr.hdrs = headerText(sr.ResponseWriter.Header())
 		}
 	}
-	if sr.capture && len(sr.buf) < sr.maxBody {
-		room := sr.maxBody - len(sr.buf)
+	if sr.capture && len(sr.buf) < respBodyCap {
+		room := respBodyCap - len(sr.buf)
 		if len(b) > room {
 			sr.buf = append(sr.buf, b[:room]...)
+			if !sr.truncated {
+				sr.truncated = true
+				keep := respBodyCap - len(truncMark)
+				sr.buf = append(sr.buf[:keep], truncMark...)
+			}
 		} else {
 			sr.buf = append(sr.buf, b...)
 		}
@@ -663,7 +696,7 @@ func (sr *statusRecorder) Unwrap() http.ResponseWriter { return sr.ResponseWrite
 // proxyLogged streams a /v1/* request to the engine while recording it in
 // the request ring: the model the client asked for (applyProfile rewrites
 // the body), the response status and timing, byte counts, and — when the
-// app enabled it — truncated request/response bodies.
+// app enabled it — full request/response bodies.
 func (r *Router) proxyLogged(w http.ResponseWriter, rec *http.Request, st routerstate.State) {
 	p := rec.URL.Path
 	model, effort, reqBody := "", "", []byte(nil)
@@ -691,7 +724,7 @@ func (r *Router) proxyLogged(w http.ResponseWriter, rec *http.Request, st router
 		reqHeaders = headerText(rec.Header)
 	}
 	start := time.Now()
-	sr := &statusRecorder{ResponseWriter: w, capture: st.CaptureBodies, maxBody: bodyCap}
+	sr := &statusRecorder{ResponseWriter: w, capture: st.CaptureBodies}
 	// in-flight record first (Status 0): the Dashboard pairs it with
 	// the engine's active request to show the reasoning effort live
 	seq := r.beginRequest(apiRecord{
@@ -701,11 +734,11 @@ func (r *Router) proxyLogged(w http.ResponseWriter, rec *http.Request, st router
 		Model:      model,
 		Effort:     effort,
 		ReqBytes:   int64(len(reqBody)),
-		ReqBody:    truncateForLog(reqLog),
+		ReqBody:    string(reqLog),
 		ReqHeaders: reqHeaders,
 	})
 	proxyTo(st.EngineBase, "model_not_served: engine unreachable")(sr, rec)
-	r.endRequest(seq, sr.status, time.Since(start).Milliseconds(), sr.bytes, truncateForLog(sr.buf), sr.hdrs)
+	r.endRequest(seq, sr.status, time.Since(start).Milliseconds(), sr.bytes, string(sr.buf), sr.hdrs)
 }
 
 // loadWait bounds how long a generation request holds on a model that is

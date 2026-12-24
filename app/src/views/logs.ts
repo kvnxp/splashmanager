@@ -1,6 +1,7 @@
 import { h } from "../ui";
 import { Toast } from "../components/toast";
 import { Modal, openModal } from "../components/modal";
+import { reassembleSSE } from "../sse";
 import { events, API, type Line, type RequestRecord, type LogFilterRules } from "../mygo";
 
 const SOURCES = ["all", "app", "engine", "downloads"] as const;
@@ -251,7 +252,19 @@ export function LogsView(): HTMLElement {
         render: () => {
           const parts: HTMLElement[] = [];
           if (r.res_headers) parts.push(section("Headers out", r.res_headers));
-          if (r.res_body) parts.push(section("Body out", r.res_body));
+          if (r.res_body) {
+            // event streams are reassembled into one clean JSON; the raw
+            // chunks stay one click away
+            const merged = reassembleSSE(r.res_body);
+            if (merged !== null) {
+              parts.push(section("Body out (stream reassembled)", merged));
+              parts.push(h("details", {},
+                h("summary", { class: "muted", style: "cursor:pointer;margin-bottom:4px" }, "Raw stream"),
+                bodyPre(r.res_body)));
+            } else {
+              parts.push(section("Body out", r.res_body));
+            }
+          }
           return parts.length ? h("div", {}, ...parts) : notCaptured();
         },
       },
@@ -436,7 +449,7 @@ export function LogsView(): HTMLElement {
       ),
       switchRow(
         "Include request & response details",
-        "Keep truncated (16 KB) headers and bodies for the last 2000 requests in the router's memory. They can contain prompts and auth headers — off by default; only future requests are affected.",
+        "Keep headers and full bodies for the last 2000 requests in the router's memory (under a 256 MB budget — oldest bodies give way first). They can contain prompts and auth headers — off by default; only future requests are affected.",
         bodies,
       ),
     ));
