@@ -552,6 +552,8 @@ export interface RequestRecord {
   dur_ms: number;
   req_bytes: number;
   res_bytes: number;
+  /** reasoning effort the engine received; "" = not reasoning (Status 0 = in flight) */
+  effort?: string;
   /** truncated, opt-in */
   req_body?: string;
   /** truncated, opt-in */
@@ -602,6 +604,9 @@ export interface Status {
   maximum_context_tokens: number;
   thermal_state: string;
   vision: boolean;
+  reasoning_switch: boolean;
+  /** server --reasoning-effort default; null = per-request */
+  reasoning_effort: string | null;
   admission: { waiting: number };
   loop: { tick_host_ms: Distribution | null };
   instance: { model: string; started_at: number };

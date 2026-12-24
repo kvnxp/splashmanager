@@ -58,7 +58,14 @@ function requestRate(r: ActiveRequest, done: number): number | null {
   return rate;
 }
 
-function requestRow(r: ActiveRequest, prefillRate: number | null = null) {
+// Reasoning indicator for a live row, rendered as a badge inside the
+// stats line right after the elapsed seconds — only when the request
+// is reasoning (empty effort renders nothing)
+function thinkingBadge(effort: string | null | undefined) {
+  return effort ? Badge(`thinking: ${effort}`, "neutral") : null;
+}
+
+function requestRow(r: ActiveRequest, prefillRate: number | null = null, effort = "") {
   let done: number, total: number | null;
   if (r.phase === "prefill") { done = r.prompt_processed; total = r.prompt_tokens; }
   else if (r.phase === "decode") { done = r.generated_tokens; total = r.max_new_tokens ?? null; }
@@ -79,7 +86,7 @@ function requestRow(r: ActiveRequest, prefillRate: number | null = null) {
   return h("div", { class: "live-row" },
     Badge(`${r.phase} #${r.id}`, PHASE_TONE[r.phase] ?? "warn"),
     bar,
-    h("span", { class: "live-stats" }, stats.join(" · ")));
+    h("span", { class: "live-stats" }, stats.join(" · "), thinkingBadge(effort)));
 }
 
 // Full-width banner: the model (served, or the one loading) and what the
@@ -87,8 +94,11 @@ function requestRow(r: ActiveRequest, prefillRate: number | null = null) {
 // active request, stacked). Splash reads its /status rows; mlx-serve and
 // llama.cpp have no per-request status API, so the banner shows what they
 // do report: running/prefilling gauges and the log-parsed prefill.
-function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaRequest | null, llamaSessions: Session[] = [], llamaSlots: SlotState[] = []) {
+function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaRequest | null, llamaSessions: Session[] = [], llamaSlots: SlotState[] = [], efforts: string[] = []) {
   const st = s.status;
+  // single-request engines (llama.cpp/mlx-serve rows are aggregates of
+  // one row): the badge is unambiguous only with one request in flight
+  const soloEffort = efforts.length === 1 ? efforts[0] : "";
   const loading = s.procStatus === "starting" && !!s.procModel;
   const model = loading ? s.procModel! : s.model || st?.instance?.model?.replace(/^local\//, "") || "—";
   const rows: HTMLElement[] = [];
@@ -112,7 +122,7 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
         h("div", { class: "progress live-progress", "aria-label": "prefill progress" },
           h("div", { class: "progress-bar", style: `width:${pctV}%` })),
         h("span", { class: "live-stats" },
-          `${num(req.tok_s)} tok/s · ${num(req.tokens)} tok · ${pctV}%`)));
+          `${num(req.tok_s)} tok/s · ${num(req.tokens)} tok · ${pctV}%`, thinkingBadge(soloEffort))));
     }
     if (req && req.phase === "decode") {
       // live decode from the engine's n_gen/tg_3s log lines — the
@@ -122,7 +132,7 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
         h("div", { class: "progress live-progress", "aria-label": "decode progress" },
           h("div", { class: "progress-bar indeterminate" })),
         h("span", { class: "live-stats" },
-          `${tok(req.tok_s)} · ${num(req.tokens)} tok generated`)));
+          `${tok(req.tok_s)} · ${num(req.tokens)} tok generated`, thinkingBadge(soloEffort))));
     }
     if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, "no active requests"));
     // session quick-restore: with saved sessions and an idle slot, one row
@@ -151,7 +161,7 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
         h("div", { class: "progress live-progress", "aria-label": "engine activity" },
           h("div", { class: "progress-bar indeterminate" })),
         h("span", { class: "live-stats" },
-          `${num(g.requests_running)} running · ${num(g.requests_prefilling)} prefilling`)));
+          `${num(g.requests_running)} running · ${num(g.requests_prefilling)} prefilling`, thinkingBadge(soloEffort))));
     } else {
       rows.push(h("div", { class: "live-row muted" }, "no active requests"));
     }
@@ -160,7 +170,15 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
       if (!(st?.active_requests ?? []).some((r) => r.id === id)) lastSample.delete(id);
     const cp = st?.metrics?.current_prefill_batch;
     const prefillRate = cp && cp.tokens_per_second > 0 ? cp.tokens_per_second : null;
-    rows.push(...(st?.active_requests ?? []).map((r) => requestRow(r, prefillRate)));
+    // reasoning level per row: the server --reasoning-effort default
+    // (when the engine was launched with one) forces every request;
+    // otherwise the effort the router observed is paired with the
+    // active requests by arrival order (both lists are arrival-ordered;
+    // requests sent straight to the engine port have no router record)
+    const serverEffort = st?.reasoning_effort ?? null;
+    const rowEffort = (i: number) =>
+      serverEffort != null ? (serverEffort === "none" ? "" : serverEffort) : (efforts[i] ?? "");
+    rows.push(...(st?.active_requests ?? []).map((r, i) => requestRow(r, prefillRate, rowEffort(i))));
     if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, st ? "no active requests" : "waiting for /status…"));
   }
   const title = h("div", { class: "live-model", style: "display:flex;justify-content:space-between;align-items:center" },
@@ -472,6 +490,16 @@ export function DashboardView(): HTMLElement {
   let lcppLoading = false;
   let lcppSessions: Session[] = [];
   let lcppSlots: SlotState[] = [];
+  // reasoning efforts of the requests in flight through the router
+  // (ring records with status 0), arrival-ordered — liveBanner pairs
+  // them with the engine's active requests by position
+  let inflightEfforts: string[] = [];
+  const refreshInflight = () => {
+    void API.apiRequests().then((recs) => {
+      inflightEfforts = (recs ?? []).filter((r) => r.status === 0).map((r) => r.effort ?? "");
+      if (root.isConnected) render();
+    }).catch(() => { inflightEfforts = []; });
+  };
   let llamaRunnerLabel = "Managed llama.cpp";
   const refreshLlamaRunnerLabel = () => {
     void Promise.all([
@@ -490,8 +518,9 @@ export function DashboardView(): HTMLElement {
   };
   refreshLlamaRunnerLabel();
   refreshCache();
+  refreshInflight();
   const render = () => {
-    const b = liveBanner(state, mlx, lcppReq, lcppSessions, lcppSlots);
+    const b = liveBanner(state, mlx, lcppReq, lcppSessions, lcppSlots, inflightEfforts);
     root.replaceChild(b, banner);
     banner = b;
     if (state.engineKind === "mlx-serve") body.replaceChildren(...mlxSections(mlx, mlxLoading), cacheSection(cacheStats, refreshCache));
@@ -505,6 +534,7 @@ export function DashboardView(): HTMLElement {
       return;
     }
     refreshCache();
+    refreshInflight();
     if (state.engineKind === "llama-cpp") {
       lcppLoading = true;
       void API.llamaRequestMetrics().then((r) => { lcppReq = r; }).catch(() => { lcppReq = null; });

@@ -994,6 +994,7 @@ type RequestRecord struct {
 	DurMS    int64  `json:"dur_ms"`
 	ReqBytes int64  `json:"req_bytes"`
 	ResBytes int64  `json:"res_bytes"`
+	Effort   string `json:"effort,omitempty"`   // reasoning effort the engine received; "" = not reasoning (Status 0 = in flight)
 	ReqBody  string `json:"req_body,omitempty"` // truncated, opt-in
 	ResBody  string `json:"res_body,omitempty"` // truncated, opt-in
 }
