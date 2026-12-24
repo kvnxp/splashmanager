@@ -51,6 +51,28 @@ dev (development) ——merge——▶ main ——tag vX.Y.Z——▶ Release pa
    can't self-update in place; older copies fall back to the
    release page.
 
+## When hosted macOS runners never pick up the job
+
+The Release job waits for a hosted macOS runner; if GitHub never
+delivers one (observed Dec 2026: jobs queued 15+ min on both
+`macos-26` and `macos-15` with zero steps executed, while the
+same build takes ~10 s locally), build and publish from a real
+arm64 Mac with the same steps the workflow runs:
+
+1. On the tagged commit: `bun install --frozen-lockfile` and
+   `bun run build` in `app/` (the config `version:` already
+   matches the tag on `main`).
+2. `ditto -c -k --sequesterRsrc --keepParent SplashManager.app
+   splashmanager-<version>-arm64.zip` in
+   `app/build/darwin-arm64/`, then `shasum -a 256` of the DMG and
+   zip into `SHA256SUMS`.
+3. Cancel the stuck queued run, create the Release via the
+   GitHub API (`POST /repos/<owner>/<repo>/releases` with
+   `tag_name`, name `SplashManager <version>`, and the notes file
+   as body) and upload the three assets to its `upload_url`.
+4. Verify by downloading the published assets and running
+   `shasum -a 256 -c SHA256SUMS`.
+
 ## Versioning
 
 - Tags are semver with a `v` prefix: `vX.Y.Z` (e.g. `v0.1.0`,
