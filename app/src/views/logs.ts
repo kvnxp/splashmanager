@@ -1,7 +1,7 @@
 import { h } from "../ui";
 import { Toast } from "../components/toast";
 import { Modal, openModal } from "../components/modal";
-import { events, API, type Line, type RequestRecord } from "../mygo";
+import { events, API, type Line, type RequestRecord, type LogFilterRules } from "../mygo";
 
 const SOURCES = ["all", "app", "engine", "downloads"] as const;
 
@@ -31,6 +31,65 @@ const endpointOf = (path: string): Endpoint => {
 
 const fmtClock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour12: false });
 
+// matchPat matches a request path against one filter pattern: exact, or
+// * as a wildcard ("/assets/*", "/v1/*").
+const matchPat = (path: string, pat: string): boolean => {
+  if (pat === path) return true;
+  if (!pat.includes("*")) return false;
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp("^" + pat.split("*").map(esc).join("[\\s\\S]*") + "$").test(path);
+};
+const matchesAny = (path: string, pats: string[]) => pats.some((p) => matchPat(path, p));
+
+// The default rules when the setting is unset — /rpc is the app's own bridge
+// traffic (event polling, auth) and would otherwise flood the list.
+const DEFAULT_FILTERS: LogFilterRules = { include: [], exclude: ["/rpc"] };
+
+// ---- right-click context menu (filter rules) ----
+
+let ctxMenu: { el: HTMLElement; off: () => void } | null = null;
+
+const closeCtxMenu = () => {
+  if (!ctxMenu) return;
+  ctxMenu.off();
+  ctxMenu.el.remove();
+  ctxMenu = null;
+};
+
+// showCtxMenu opens a minimal context menu at the cursor; it closes on the
+// next click outside, on Esc, or when an entry is picked.
+const showCtxMenu = (x: number, y: number, entries: { label: string; fn: () => void }[]) => {
+  closeCtxMenu();
+  const menu = h("div", {
+    style:
+      "position:fixed;z-index:999;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:4px;box-shadow:0 6px 20px rgba(0,0,0,.35);min-width:13rem",
+  });
+  for (const e of entries) {
+    const item = h("div", {
+      style: "padding:6px 10px;border-radius:5px;cursor:pointer;white-space:nowrap",
+      onclick: () => { closeCtxMenu(); e.fn(); },
+      onmouseenter: () => { item.style.background = "var(--sidebar)"; },
+      onmouseleave: () => { item.style.background = ""; },
+    }, e.label);
+    menu.append(item);
+  }
+  document.body.append(menu);
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - r.width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - r.height - 4))}px`;
+  const away = (ev: MouseEvent) => { if (!menu.contains(ev.target as Node)) closeCtxMenu(); };
+  const key = (ev: KeyboardEvent) => { if (ev.key === "Escape") closeCtxMenu(); };
+  document.addEventListener("mousedown", away);
+  document.addEventListener("keydown", key);
+  ctxMenu = {
+    el: menu,
+    off: () => {
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", key);
+    },
+  };
+};
+
 // One subscription for the app's lifetime, delegating to whichever LogsView
 // is mounted last — re-mounting the view must not stack listeners (duplicated
 // lines) or leak closures of detached views.
@@ -55,6 +114,17 @@ export function LogsView(): HTMLElement {
   let reqs: RequestRecord[] = [];
   let seenSeq = 0;
 
+  // filter rules (persisted): exclude patterns hide matching requests; any
+  // include pattern restricts the list to matching requests (exclude wins)
+  let filters: LogFilterRules = { include: [], exclude: [] };
+  const ruleCount = () => filters.include.length + filters.exclude.length;
+
+  const saveFilters = () => {
+    void API.setLogFilters(filters).catch(() => { /* store not ready */ });
+    renderFilters();
+    if (source === "requests") renderReqs();
+  };
+
   const lineEl = (l: Line) =>
     h("div", { class: `log-line log-${l.source}` },
       h("span", { class: "log-time muted" }, l.at),
@@ -72,8 +142,33 @@ export function LogsView(): HTMLElement {
   const reqLine = (r: RequestRecord) =>
     h("div", {
       class: `log-line log-requests${r.status >= 400 ? " log-err" : ""}`,
-      title: "Click for details",
+      title: "Click for details · right-click for filter options",
       onclick: () => openReqDetail(r),
+      oncontextmenu: (ev: MouseEvent) => {
+        ev.preventDefault();
+        const excluded = filters.exclude.includes(r.path);
+        const onlyThis = filters.include.length === 1 && filters.include[0] === r.path;
+        showCtxMenu(ev.clientX, ev.clientY, [
+          {
+            label: excluded ? `Show ${r.path}` : `Exclude ${r.path}`,
+            fn: () => {
+              filters.exclude = excluded
+                ? filters.exclude.filter((p) => p !== r.path)
+                : [...filters.exclude, r.path];
+              saveFilters();
+            },
+          },
+          {
+            label: onlyThis ? "Show all paths" : `Show only ${r.path}`,
+            fn: () => {
+              filters.include = onlyThis ? [] : [r.path];
+              if (!onlyThis) filters.exclude = filters.exclude.filter((p) => p !== r.path);
+              saveFilters();
+            },
+          },
+          { label: "Manage filters…", fn: openFilterModal },
+        ]);
+      },
     },
       h("span", { class: "log-time muted" }, fmtClock(r.at)),
       h("span", { class: "log-src" }, "[requests]"),
@@ -82,6 +177,8 @@ export function LogsView(): HTMLElement {
 
   const filteredReqs = () =>
     reqs.filter((r) =>
+      (!filters.include.length || matchesAny(r.path, filters.include)) &&
+      !matchesAny(r.path, filters.exclude) &&
       (endpoint === "all" || endpointOf(r.path) === endpoint) &&
       (statusF === "all" ||
         (statusF === "2xx" && r.status < 300) ||
@@ -97,7 +194,7 @@ export function LogsView(): HTMLElement {
         source: "requests",
         at: fmtClock(Date.now()),
         text: reqs.length
-          ? "(no requests match the filters)"
+          ? `(no requests match the filters${ruleCount() ? " or filter rules" : ""})`
           : "(no requests yet — they appear here as they hit the router)",
       }));
     }
@@ -138,6 +235,90 @@ export function LogsView(): HTMLElement {
               'Request/response bodies were not captured — enable "Include request & response bodies" in log settings (only future requests are affected).')),
     );
     const dlg = Modal(`${r.method} ${r.path}`, body, { wide: true });
+    openModal(dlg);
+  };
+
+  // openFilterModal manages the filter rules: remove existing ones, add new
+  // patterns as include/exclude, or clear everything. Patterns match request
+  // paths exactly or with * as a wildcard.
+  const openFilterModal = () => {
+    const body = h("div", {});
+    const dlg = Modal("Request filters", body, { wide: true });
+
+    const ruleList = (title: string, kind: "include" | "exclude", empty: string) => {
+      const pats = filters[kind];
+      return h("div", { style: "margin-bottom:12px" },
+        h("div", { class: "muted", style: "margin-bottom:4px" }, title),
+        pats.length
+          ? h("div", {}, ...pats.map((p) =>
+              h("div", { style: "display:flex;align-items:center;gap:8px;margin-bottom:4px" },
+                h("code", { style: "flex:1;word-break:break-all" }, p),
+                h("button", {
+                  class: "btn",
+                  title: "Remove rule",
+                  onclick: () => {
+                    filters[kind] = filters[kind].filter((x) => x !== p);
+                    apply();
+                  },
+                }, "✕"),
+              ),
+            ))
+          : h("div", { class: "muted" }, empty),
+      );
+    };
+
+    const input = h("input", {
+      type: "text",
+      placeholder: "pattern, e.g. /assets/*",
+      style: "flex:1;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--sidebar);color:inherit;font:inherit",
+    }) as HTMLInputElement;
+    const sel = h("select", {
+      style: "padding:6px;border-radius:6px;border:1px solid var(--border);background:var(--sidebar);color:inherit;font:inherit",
+    }) as HTMLSelectElement;
+    sel.append(
+      h("option", { value: "exclude" }, "Exclude"),
+      h("option", { value: "include" }, "Include only"),
+    );
+    const addBtn = h("button", {
+      class: "btn btn-primary",
+      onclick: () => {
+        const pat = input.value.trim();
+        if (!pat) return;
+        const kind = sel.value === "include" ? "include" : "exclude";
+        if (!filters[kind].includes(pat)) filters[kind] = [...filters[kind], pat];
+        input.value = "";
+        apply();
+      },
+    }, "Add");
+    input.onkeydown = (ev: KeyboardEvent) => {
+      if (ev.key === "Enter") addBtn.click();
+    };
+
+    const redraw = () => {
+      body.replaceChildren(
+        h("p", { class: "muted", style: "margin-top:0" },
+          "Exclude patterns hide matching requests. When any include pattern exists, only matching requests show. Exclude wins over include. * is a wildcard."),
+        ruleList("Excluded", "exclude", "(none — everything shows)"),
+        ruleList("Included only", "include", "(none — no include restriction)"),
+        h("div", { style: "display:flex;gap:8px;margin-top:8px" }, input, sel, addBtn),
+        h("div", { style: "margin-top:12px;display:flex;justify-content:flex-end" },
+          ruleCount()
+            ? h("button", {
+                class: "btn",
+                onclick: () => {
+                  filters = { include: [], exclude: [] };
+                  apply();
+                },
+              }, "Clear all")
+            : null),
+      );
+    };
+    const apply = () => {
+      saveFilters();
+      redraw();
+    };
+
+    redraw();
     openModal(dlg);
   };
 
@@ -249,6 +430,11 @@ export function LogsView(): HTMLElement {
         }, s),
       ),
       h("div", { style: "flex:1" }),
+      ...(reqOn ? [h("button", {
+        class: "btn",
+        title: "Request filter rules",
+        onclick: openFilterModal,
+      }, ruleCount() ? `Filters (${ruleCount()})` : "Filters")] : []),
       h("button", {
         class: "btn",
         title: "Log settings",
@@ -325,6 +511,10 @@ export function LogsView(): HTMLElement {
     try {
       reqOn = await API.logRequests();
       reqBodies = await API.logRequestBodies();
+      const f = await API.logFilters();
+      filters = f && Array.isArray(f.include) && Array.isArray(f.exclude)
+        ? { include: [...f.include], exclude: [...f.exclude] }
+        : { include: [], exclude: [...DEFAULT_FILTERS.exclude] };
     } catch { /* store not ready — treat as off */ }
     if (generation !== loadGeneration) return;
     renderFilters();

@@ -362,6 +362,17 @@ export interface LoadProgress {
   steps: number;
 }
 
+/**
+ * LogFilterRules are the Logs view's request filter rules: when Include is
+ * non-empty only paths matching one of its patterns show; Exclude patterns
+ * always win (a path matching both is hidden). Patterns support * as a
+ * wildcard ("/assets/*", "/v1/*"); anything else is an exact path match.
+ */
+export interface LogFilterRules {
+  include: string[];
+  exclude: string[];
+}
+
 /** MemoryAccount is one account of the engine's memory ledger. */
 export interface MemoryAccount {
   name: string;
@@ -985,6 +996,13 @@ export const API = {
    */
   loadProgress: bind<[], LoadProgress>("API.LoadProgress", () => []),
   /**
+   * LogFilters returns the persisted request filter rules (setting
+   * log_filters). Unset rules default to excluding /rpc: the app's own UI
+   * bridge traffic is the ring's biggest noise source and is hidden until
+   * the user enables it in the Logs view.
+   */
+  logFilters: bind<[], LogFilterRules>("API.LogFilters", () => []),
+  /**
    * LogRequestBodies reports whether the router captures request/response
    * bodies in the ring (setting log_request_bodies).
    */
@@ -1196,6 +1214,8 @@ export const API = {
   setLlamaOptions: bind<[Record<string, string>], void>("API.SetLlamaOptions", (o: Record<string, string>) => [o]),
   /** SetLlamaRunnerOverride persists a per-model llama.cpp runner ID. */
   setLlamaRunnerOverride: bind<[string, string], void>("API.SetLlamaRunnerOverride", (modelID: string, runnerID: string) => [modelID, runnerID]),
+  /** SetLogFilters persists the request filter rules. */
+  setLogFilters: bind<[LogFilterRules], void>("API.SetLogFilters", (rules: LogFilterRules) => [rules]),
   /**
    * SetLogRequestBodies persists the toggle and syncs the router so it starts
    * (or stops) capturing bodies within a second, no restart needed.
