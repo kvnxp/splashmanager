@@ -1,8 +1,10 @@
 # Releasing SplashManager
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`)
-from a version tag on `main`. Nothing is published from `dev` or from
-an untagged push to `main`.
+Releases are built locally on an arm64 Mac and uploaded from there
+(see "Build and publish locally" below) from a version tag on
+`main`. Nothing is published from `dev` or from an untagged push to
+`main`. The GitHub Actions workflow (`.github/workflows/release.yml`)
+exists only as a manual fallback.
 
 ## Flow
 
@@ -33,31 +35,26 @@ dev (development) ——merge——▶ main ——tag vX.Y.Z——▶ Release pa
    git push origin v1.2.0
    ```
 
-5. Watch the **Release** workflow run (GitHub → Actions). It:
-   - checks out the tag on `macos-15` (arm64),
-   - rewrites `version:` in `app/mygo.config.ts` from the tag
-     (working tree only, never committed back),
-   - runs `bun run build` (`mygo build`: `build:web` first, then the
-     Go compile and DMG),
-   - zips the built `.app`
-     (`splashmanager-<version>-arm64.zip`, via `ditto`) — the asset
-     the in-app self-updater downloads, verifies and swaps in place,
-   - writes `SHA256SUMS` for the DMG and the zip,
-   - publishes the GitHub Release with the DMG + zip + `SHA256SUMS`
-     and the notes from step 3.
+5. Build and publish locally (see the section below): on the tagged
+   commit, `bun run build`, zip the `.app` via `ditto`, write
+   `SHA256SUMS`, cancel the queued **Release** workflow run the tag
+   triggered, and publish the GitHub Release (DMG + zip +
+   `SHA256SUMS` + the notes from step 3) via the API.
 6. Verify on the Releases page: assets present, notes correct.
    Download the DMG, install, and launch the app once. Also confirm
    the `.zip` asset is attached — releases without it (pre-1.0.0)
    can't self-update in place; older copies fall back to the
    release page.
 
-## When hosted macOS runners never pick up the job
+## Build and publish locally (the default)
 
-The Release job waits for a hosted macOS runner; if GitHub never
-delivers one (observed Dec 2026: jobs queued 15+ min on both
-`macos-26` and `macos-15` with zero steps executed, while the
-same build takes ~10 s locally), build and publish from a real
-arm64 Mac with the same steps the workflow runs:
+Release builds run on a local arm64 Mac, not on GitHub hosted
+runners: the hosted macOS pools left the Release job queued with
+zero steps executed (Dec 2026, on both `macos-26` and `macos-15`),
+while the same build takes ~10 s locally. The tag push still
+triggers the **Release** workflow — cancel that queued run so it
+cannot publish a duplicate later. Steps, mirroring what the
+workflow does:
 
 1. On the tagged commit: `bun install --frozen-lockfile` and
    `bun run build` in `app/` (the config `version:` already
