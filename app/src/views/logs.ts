@@ -5,7 +5,7 @@ import { events, API, type Line, type RequestRecord } from "../mygo";
 
 const SOURCES = ["all", "app", "engine", "api", "downloads"] as const;
 
-// "requests" is the router's /v1/* ring — its source button only exists
+// "requests" is the router's API request ring — its source button only exists
 // while the "API requests" toggle is on.
 type Source = (typeof SOURCES)[number] | "requests";
 
@@ -20,7 +20,7 @@ const endpointOf = (path: string): Endpoint => {
   if (path === "/v1/chat/completions") return "chat";
   if (path === "/v1/completions") return "completions";
   if (path === "/v1/messages") return "messages";
-  if (path === "/v1/models") return "models";
+  if (path === "/v1/models" || path === "/models") return "models";
   return "other";
 };
 
@@ -92,7 +92,7 @@ export function LogsView(): HTMLElement {
         at: fmtClock(Date.now()),
         text: reqs.length
           ? "(no requests match the filters)"
-          : "(no API requests yet — they appear here as they hit /v1/*)",
+          : "(no API requests yet — they appear here as they hit the API port)",
       }));
     }
     pre.scrollTop = pre.scrollHeight;
@@ -209,8 +209,8 @@ export function LogsView(): HTMLElement {
     };
     const dlg = Modal("Log settings", h("div", {},
       switchRow(
-        "API requests (/v1/*)",
-        "Show the requests hitting the public API — with endpoint and status filters — in this log.",
+        "API requests",
+        "Show the requests hitting the API port — every query, refused call included — with endpoint and status filters — in this log.",
         master,
       ),
       switchRow(

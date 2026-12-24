@@ -18,11 +18,18 @@
 //	/rpc, /events,
 //	/auth, /shim.js   → the embedded relay (ui_port): the web bridge that
 //	                    lets the Vite page talk to Go in a regular browser
-//	/logs/requests    → the captured /v1/* request ring (Bearer-authed);
+//	/logs/requests    → the captured API request ring (Bearer-authed);
 //	/.../clear        → empties it
 //	everything else   → streamed to the managed engine (OpenAI + Anthropic
 //	                    dialects), with the model-id rewrite and profile
 //	                    injection the embedded relay performs
+//
+// Request capture: every request on the API surface lands in the request
+// ring the app's Logs view reads — registry listings, the engine's utility
+// endpoints, generation calls (in flight first, so the Dashboard can pair
+// them with the engine's active requests) and refused calls (401, no-engine
+// 503). The /health and /ready liveness probes and the /logs/* plumbing
+// are not recorded — they would flush the bounded ring.
 //
 // Lifecycle: the app writes routerstate (~/splashmanager/router.json) and
 // spawns this binary detached. The router re-reads the state file every
@@ -90,7 +97,7 @@ type Router struct {
 	engFails   int
 	engFailsAt time.Time
 
-	// reqMu guards the /v1/* request ring the Logs view reads back.
+	// reqMu guards the API request ring the Logs view reads back.
 	reqMu  sync.Mutex
 	reqs   []apiRecord
 	reqSeq int64
@@ -342,7 +349,14 @@ func (r *Router) authed(next http.Handler) http.Handler {
 			key := r.st.APIKey
 			r.mu.Unlock()
 			if key != "" && rec.Header.Get("Authorization") != "Bearer "+key {
-				writeErr(w, p, http.StatusUnauthorized, "invalid api key", "authentication_error")
+				start := time.Now()
+				sr := &statusRecorder{ResponseWriter: w}
+				writeErr(sr, p, http.StatusUnauthorized, "invalid api key", "authentication_error")
+				if isAPIPath(p) {
+					// refused API calls show up in the request log like any
+					// other; /logs/* refusals stay out (the log's own plumbing)
+					r.recordFinished(start, rec, sr)
+				}
 				return
 			}
 		}
@@ -422,15 +436,24 @@ func (r *Router) handle(w http.ResponseWriter, rec *http.Request) {
 	st := r.st
 	r.mu.Unlock()
 	if st.EngineBase == "" {
+		start := time.Now()
+		sr := &statusRecorder{ResponseWriter: w}
 		w.Header().Set("Retry-After", "5")
-		writeErr(w, p, 503, "model_not_served: no engine", "server_error")
+		writeErr(sr, p, 503, "model_not_served: no engine", "server_error")
+		r.recordFinished(start, rec, sr)
 		return
 	}
 	if strings.HasPrefix(p, "/v1/") {
 		r.proxyLogged(w, rec, st)
 		return
 	}
-	proxyTo(st.EngineBase, "model_not_served: engine unreachable")(w, rec)
+	// engine utility endpoints (/status, /metrics, /tokenize,
+	// /apply-template, …): stream through as before, recording the finished
+	// request so every API-port query lands in the log
+	start := time.Now()
+	sr := &statusRecorder{ResponseWriter: w, capture: st.CaptureBodies, maxBody: bodyCap}
+	proxyTo(st.EngineBase, "model_not_served: engine unreachable")(sr, rec)
+	r.recordFinished(start, rec, sr)
 }
 
 // bodyCap caps each captured body side (request or response) in the ring.
@@ -439,7 +462,7 @@ const bodyCap = 16 << 10
 // reqRingCap bounds the in-memory request ring the Logs view reads back.
 const reqRingCap = 500
 
-// apiRecord is one captured /v1/* request in the ring.
+// apiRecord is one captured API request in the ring.
 type apiRecord struct {
 	Seq      int64  `json:"seq"`
 	At       int64  `json:"at"` // unix milliseconds when the request arrived
@@ -502,6 +525,28 @@ func (r *Router) endRequest(seq int64, status int, durMS, resBytes int64, resBod
 			return
 		}
 	}
+}
+
+// recordFinished logs one completed request that never had an in-flight
+// phase (registry listings, engine utility endpoints, auth failures): the
+// Dashboard pairs in-flight records with the engine's active requests, and
+// only generation requests are those. The response body is kept only when
+// the recorder captured it (CaptureBodies on).
+func (r *Router) recordFinished(start time.Time, rec *http.Request, sr *statusRecorder) {
+	reqBytes := int64(0)
+	if rec.ContentLength > 0 {
+		reqBytes = rec.ContentLength
+	}
+	r.addRequest(apiRecord{
+		At:       start.UnixMilli(),
+		Method:   rec.Method,
+		Path:     rec.URL.Path,
+		Status:   sr.status,
+		DurMS:    time.Since(start).Milliseconds(),
+		ReqBytes: reqBytes,
+		ResBytes: sr.bytes,
+		ResBody:  truncateForLog(sr.buf),
+	})
 }
 
 // statusRecorder captures the response status, byte count and (opt-in) a
@@ -951,11 +996,18 @@ type modelRow struct {
 
 // appModels lists the registry in a shape that answers both dialects on
 // the same path (each client ignores the other's fields). Drafts and
-// auxiliary weights are omitted, as in the embedded relay.
-func (r *Router) appModels(w http.ResponseWriter, _ *http.Request) {
+// auxiliary weights are omitted, as in the embedded relay. The request is
+// recorded in the ring like every other API-port call.
+func (r *Router) appModels(w http.ResponseWriter, rec *http.Request) {
+	start := time.Now()
+	r.mu.Lock()
+	capture := r.st.CaptureBodies
+	r.mu.Unlock()
+	sr := &statusRecorder{ResponseWriter: w, capture: capture, maxBody: bodyCap}
 	rows, err := r.queryModels()
 	if err != nil {
-		writeErr(w, "/models", 503, "registry unavailable: "+err.Error(), "server_error")
+		writeErr(sr, "/models", 503, "registry unavailable: "+err.Error(), "server_error")
+		r.recordFinished(start, rec, sr)
 		return
 	}
 	now := time.Now().Unix()
@@ -975,8 +1027,9 @@ func (r *Router) appModels(w http.ResponseWriter, _ *http.Request) {
 			"served": m.Served, "family": m.Family, "quant": m.Quant, "format": m.Format,
 		})
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+	sr.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(sr).Encode(map[string]any{"object": "list", "data": data})
+	r.recordFinished(start, rec, sr)
 }
 
 func (r *Router) openRO() (*sql.DB, error) {

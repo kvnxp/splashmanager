@@ -982,7 +982,7 @@ func (a API) ExitApp(complete bool) (string, error) {
 	return "ok", nil
 }
 
-// RequestRecord is one captured /v1/* API request from the router's ring
+// RequestRecord is one captured API request from the router's ring
 // buffer (the Logs view shows them while the toggle is on).
 type RequestRecord struct {
 	Seq      int64  `json:"seq"`
@@ -1024,7 +1024,7 @@ func boolSetting(on bool) string {
 	return ""
 }
 
-// LogRequests reports whether the Logs view shows the captured /v1/*
+// LogRequests reports whether the Logs view shows the captured API
 // requests (setting log_requests).
 func (a API) LogRequests() bool {
 	st, err := a.store()
@@ -1095,7 +1095,7 @@ func (a API) routerRequest(method, path string) error {
 	return nil
 }
 
-// APIRequests polls the router's /v1/* request ring (oldest first). An
+// APIRequests polls the router's API request ring (oldest first). An
 // unreachable router is an error — the Logs view keeps what it has.
 func (a API) APIRequests() ([]RequestRecord, error) {
 	st, err := a.store()

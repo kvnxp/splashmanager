@@ -1,14 +1,20 @@
 package routerd
 
 import (
+	"database/sql"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"splashmanager/routerstate"
 )
 
 func TestStatusRecorder(t *testing.T) {
@@ -204,5 +210,130 @@ func TestBeginEndRequest(t *testing.T) {
 	rec := r.reqs[0]
 	if rec.Status != http.StatusOK || rec.DurMS != 1234 || rec.ResBytes != 99 || rec.ResBody != "ok" || rec.Effort != "high" {
 		t.Fatalf("ended record = %+v", rec)
+	}
+}
+
+// testRouter builds a Router serving its mux on an httptest server with the
+// given state and registry DB, and returns the server URL plus a snapshot
+// of the request ring.
+func testRouter(t *testing.T, st routerstate.State, dbPath string) (string, func() []apiRecord) {
+	t.Helper()
+	r := &Router{dbPath: dbPath}
+	r.mu.Lock()
+	r.st = st
+	r.mu.Unlock()
+	ts := httptest.NewServer(r.authed(r.mux()))
+	t.Cleanup(ts.Close)
+	return ts.URL, func() []apiRecord {
+		r.reqMu.Lock()
+		defer r.reqMu.Unlock()
+		return append([]apiRecord(nil), r.reqs...)
+	}
+}
+
+func TestAuthedRefusalRecorded(t *testing.T) {
+	url, records := testRouter(t, routerstate.State{APIKey: "k"}, "")
+	// a refused API call lands in the ring with its 401
+	resp, err := http.Get(url + "/v1/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	}
+	recs := records()
+	if len(recs) != 1 || recs[0].Path != "/v1/models" || recs[0].Status != http.StatusUnauthorized {
+		t.Fatalf("ring = %+v, want one 401 /v1/models record", recs)
+	}
+	// a refused /logs/* call is the log's own plumbing — not recorded
+	resp2, err := http.Get(url + "/logs/requests")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if len(records()) != 1 {
+		t.Fatalf("ring grew on a /logs/* refusal: %+v", records())
+	}
+}
+
+func TestEngineUtilityPathRecorded(t *testing.T) {
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	t.Cleanup(engine.Close)
+	url, records := testRouter(t, routerstate.State{APIKey: "k", EngineBase: engine.URL}, "")
+	req, _ := http.NewRequest(http.MethodGet, url+"/status", nil)
+	req.Header.Set("Authorization", "Bearer k")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	recs := records()
+	if len(recs) != 1 {
+		t.Fatalf("ring = %+v, want one record", recs)
+	}
+	rec := recs[0]
+	if rec.Path != "/status" || rec.Status != http.StatusOK || rec.ResBytes != int64(len(`{"status":"ok"}`)) {
+		t.Fatalf("record = %+v", rec)
+	}
+}
+
+func TestNoEngineRefusalRecorded(t *testing.T) {
+	url, records := testRouter(t, routerstate.State{APIKey: "k"}, "") // no EngineBase
+	req, _ := http.NewRequest(http.MethodGet, url+"/status", nil)
+	req.Header.Set("Authorization", "Bearer k")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.StatusCode)
+	}
+	recs := records()
+	if len(recs) != 1 || recs[0].Path != "/status" || recs[0].Status != http.StatusServiceUnavailable {
+		t.Fatalf("ring = %+v, want one 503 /status record", recs)
+	}
+}
+
+func TestAppModelsRecorded(t *testing.T) {
+	// a temporary registry with one model for appModels to list
+	dbPath := filepath.Join(t.TempDir(), "reg.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`create table models (id text primary key, family text, quant text, path text, served integer, format text)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`insert into models values ('m1', 'qwen', '4bit', '/tmp/m1', 1, 'mlx')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	url, records := testRouter(t, routerstate.State{APIKey: "k", CaptureBodies: true}, dbPath)
+	req, _ := http.NewRequest(http.MethodGet, url+"/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer k")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "m1") {
+		t.Fatalf("status = %d body = %s", resp.StatusCode, body)
+	}
+	recs := records()
+	if len(recs) != 1 {
+		t.Fatalf("ring = %+v, want one record", recs)
+	}
+	rec := recs[0]
+	if rec.Path != "/v1/models" || rec.Status != http.StatusOK || rec.ResBody == "" {
+		t.Fatalf("record = %+v (body capture on must keep the response)", rec)
 	}
 }
