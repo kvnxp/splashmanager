@@ -3,15 +3,16 @@ import { Toast } from "../components/toast";
 import { Modal, openModal } from "../components/modal";
 import { events, API, type Line, type RequestRecord } from "../mygo";
 
-const SOURCES = ["all", "app", "engine", "api", "downloads"] as const;
+const SOURCES = ["all", "app", "engine", "downloads"] as const;
 
-// "requests" is the router's API request ring — its source button only exists
-// while the "API requests" toggle is on.
+// "requests" is the unified request list — the router's ring, which records
+// every method and path (the relay's text access lines keep showing under
+// "all"). Its source button only exists while the "Requests" toggle is on.
 type Source = (typeof SOURCES)[number] | "requests";
 
-// filter buttons for the request log — shown only while the toggle is on
-// and the requests source is selected
-const ENDPOINTS = ["all", "chat", "completions", "messages", "models", "other"] as const;
+// endpoint filter buttons for the request log — shown only while the toggle
+// is on and the requests source is selected
+const ENDPOINTS = ["all", "chat", "completions", "messages", "models", "utility", "web", "rpc", "other"] as const;
 type Endpoint = (typeof ENDPOINTS)[number];
 const STATUSES = ["all", "2xx", "4xx", "5xx"] as const;
 type StatusF = (typeof STATUSES)[number];
@@ -21,6 +22,10 @@ const endpointOf = (path: string): Endpoint => {
   if (path === "/v1/completions") return "completions";
   if (path === "/v1/messages") return "messages";
   if (path === "/v1/models" || path === "/models") return "models";
+  if (path === "/status" || path === "/metrics" || path === "/tokenize" ||
+      path === "/apply-template" || path === "/ready") return "utility";
+  if (path === "/rpc" || path === "/events" || path === "/auth") return "rpc";
+  if (path === "/" || path === "/shim.js" || path.startsWith("/assets/")) return "web";
   return "other";
 };
 
@@ -84,7 +89,8 @@ export function LogsView(): HTMLElement {
         (statusF === "5xx" && r.status >= 500)));
 
   const renderReqs = () => {
-    const list = filteredReqs();
+    // newest first
+    const list = filteredReqs().reverse();
     pre.replaceChildren(...list.map(reqLine));
     if (list.length === 0) {
       pre.append(lineEl({
@@ -95,7 +101,6 @@ export function LogsView(): HTMLElement {
           : "(no requests yet — they appear here as they hit the router)",
       }));
     }
-    pre.scrollTop = pre.scrollHeight;
   };
 
   const bodyPre = (text: string) =>
@@ -223,7 +228,7 @@ export function LogsView(): HTMLElement {
   };
 
   const row = h("div", { class: "row" });
-  const filterRow = h("div", { class: "row", style: "display:none" });
+  const filterRow = h("div", { class: "row", style: "display:none;flex-wrap:wrap" });
 
   const renderFilters = () => {
     const sources: Source[] = reqOn ? [...SOURCES, "requests"] : [...SOURCES];
@@ -336,19 +341,19 @@ export function LogsView(): HTMLElement {
     }
     if (generation !== loadGeneration) return;
     shown = recent.filter(match);
-    pre.replaceChildren(...shown.map(lineEl));
+    // newest first
+    pre.replaceChildren(...[...shown].reverse().map(lineEl));
     if (shown.length === 0) {
       const placeholder = { source: "app" as const, at: "--:--:--", text: "(no log lines yet — engine/app/api lines appear here as they happen)" };
       pre.append(lineEl(placeholder));
     }
-    pre.scrollTop = pre.scrollHeight;
   };
 
   const append = (l: Line) => {
     if (!match(l)) return;
     shown.push(l);
-    pre.append(lineEl(l));
-    pre.scrollTop = pre.scrollHeight;
+    // newest first: prepend instead of appending at the bottom
+    pre.prepend(lineEl(l));
   };
 
   activeAppend = append;
