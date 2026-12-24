@@ -119,7 +119,6 @@ export function LogsView(): HTMLElement {
   let endpoint: Endpoint = "all";
   let statusF: StatusF = "all";
   let reqs: RequestRecord[] = [];
-  let seenSeq = 0;
 
   // filter rules (persisted): exclude patterns hide matching requests; any
   // include pattern restricts the list to matching requests (exclude wins)
@@ -438,28 +437,15 @@ export function LogsView(): HTMLElement {
     openModal(dlg);
   };
 
-  // pollRequests pulls the router's ring while this view is mounted: only
-  // new records are appended (seq-based); a gap or an empty ring (rotation
-  // or Clear elsewhere) replaces the list.
+  // pollRequests pulls the router's ring while this view is mounted. The
+  // ring is authoritative and bounded (<=2000 metadata records), so each
+  // poll adopts it wholesale: records first seen in flight get their final
+  // status/duration/sizes when they finish (an append-only merge froze
+  // them at ⏰ forever), and a daemon restart (seq reset) just works.
   const pollRequests = async () => {
     if (!reqOn || !pre.isConnected) return; // unmounted: stop polling
     try {
-      const all = (await API.apiRequests()) ?? [];
-      if (all.length === 0) {
-        if (reqs.length) { reqs = []; seenSeq = 0; }
-      } else {
-        const first = all[0];
-        const last = all[all.length - 1];
-        if (!first || !last) return;
-        const fresh = all.filter((x) => x.seq > seenSeq);
-        if (fresh.length && first.seq > seenSeq + 1) {
-          reqs = all;
-        } else if (fresh.length) {
-          reqs = reqs.concat(fresh);
-          if (reqs.length > 2000) reqs = reqs.slice(-2000);
-        }
-        seenSeq = last.seq;
-      }
+      reqs = (await API.apiRequests()) ?? [];
       if (source === "requests") renderReqs();
     } catch { /* router unreachable — keep what we have */ }
   };
@@ -587,7 +573,6 @@ export function LogsView(): HTMLElement {
     if (source === "requests") {
       void API.clearAPIRequests().catch(() => { /* router unreachable */ });
       reqs = [];
-      seenSeq = 0;
       renderReqs();
       return;
     }
