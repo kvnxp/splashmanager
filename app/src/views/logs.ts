@@ -143,8 +143,8 @@ export function LogsView(): HTMLElement {
 
   const reqText = (r: RequestRecord) =>
     r.status === 0
-      ? `${r.method} ${r.path} → … in flight · req ${bytes(r.req_bytes)}${r.model ? ` · ${r.model}` : ""}${r.effort ? ` · thinking: ${r.effort}` : ""}`
-      : `${r.method} ${r.path} → ${r.status} · ${(r.dur_ms / 1000).toFixed(2)}s · req ${bytes(r.req_bytes)} · res ${bytes(r.res_bytes)}${r.model ? ` · ${r.model}` : ""}${r.effort ? ` · thinking: ${r.effort}` : ""}`;
+      ? `${r.method} ${r.path} → … in flight · total ${bytes(r.req_bytes + r.res_bytes)}${r.model ? ` · ${r.model}` : ""}${r.effort ? ` · thinking: ${r.effort}` : ""}`
+      : `${r.method} ${r.path} → ${r.status} · ${(r.dur_ms / 1000).toFixed(2)}s · total ${bytes(r.req_bytes + r.res_bytes)}${r.model ? ` · ${r.model}` : ""}${r.effort ? ` · thinking: ${r.effort}` : ""}`;
 
   const reqLine = (r: RequestRecord) =>
     h("div", {
