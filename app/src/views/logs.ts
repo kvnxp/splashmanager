@@ -1,7 +1,7 @@
 import { h } from "../ui";
 import { Toast } from "../components/toast";
 import { Modal, openModal } from "../components/modal";
-import { reassembleSSE } from "../sse";
+import { reassembleSSE, formatJSON } from "../sse";
 import { events, API, type Line, type RequestRecord, type LogFilterRules } from "../mygo";
 
 const SOURCES = ["all", "app", "engine", "downloads"] as const;
@@ -214,10 +214,11 @@ export function LogsView(): HTMLElement {
     // the polled list is metadata-only (bodies would make every poll a
     // multi-MB payload); fetch this one record whole for the modal. If
     // it was evicted meanwhile, fall back to the list record.
+    let fetchFailed = false;
     try {
       r = await API.apiRequest(r.seq);
     } catch {
-      // keep the list record
+      fetchFailed = true; // keep the list record
     }
     const kv = (k: string, v: string) =>
       h("div", { style: "display:flex;gap:8px;margin-bottom:4px" },
@@ -229,7 +230,33 @@ export function LogsView(): HTMLElement {
         bodyPre(text));
     const notCaptured = () =>
       h("p", { class: "muted", style: "margin:8px 0 0" },
-        'Headers and bodies were not captured — enable "Include request & response details" in log settings (only future requests are affected).');
+        fetchFailed
+          ? "Couldn't load this record's details from the router — it may have been evicted from the ring, or capture was off for it."
+          : 'Headers and bodies were not captured — enable "Include request & response details" in log settings (only future requests are affected).');
+    // bodySection renders a body formatted (pretty JSON, or one merged
+    // JSON for event streams); when that differs from the raw capture a
+    // "Raw" checkbox flips between the two.
+    const bodySection = (title: string, raw: string, shown: string) => {
+      const pre = bodyPre(shown);
+      const parts: HTMLElement[] = [
+        h("div", { class: "muted", style: "margin-bottom:4px" }, title),
+      ];
+      if (shown !== raw) {
+        let rawOn = false;
+        parts.push(h("label", { style: "display:block;margin-bottom:4px;font-size:0.85em" },
+          h("input", {
+            type: "checkbox",
+            style: "margin:0 4px 0 0",
+            onclick: () => {
+              rawOn = !rawOn;
+              pre.textContent = rawOn ? raw : shown;
+            },
+          }),
+          "Raw"));
+      }
+      parts.push(pre);
+      return h("div", { style: "margin-bottom:12px" }, ...parts);
+    };
 
     const tabs: { id: string; label: string; render: () => HTMLElement }[] = [
       {
@@ -250,7 +277,7 @@ export function LogsView(): HTMLElement {
         render: () => {
           const parts: HTMLElement[] = [];
           if (r.req_headers) parts.push(section("Headers in", r.req_headers));
-          if (r.req_body) parts.push(section("Body in", r.req_body));
+          if (r.req_body) parts.push(bodySection("Body in", r.req_body, formatJSON(r.req_body)));
           return parts.length ? h("div", {}, ...parts) : notCaptured();
         },
       },
@@ -261,17 +288,14 @@ export function LogsView(): HTMLElement {
           const parts: HTMLElement[] = [];
           if (r.res_headers) parts.push(section("Headers out", r.res_headers));
           if (r.res_body) {
-            // event streams are reassembled into one clean JSON; the raw
-            // chunks stay one click away
+            // event streams reassemble into one clean JSON; plain bodies
+            // pretty-print. The Raw checkbox flips back to the capture.
             const merged = reassembleSSE(r.res_body);
-            if (merged !== null) {
-              parts.push(section("Body out (stream reassembled)", merged));
-              parts.push(h("details", {},
-                h("summary", { class: "muted", style: "cursor:pointer;margin-bottom:4px" }, "Raw stream"),
-                bodyPre(r.res_body)));
-            } else {
-              parts.push(section("Body out", r.res_body));
-            }
+            parts.push(bodySection(
+              merged !== null ? "Body out (stream reassembled)" : "Body out",
+              r.res_body,
+              merged ?? formatJSON(r.res_body),
+            ));
           }
           return parts.length ? h("div", {}, ...parts) : notCaptured();
         },

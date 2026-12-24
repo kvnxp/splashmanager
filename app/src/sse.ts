@@ -52,12 +52,13 @@ const mergeOpenAI = (events: SSEEvent[]): string | null => {
       try {
         c = JSON.parse(d) as Record<string, unknown>;
       } catch {
-        return null; // truncated or broken chunk — leave the raw body alone
+        continue; // broken/truncated chunk (e.g. capped tail) — skip it
       }
       if (typeof c.object === "string") {
         object = c.object;
         if (c.object.endsWith(".chunk")) sawChunk = true;
       }
+      if (Array.isArray(c.choices) && c.choices.length > 0) sawChunk = true;
       if (typeof c.id === "string" && c.id) id = c.id;
       if (typeof c.created === "number") created = c.created;
       if (typeof c.model === "string" && c.model) model = c.model;
@@ -110,14 +111,17 @@ const mergeAnthropic = (events: SSEEvent[]): string | null => {
       } catch {
         continue;
       }
-      if (ev.event === "message_start" && j.type === "message_start" && j.message) {
+      // match on the payload type or the SSE event name — engines vary
+      // in whether they send `event:` lines at all
+      const is = (name: string) => ev.event === name || j.type === name;
+      if (is("message_start") && j.message) {
         msg = j.message as Record<string, unknown>;
         sawEvent = true;
-      } else if (ev.event === "content_block_start" && j.type === "content_block_start") {
+      } else if (is("content_block_start")) {
         const idx = typeof j.index === "number" ? j.index : blocks.length;
         blocks[idx] = JSON.parse(JSON.stringify(j.content_block ?? {})) as Record<string, unknown>;
         sawEvent = true;
-      } else if (ev.event === "content_block_delta" && j.type === "content_block_delta") {
+      } else if (is("content_block_delta")) {
         const b = typeof j.index === "number" ? blocks[j.index] : undefined;
         if (!b) continue;
         const delta = (j.delta ?? {}) as Record<string, unknown>;
@@ -125,7 +129,7 @@ const mergeAnthropic = (events: SSEEvent[]): string | null => {
         if (typeof delta.thinking === "string") b.thinking = String(b.thinking ?? "") + delta.thinking;
         if (typeof delta.partial_json === "string") b.partial = String(b.partial ?? "") + delta.partial_json;
         sawEvent = true;
-      } else if (ev.event === "message_delta") {
+      } else if (is("message_delta")) {
         sawEvent = true;
         if (msg) {
           const d = (j.delta ?? {}) as Record<string, unknown>;
@@ -157,10 +161,16 @@ export const reassembleSSE = (raw: string): string | null => {
   if (!raw.includes("data:")) return null;
   const events = parseEvents(raw);
   if (events.length === 0) return null;
-  // Anthropic events carry explicit `event:` names; try that shape first
-  if (events.some((e) => e.event !== "")) {
-    const a = mergeAnthropic(events);
-    if (a !== null) return a;
+  // Anthropic merge self-guards on its event types (returns null for
+  // anything else), so try it first regardless of `event:` lines
+  return mergeAnthropic(events) ?? mergeOpenAI(events);
+};
+
+// formatJSON pretty-prints a JSON body; anything else passes through.
+export const formatJSON = (text: string): string => {
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return text;
   }
-  return mergeOpenAI(events);
 };
