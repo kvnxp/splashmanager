@@ -84,8 +84,9 @@ function requestRow(r: ActiveRequest, prefillRate: number | null = null, effort 
     `${(r.age_ms / 1000).toFixed(1)} s`,
   ].filter(Boolean);
   return h("div", { class: "live-row" },
-    Badge(`${r.phase} #${r.id}`, PHASE_TONE[r.phase] ?? "warn"),
-    thinkingBadge(effort),
+    h("span", { class: "live-badges" },
+      Badge(`${r.phase} #${r.id}`, PHASE_TONE[r.phase] ?? "warn"),
+      thinkingBadge(effort)),
     bar,
     h("span", { class: "live-stats" }, stats.join(" · ")));
 }
@@ -119,8 +120,9 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
     if (req && req.phase === "prefill") {
       const pctV = Math.min(100, Math.round(req.progress * 100));
       rows.push(h("div", { class: "live-row" },
-        Badge(`prefill${req.task ? ` #${req.task}` : ""}`, "neutral"),
-        thinkingBadge(soloEffort),
+        h("span", { class: "live-badges" },
+          Badge(`prefill${req.task ? ` #${req.task}` : ""}`, "neutral"),
+          thinkingBadge(soloEffort)),
         h("div", { class: "progress live-progress", "aria-label": "prefill progress" },
           h("div", { class: "progress-bar", style: `width:${pctV}%` })),
         h("span", { class: "live-stats" },
@@ -130,8 +132,9 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
       // live decode from the engine's n_gen/tg_3s log lines — the
       // /metrics predict counters only move when the request finishes
       rows.push(h("div", { class: "live-row" },
-        Badge(`decode${req.task ? ` #${req.task}` : ""}`, "ok"),
-        thinkingBadge(soloEffort),
+        h("span", { class: "live-badges" },
+          Badge(`decode${req.task ? ` #${req.task}` : ""}`, "ok"),
+          thinkingBadge(soloEffort)),
         h("div", { class: "progress live-progress", "aria-label": "decode progress" },
           h("div", { class: "progress-bar indeterminate" })),
         h("span", { class: "live-stats" },
@@ -160,8 +163,9 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
     const g = mlx?.gauges;
     if (g && (g.requests_running > 0 || g.requests_prefilling > 0)) {
       rows.push(h("div", { class: "live-row" },
-        Badge(g.requests_prefilling > 0 ? "prefill" : "decode", g.requests_prefilling > 0 ? "neutral" : "ok"),
-        thinkingBadge(soloEffort),
+        h("span", { class: "live-badges" },
+          Badge(g.requests_prefilling > 0 ? "prefill" : "decode", g.requests_prefilling > 0 ? "neutral" : "ok"),
+          thinkingBadge(soloEffort)),
         h("div", { class: "progress live-progress", "aria-label": "engine activity" },
           h("div", { class: "progress-bar indeterminate" })),
         h("span", { class: "live-stats" },

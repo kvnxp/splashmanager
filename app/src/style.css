@@ -1138,6 +1138,9 @@ progress.dl-progress:indeterminate::after {
 .live-model { font-size: 0.9375rem; font-weight: 600; }
 .live-row { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.75rem; align-items: center; }
 .live-row > .badge { grid-row: 1 / span 2; }
+/* phase + thinking badges travel as ONE grid item, so the progress
+   bar keeps its column/row whether or not thinking is shown */
+.live-badges { display: flex; gap: 0.375rem; align-items: center; grid-row: 1 / span 2; }
 .live-row .progress { height: 8px; }
 .live-stats { font-size: 0.75rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
