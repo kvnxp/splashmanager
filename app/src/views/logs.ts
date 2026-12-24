@@ -1,17 +1,19 @@
 import { h } from "../ui";
 import { Toast } from "../components/toast";
 import { Modal, openModal } from "../components/modal";
-import { events, API, type Line, type RequestRecord } from "../mygo";
+import { reassembleSSE, formatJSON } from "../sse";
+import { events, API, type Line, type RequestRecord, type LogFilterRules } from "../mygo";
 
-const SOURCES = ["all", "app", "engine", "api", "downloads"] as const;
+const SOURCES = ["all", "app", "engine", "downloads"] as const;
 
-// "requests" is the router's /v1/* ring — its source button only exists
-// while the "API requests" toggle is on.
+// "requests" is the unified request list — the router's ring, which records
+// every method and path (the relay's text access lines keep showing under
+// "all"). Its source button only exists while the "Requests" toggle is on.
 type Source = (typeof SOURCES)[number] | "requests";
 
-// filter buttons for the request log — shown only while the toggle is on
-// and the requests source is selected
-const ENDPOINTS = ["all", "chat", "completions", "messages", "models", "other"] as const;
+// endpoint filter buttons for the request log — shown only while the toggle
+// is on and the requests source is selected
+const ENDPOINTS = ["all", "chat", "completions", "messages", "models", "utility", "web", "rpc", "other"] as const;
 type Endpoint = (typeof ENDPOINTS)[number];
 const STATUSES = ["all", "2xx", "4xx", "5xx"] as const;
 type StatusF = (typeof STATUSES)[number];
@@ -20,11 +22,74 @@ const endpointOf = (path: string): Endpoint => {
   if (path === "/v1/chat/completions") return "chat";
   if (path === "/v1/completions") return "completions";
   if (path === "/v1/messages") return "messages";
-  if (path === "/v1/models") return "models";
+  if (path === "/v1/models" || path === "/models") return "models";
+  if (path === "/status" || path === "/metrics" || path === "/tokenize" ||
+      path === "/apply-template" || path === "/ready") return "utility";
+  if (path === "/rpc" || path === "/events" || path === "/auth") return "rpc";
+  if (path === "/" || path === "/shim.js" || path.startsWith("/assets/")) return "web";
   return "other";
 };
 
 const fmtClock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour12: false });
+
+// matchPat matches a request path against one filter pattern: exact, or
+// * as a wildcard ("/assets/*", "/v1/*").
+const matchPat = (path: string, pat: string): boolean => {
+  if (pat === path) return true;
+  if (!pat.includes("*")) return false;
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp("^" + pat.split("*").map(esc).join("[\\s\\S]*") + "$").test(path);
+};
+const matchesAny = (path: string, pats: string[]) => pats.some((p) => matchPat(path, p));
+
+// The default rules when the setting is unset — /rpc is the app's own bridge
+// traffic (event polling, auth) and would otherwise flood the list.
+const DEFAULT_FILTERS: LogFilterRules = { include: [], exclude: ["/rpc"] };
+
+// ---- right-click context menu (filter rules) ----
+
+let ctxMenu: { el: HTMLElement; off: () => void } | null = null;
+
+const closeCtxMenu = () => {
+  if (!ctxMenu) return;
+  ctxMenu.off();
+  ctxMenu.el.remove();
+  ctxMenu = null;
+};
+
+// showCtxMenu opens a minimal context menu at the cursor; it closes on the
+// next click outside, on Esc, or when an entry is picked.
+const showCtxMenu = (x: number, y: number, entries: { label: string; fn: () => void }[]) => {
+  closeCtxMenu();
+  const menu = h("div", {
+    style:
+      "position:fixed;z-index:999;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:4px;box-shadow:0 6px 20px rgba(0,0,0,.35);min-width:13rem",
+  });
+  for (const e of entries) {
+    const item = h("div", {
+      style: "padding:6px 10px;border-radius:5px;cursor:pointer;white-space:nowrap",
+      onclick: () => { closeCtxMenu(); e.fn(); },
+      onmouseenter: () => { item.style.background = "var(--sidebar)"; },
+      onmouseleave: () => { item.style.background = ""; },
+    }, e.label);
+    menu.append(item);
+  }
+  document.body.append(menu);
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - r.width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - r.height - 4))}px`;
+  const away = (ev: MouseEvent) => { if (!menu.contains(ev.target as Node)) closeCtxMenu(); };
+  const key = (ev: KeyboardEvent) => { if (ev.key === "Escape") closeCtxMenu(); };
+  document.addEventListener("mousedown", away);
+  document.addEventListener("keydown", key);
+  ctxMenu = {
+    el: menu,
+    off: () => {
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", key);
+    },
+  };
+};
 
 // One subscription for the app's lifetime, delegating to whichever LogsView
 // is mounted last — re-mounting the view must not stack listeners (duplicated
@@ -50,6 +115,17 @@ export function LogsView(): HTMLElement {
   let reqs: RequestRecord[] = [];
   let seenSeq = 0;
 
+  // filter rules (persisted): exclude patterns hide matching requests; any
+  // include pattern restricts the list to matching requests (exclude wins)
+  let filters: LogFilterRules = { include: [], exclude: [] };
+  const ruleCount = () => filters.include.length + filters.exclude.length;
+
+  const saveFilters = () => {
+    void API.setLogFilters(filters).catch(() => { /* store not ready */ });
+    renderFilters();
+    if (source === "requests") renderReqs();
+  };
+
   const lineEl = (l: Line) =>
     h("div", { class: `log-line log-${l.source}` },
       h("span", { class: "log-time muted" }, l.at),
@@ -67,8 +143,33 @@ export function LogsView(): HTMLElement {
   const reqLine = (r: RequestRecord) =>
     h("div", {
       class: `log-line log-requests${r.status >= 400 ? " log-err" : ""}`,
-      title: "Click for details",
-      onclick: () => openReqDetail(r),
+      title: "Click for details · right-click for filter options",
+      onclick: () => void openReqDetail(r),
+      oncontextmenu: (ev: MouseEvent) => {
+        ev.preventDefault();
+        const excluded = filters.exclude.includes(r.path);
+        const onlyThis = filters.include.length === 1 && filters.include[0] === r.path;
+        showCtxMenu(ev.clientX, ev.clientY, [
+          {
+            label: excluded ? `Show ${r.path}` : `Exclude ${r.path}`,
+            fn: () => {
+              filters.exclude = excluded
+                ? filters.exclude.filter((p) => p !== r.path)
+                : [...filters.exclude, r.path];
+              saveFilters();
+            },
+          },
+          {
+            label: onlyThis ? "Show all paths" : `Show only ${r.path}`,
+            fn: () => {
+              filters.include = onlyThis ? [] : [r.path];
+              if (!onlyThis) filters.exclude = filters.exclude.filter((p) => p !== r.path);
+              saveFilters();
+            },
+          },
+          { label: "Manage filters…", fn: openFilterModal },
+        ]);
+      },
     },
       h("span", { class: "log-time muted" }, fmtClock(r.at)),
       h("span", { class: "log-src" }, "[requests]"),
@@ -77,6 +178,8 @@ export function LogsView(): HTMLElement {
 
   const filteredReqs = () =>
     reqs.filter((r) =>
+      (!filters.include.length || matchesAny(r.path, filters.include)) &&
+      !matchesAny(r.path, filters.exclude) &&
       (endpoint === "all" || endpointOf(r.path) === endpoint) &&
       (statusF === "all" ||
         (statusF === "2xx" && r.status < 300) ||
@@ -84,55 +187,218 @@ export function LogsView(): HTMLElement {
         (statusF === "5xx" && r.status >= 500)));
 
   const renderReqs = () => {
-    const list = filteredReqs();
+    // newest first
+    const list = filteredReqs().reverse();
     pre.replaceChildren(...list.map(reqLine));
     if (list.length === 0) {
       pre.append(lineEl({
         source: "requests",
         at: fmtClock(Date.now()),
         text: reqs.length
-          ? "(no requests match the filters)"
-          : "(no API requests yet — they appear here as they hit /v1/*)",
+          ? `(no requests match the filters${ruleCount() ? " or filter rules" : ""})`
+          : "(no requests yet — they appear here as they hit the router)",
       }));
     }
-    pre.scrollTop = pre.scrollHeight;
   };
 
   const bodyPre = (text: string) =>
     h("pre", {
       style:
-        "margin:0 0 8px;max-height:10rem;overflow:auto;background:var(--sidebar);padding:8px;border-radius:6px;white-space:pre-wrap;word-break:break-all;font:inherit",
+        "margin:0 0 8px;max-height:45vh;overflow:auto;background:var(--sidebar);padding:8px;border-radius:6px;white-space:pre-wrap;word-break:break-all;font:inherit",
     }, text);
 
-  // openReqDetail shows one request: timing, status and — when captured —
-  // the truncated bodies.
-  const openReqDetail = (r: RequestRecord) => {
+  // openReqDetail shows one request in tabs: Overview (timing and status),
+  // Request (headers in + body in) and Response (headers out + body out).
+  // Headers and bodies are only there when capture is on.
+  const openReqDetail = async (r: RequestRecord) => {
+    // the polled list is metadata-only (bodies would make every poll a
+    // multi-MB payload); fetch this one record whole for the modal. If
+    // it was evicted meanwhile, fall back to the list record.
+    let fetchFailed = false;
+    try {
+      r = await API.apiRequest(r.seq);
+    } catch {
+      fetchFailed = true; // keep the list record
+    }
     const kv = (k: string, v: string) =>
       h("div", { style: "display:flex;gap:8px;margin-bottom:4px" },
         h("span", { class: "muted", style: "flex:none;min-width:5.5rem" }, k),
         h("span", { style: "word-break:break-all" }, v));
-    const body = h("div", {},
-      kv("Time", new Date(r.at).toLocaleString()),
-      kv("Request", `${r.method} ${r.path}`),
-      ...(r.model ? [kv("Model", r.model)] : []),
-      kv("Status", String(r.status)),
-      kv("Duration", `${(r.dur_ms / 1000).toFixed(2)}s`),
-      kv("Bytes", `request ${r.req_bytes} · response ${r.res_bytes}`),
-      h("div", { style: "margin-top:10px" },
-        r.req_body || r.res_body
-          ? h("div", {},
-              ...(r.req_body ? [
-                h("div", { class: "muted", style: "margin-bottom:4px" }, "Request body"),
-                bodyPre(r.req_body),
-              ] : []),
-              ...(r.res_body ? [
-                h("div", { class: "muted", style: "margin-bottom:4px" }, "Response body"),
-                bodyPre(r.res_body),
-              ] : []))
-          : h("p", { class: "muted", style: "margin:8px 0 0" },
-              'Request/response bodies were not captured — enable "Include request & response bodies" in log settings (only future requests are affected).')),
+    const section = (title: string, text: string) =>
+      h("div", { style: "margin-bottom:12px" },
+        h("div", { class: "muted", style: "margin-bottom:4px" }, title),
+        bodyPre(text));
+    const notCaptured = () =>
+      h("p", { class: "muted", style: "margin:8px 0 0" },
+        fetchFailed
+          ? "Couldn't load this record's details from the router — it may have been evicted from the ring, or capture was off for it."
+          : 'Headers and bodies were not captured — enable "Include request & response details" in log settings (only future requests are affected).');
+    // bodySection renders a body formatted (pretty JSON, or one merged
+    // JSON for event streams); when that differs from the raw capture a
+    // "Raw" checkbox flips between the two.
+    const bodySection = (title: string, raw: string, shown: string) => {
+      const pre = bodyPre(shown);
+      const parts: HTMLElement[] = [
+        h("div", { class: "muted", style: "margin-bottom:4px" }, title),
+      ];
+      if (shown !== raw) {
+        let rawOn = false;
+        parts.push(h("label", { style: "display:block;margin-bottom:4px;font-size:0.85em" },
+          h("input", {
+            type: "checkbox",
+            style: "margin:0 4px 0 0",
+            onclick: () => {
+              rawOn = !rawOn;
+              pre.textContent = rawOn ? raw : shown;
+            },
+          }),
+          "Raw"));
+      }
+      parts.push(pre);
+      return h("div", { style: "margin-bottom:12px" }, ...parts);
+    };
+
+    const tabs: { id: string; label: string; render: () => HTMLElement }[] = [
+      {
+        id: "overview",
+        label: "Overview",
+        render: () =>
+          h("div", {},
+            kv("Time", new Date(r.at).toLocaleString()),
+            kv("Request", `${r.method} ${r.path}`),
+            ...(r.model ? [kv("Model", r.model)] : []),
+            kv("Status", r.status === 0 ? "in flight" : String(r.status)),
+            kv("Duration", `${(r.dur_ms / 1000).toFixed(2)}s`),
+            kv("Bytes", `request ${r.req_bytes} · response ${r.res_bytes}`)),
+      },
+      {
+        id: "request",
+        label: "Request",
+        render: () => {
+          const parts: HTMLElement[] = [];
+          if (r.req_headers) parts.push(section("Headers in", r.req_headers));
+          if (r.req_body) parts.push(bodySection("Body in", r.req_body, formatJSON(r.req_body)));
+          return parts.length ? h("div", {}, ...parts) : notCaptured();
+        },
+      },
+      {
+        id: "response",
+        label: "Response",
+        render: () => {
+          const parts: HTMLElement[] = [];
+          if (r.res_headers) parts.push(section("Headers out", r.res_headers));
+          if (r.res_body) {
+            // event streams reassemble into one clean JSON; plain bodies
+            // pretty-print. The Raw checkbox flips back to the capture.
+            const merged = reassembleSSE(r.res_body);
+            parts.push(bodySection(
+              merged !== null ? "Body out (stream reassembled)" : "Body out",
+              r.res_body,
+              merged ?? formatJSON(r.res_body),
+            ));
+          }
+          return parts.length ? h("div", {}, ...parts) : notCaptured();
+        },
+      },
+    ];
+    let tab = tabs[0]?.id ?? "overview";
+    const tabBar = h("div", { style: "display:flex;gap:8px;margin-bottom:12px" });
+    const tabContent = h("div", {});
+    const redraw = () => {
+      tabBar.replaceChildren(...tabs.map((t) =>
+        h("button", {
+          class: `btn ${t.id === tab ? "btn-primary" : ""}`,
+          onclick: () => { tab = t.id; redraw(); },
+        }, t.label)));
+      const cur = tabs.find((t) => t.id === tab);
+      tabContent.replaceChildren(cur ? cur.render() : document.createTextNode(""));
+    };
+    redraw();
+    const dlg = Modal(`${r.method} ${r.path}`, h("div", {}, tabBar, tabContent), { full: true });
+    openModal(dlg);
+  };
+
+  // openFilterModal manages the filter rules: remove existing ones, add new
+  // patterns as include/exclude, or clear everything. Patterns match request
+  // paths exactly or with * as a wildcard.
+  const openFilterModal = () => {
+    const body = h("div", {});
+    const dlg = Modal("Request filters", body, { wide: true });
+
+    const ruleList = (title: string, kind: "include" | "exclude", empty: string) => {
+      const pats = filters[kind];
+      return h("div", { style: "margin-bottom:12px" },
+        h("div", { class: "muted", style: "margin-bottom:4px" }, title),
+        pats.length
+          ? h("div", {}, ...pats.map((p) =>
+              h("div", { style: "display:flex;align-items:center;gap:8px;margin-bottom:4px" },
+                h("code", { style: "flex:1;word-break:break-all" }, p),
+                h("button", {
+                  class: "btn",
+                  title: "Remove rule",
+                  onclick: () => {
+                    filters[kind] = filters[kind].filter((x) => x !== p);
+                    apply();
+                  },
+                }, "✕"),
+              ),
+            ))
+          : h("div", { class: "muted" }, empty),
+      );
+    };
+
+    const input = h("input", {
+      type: "text",
+      placeholder: "pattern, e.g. /assets/*",
+      style: "flex:1;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--sidebar);color:inherit;font:inherit",
+    }) as HTMLInputElement;
+    const sel = h("select", {
+      style: "padding:6px;border-radius:6px;border:1px solid var(--border);background:var(--sidebar);color:inherit;font:inherit",
+    }) as HTMLSelectElement;
+    sel.append(
+      h("option", { value: "exclude" }, "Exclude"),
+      h("option", { value: "include" }, "Include only"),
     );
-    const dlg = Modal(`${r.method} ${r.path}`, body, { wide: true });
+    const addBtn = h("button", {
+      class: "btn btn-primary",
+      onclick: () => {
+        const pat = input.value.trim();
+        if (!pat) return;
+        const kind = sel.value === "include" ? "include" : "exclude";
+        if (!filters[kind].includes(pat)) filters[kind] = [...filters[kind], pat];
+        input.value = "";
+        apply();
+      },
+    }, "Add");
+    input.onkeydown = (ev: KeyboardEvent) => {
+      if (ev.key === "Enter") addBtn.click();
+    };
+
+    const redraw = () => {
+      body.replaceChildren(
+        h("p", { class: "muted", style: "margin-top:0" },
+          "Exclude patterns hide matching requests. When any include pattern exists, only matching requests show. Exclude wins over include. * is a wildcard."),
+        ruleList("Excluded", "exclude", "(none — everything shows)"),
+        ruleList("Included only", "include", "(none — no include restriction)"),
+        h("div", { style: "display:flex;gap:8px;margin-top:8px" }, input, sel, addBtn),
+        h("div", { style: "margin-top:12px;display:flex;justify-content:flex-end" },
+          ruleCount()
+            ? h("button", {
+                class: "btn",
+                onclick: () => {
+                  filters = { include: [], exclude: [] };
+                  apply();
+                },
+              }, "Clear all")
+            : null),
+      );
+    };
+    const apply = () => {
+      saveFilters();
+      redraw();
+    };
+
+    redraw();
     openModal(dlg);
   };
 
@@ -154,7 +420,7 @@ export function LogsView(): HTMLElement {
           reqs = all;
         } else if (fresh.length) {
           reqs = reqs.concat(fresh);
-          if (reqs.length > 500) reqs = reqs.slice(-500);
+          if (reqs.length > 2000) reqs = reqs.slice(-2000);
         }
         seenSeq = last.seq;
       }
@@ -193,7 +459,7 @@ export function LogsView(): HTMLElement {
       reqOn = master.checked;
       bodies.disabled = !reqOn;
       void API.setLogRequests(reqOn)
-        .then(() => Toast(reqOn ? "API request log enabled" : "API request log disabled"))
+        .then(() => Toast(reqOn ? "Request log enabled" : "Request log disabled"))
         .catch((e: unknown) => Toast(`Failed: ${String(e)}`));
       if (!reqOn && source === "requests") {
         source = "all";
@@ -209,13 +475,13 @@ export function LogsView(): HTMLElement {
     };
     const dlg = Modal("Log settings", h("div", {},
       switchRow(
-        "API requests (/v1/*)",
-        "Show the requests hitting the public API — with endpoint and status filters — in this log.",
+        "Requests",
+        "Show every request hitting the router — all methods, all paths, refused calls included — with endpoint and status filters — in this log.",
         master,
       ),
       switchRow(
-        "Include request & response bodies",
-        "Keep truncated (16 KB) bodies for the last 500 requests in the router's memory. Bodies can contain prompts — off by default; only future requests are affected.",
+        "Include request & response details",
+        "Keep headers and full bodies for the last 2000 requests in the router's memory (under a 256 MB budget — oldest bodies give way first). They can contain prompts and auth headers — off by default; only future requests are affected.",
         bodies,
       ),
     ));
@@ -223,7 +489,7 @@ export function LogsView(): HTMLElement {
   };
 
   const row = h("div", { class: "row" });
-  const filterRow = h("div", { class: "row", style: "display:none" });
+  const filterRow = h("div", { class: "row", style: "display:none;flex-wrap:wrap" });
 
   const renderFilters = () => {
     const sources: Source[] = reqOn ? [...SOURCES, "requests"] : [...SOURCES];
@@ -244,6 +510,11 @@ export function LogsView(): HTMLElement {
         }, s),
       ),
       h("div", { style: "flex:1" }),
+      ...(reqOn ? [h("button", {
+        class: "btn",
+        title: "Request filter rules",
+        onclick: openFilterModal,
+      }, ruleCount() ? `Filters (${ruleCount()})` : "Filters")] : []),
       h("button", {
         class: "btn",
         title: "Log settings",
@@ -320,6 +591,10 @@ export function LogsView(): HTMLElement {
     try {
       reqOn = await API.logRequests();
       reqBodies = await API.logRequestBodies();
+      const f = await API.logFilters();
+      filters = f && Array.isArray(f.include) && Array.isArray(f.exclude)
+        ? { include: [...f.include], exclude: [...f.exclude] }
+        : { include: [], exclude: [...DEFAULT_FILTERS.exclude] };
     } catch { /* store not ready — treat as off */ }
     if (generation !== loadGeneration) return;
     renderFilters();
@@ -336,19 +611,19 @@ export function LogsView(): HTMLElement {
     }
     if (generation !== loadGeneration) return;
     shown = recent.filter(match);
-    pre.replaceChildren(...shown.map(lineEl));
+    // newest first
+    pre.replaceChildren(...[...shown].reverse().map(lineEl));
     if (shown.length === 0) {
       const placeholder = { source: "app" as const, at: "--:--:--", text: "(no log lines yet — engine/app/api lines appear here as they happen)" };
       pre.append(lineEl(placeholder));
     }
-    pre.scrollTop = pre.scrollHeight;
   };
 
   const append = (l: Line) => {
     if (!match(l)) return;
     shown.push(l);
-    pre.append(lineEl(l));
-    pre.scrollTop = pre.scrollHeight;
+    // newest first: prepend instead of appending at the bottom
+    pre.prepend(lineEl(l));
   };
 
   activeAppend = append;

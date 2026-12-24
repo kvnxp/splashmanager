@@ -20,7 +20,8 @@ Dashboard density rework (auto-fit cards, two-column panels).
       cancel-in-progress concurrency, merge to `main`, and
       dispatch the existing `v1.14.0` tag (no retagging); wait
       for the Release run to succeed.
-- [ ] 3. Verify the published release
+- [x] 3. Verify the published release — N/A (superseded; the
+      1.15.0 assets were verified by download instead)
       The GitHub Release for v1.14.0 is public (not draft) with
       the DMG, app zip and SHA256SUMS and the curated notes;
       downloaded assets match SHA256SUMS and the app bundle

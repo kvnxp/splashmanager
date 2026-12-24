@@ -982,8 +982,9 @@ func (a API) ExitApp(complete bool) (string, error) {
 	return "ok", nil
 }
 
-// RequestRecord is one captured /v1/* API request from the router's ring
-// buffer (the Logs view shows them while the toggle is on).
+// RequestRecord is one captured request from the router's ring buffer —
+// every method and path that reached the router (the Logs view shows them
+// while the toggle is on).
 type RequestRecord struct {
 	Seq      int64  `json:"seq"`
 	At       int64  `json:"at"` // unix milliseconds when the request arrived
@@ -997,6 +998,9 @@ type RequestRecord struct {
 	Effort   string `json:"effort,omitempty"`   // reasoning effort the engine received; "" = not reasoning (Status 0 = in flight)
 	ReqBody  string `json:"req_body,omitempty"` // truncated, opt-in
 	ResBody  string `json:"res_body,omitempty"` // truncated, opt-in
+
+	ReqHeaders string `json:"req_headers,omitempty"` // "Key: value" dump, opt-in
+	ResHeaders string `json:"res_headers,omitempty"` // "Key: value" dump, opt-in
 }
 
 // AutoLoadResult is the load-on-demand answer: Served = proxy now,
@@ -1024,8 +1028,8 @@ func boolSetting(on bool) string {
 	return ""
 }
 
-// LogRequests reports whether the Logs view shows the captured /v1/*
-// requests (setting log_requests).
+// LogRequests reports whether the Logs view shows the captured requests
+// (setting log_requests).
 func (a API) LogRequests() bool {
 	st, err := a.store()
 	if err != nil {
@@ -1070,6 +1074,58 @@ func (a API) SetLogRequestBodies(on bool) error {
 	return nil
 }
 
+// LogFilterRules are the Logs view's request filter rules: when Include is
+// non-empty only paths matching one of its patterns show; Exclude patterns
+// always win (a path matching both is hidden). Patterns support * as a
+// wildcard ("/assets/*", "/v1/*"); anything else is an exact path match.
+type LogFilterRules struct {
+	Include []string `json:"include"`
+	Exclude []string `json:"exclude"`
+}
+
+// LogFilters returns the persisted request filter rules (setting
+// log_filters). Unset rules default to excluding /rpc: the app's own UI
+// bridge traffic is the ring's biggest noise source and is hidden until
+// the user enables it in the Logs view.
+func (a API) LogFilters() LogFilterRules {
+	out := LogFilterRules{}
+	st, err := a.store()
+	if err != nil {
+		return out
+	}
+	v, _ := st.GetSetting("log_filters")
+	if v == "" {
+		return LogFilterRules{Include: []string{}, Exclude: []string{"/rpc"}}
+	}
+	_ = json.Unmarshal([]byte(v), &out)
+	if out.Include == nil {
+		out.Include = []string{}
+	}
+	if out.Exclude == nil {
+		out.Exclude = []string{}
+	}
+	return out
+}
+
+// SetLogFilters persists the request filter rules.
+func (a API) SetLogFilters(rules LogFilterRules) error {
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	if rules.Include == nil {
+		rules.Include = []string{}
+	}
+	if rules.Exclude == nil {
+		rules.Exclude = []string{}
+	}
+	raw, err := json.Marshal(rules)
+	if err != nil {
+		return err
+	}
+	return st.SetSetting("log_filters", string(raw))
+}
+
 // routerRequest calls one /logs/* endpoint on the router with the API key.
 func (a API) routerRequest(method, path string) error {
 	st, err := a.store()
@@ -1095,7 +1151,7 @@ func (a API) routerRequest(method, path string) error {
 	return nil
 }
 
-// APIRequests polls the router's /v1/* request ring (oldest first). An
+// APIRequests polls the router's request ring (oldest first). An
 // unreachable router is an error — the Logs view keeps what it has.
 func (a API) APIRequests() ([]RequestRecord, error) {
 	st, err := a.store()
@@ -1121,6 +1177,37 @@ func (a API) APIRequests() ([]RequestRecord, error) {
 	var out []RequestRecord
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, err
+	}
+	return out, nil
+}
+
+// APIRequest fetches one full ring record (bodies and headers included)
+// by seq — the detail the Logs modal shows on click. The polled list
+// (APIRequests) is metadata-only; this is the on-demand big payload.
+func (a API) APIRequest(seq int64) (RequestRecord, error) {
+	st, err := a.store()
+	if err != nil {
+		return RequestRecord{}, err
+	}
+	base := fmt.Sprintf("http://127.0.0.1:%d", apiPort(st))
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/logs/request?seq=%d", base, seq), nil)
+	if err != nil {
+		return RequestRecord{}, err
+	}
+	if key, _ := st.GetSetting("api_key"); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return RequestRecord{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return RequestRecord{}, fmt.Errorf("router returned %d", resp.StatusCode)
+	}
+	var out RequestRecord
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return RequestRecord{}, err
 	}
 	return out, nil
 }

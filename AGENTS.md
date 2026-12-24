@@ -59,3 +59,4 @@ Example format:
 - Large changes: bump the integer (major, minor and patch reset) — e.g. `0.2.0` → `1.0.0`.
 - Bump both places together: `version:` in `app/mygo.config.ts` and its mention in `README.md`.
 - Releases stay tag-driven per `./docs/release.md` (the tag on `main` matches the placeholder at cut time); do not merge to `main` or tag unless asked.
+- Release builds run locally on this Mac (arm64) and are uploaded from here — not on GitHub hosted runners, whose macOS pools left the Release job queued with zero steps. Build at the tagged commit, package, publish via the GitHub API, cancel any queued Release run, and verify by download; see "Build and publish locally" in `./docs/release.md`. The `release.yml` workflow remains only as a manual fallback.

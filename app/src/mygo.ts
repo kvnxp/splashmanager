@@ -362,6 +362,17 @@ export interface LoadProgress {
   steps: number;
 }
 
+/**
+ * LogFilterRules are the Logs view's request filter rules: when Include is
+ * non-empty only paths matching one of its patterns show; Exclude patterns
+ * always win (a path matching both is hidden). Patterns support * as a
+ * wildcard ("/assets/*", "/v1/*"); anything else is an exact path match.
+ */
+export interface LogFilterRules {
+  include: string[];
+  exclude: string[];
+}
+
 /** MemoryAccount is one account of the engine's memory ledger. */
 export interface MemoryAccount {
   name: string;
@@ -538,8 +549,9 @@ export interface ProviderList {
 }
 
 /**
- * RequestRecord is one captured /v1/* API request from the router's ring
- * buffer (the Logs view shows them while the toggle is on).
+ * RequestRecord is one captured request from the router's ring buffer —
+ * every method and path that reached the router (the Logs view shows them
+ * while the toggle is on).
  */
 export interface RequestRecord {
   seq: number;
@@ -558,6 +570,10 @@ export interface RequestRecord {
   req_body?: string;
   /** truncated, opt-in */
   res_body?: string;
+  /** "Key: value" dump, opt-in */
+  req_headers?: string;
+  /** "Key: value" dump, opt-in */
+  res_headers?: string;
 }
 
 /** Session is one saved slot-state file in <DataDir>/slots. */
@@ -658,7 +674,13 @@ export const API = {
    */
   apiConfig: bind<[], APIConfig>("API.APIConfig", () => []),
   /**
-   * APIRequests polls the router's /v1/* request ring (oldest first). An
+   * APIRequest fetches one full ring record (bodies and headers included)
+   * by seq — the detail the Logs modal shows on click. The polled list
+   * (APIRequests) is metadata-only; this is the on-demand big payload.
+   */
+  apiRequest: bind<[number], RequestRecord>("API.APIRequest", (seq: number) => [seq]),
+  /**
+   * APIRequests polls the router's request ring (oldest first). An
    * unreachable router is an error — the Logs view keeps what it has.
    */
   apiRequests: bind<[], RequestRecord[]>("API.APIRequests", () => []),
@@ -984,13 +1006,20 @@ export const API = {
    */
   loadProgress: bind<[], LoadProgress>("API.LoadProgress", () => []),
   /**
+   * LogFilters returns the persisted request filter rules (setting
+   * log_filters). Unset rules default to excluding /rpc: the app's own UI
+   * bridge traffic is the ring's biggest noise source and is hidden until
+   * the user enables it in the Logs view.
+   */
+  logFilters: bind<[], LogFilterRules>("API.LogFilters", () => []),
+  /**
    * LogRequestBodies reports whether the router captures request/response
    * bodies in the ring (setting log_request_bodies).
    */
   logRequestBodies: bind<[], boolean>("API.LogRequestBodies", () => []),
   /**
-   * LogRequests reports whether the Logs view shows the captured /v1/*
-   * requests (setting log_requests).
+   * LogRequests reports whether the Logs view shows the captured requests
+   * (setting log_requests).
    */
   logRequests: bind<[], boolean>("API.LogRequests", () => []),
   /**
@@ -1195,6 +1224,8 @@ export const API = {
   setLlamaOptions: bind<[Record<string, string>], void>("API.SetLlamaOptions", (o: Record<string, string>) => [o]),
   /** SetLlamaRunnerOverride persists a per-model llama.cpp runner ID. */
   setLlamaRunnerOverride: bind<[string, string], void>("API.SetLlamaRunnerOverride", (modelID: string, runnerID: string) => [modelID, runnerID]),
+  /** SetLogFilters persists the request filter rules. */
+  setLogFilters: bind<[LogFilterRules], void>("API.SetLogFilters", (rules: LogFilterRules) => [rules]),
   /**
    * SetLogRequestBodies persists the toggle and syncs the router so it starts
    * (or stops) capturing bodies within a second, no restart needed.
