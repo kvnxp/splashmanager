@@ -30,11 +30,13 @@ concurrency:
 
 jobs:
   release:
-    # macos-26 arm64: the current GA pool (what macos-latest resolves
-    # to since Jul 2026), named explicitly instead of the floating
-    # label. The older macos-15 pool left v1.13.0 queued 5 min and
-    # v1.14.0 with no job assigned at all, while execution is ~2 min.
-    runs-on: macos-26
+    # macos-15 arm64, back from macos-26: the macos-26 pool never
+    # delivered a runner to this repo (v1.14.0 and v1.15.0 jobs sat
+    # at "waiting for a hosted runner" with zero steps), while
+    # macos-15 delivered in 3 s and 5 min for the successful
+    # v1.12.0/v1.13.0 builds (~2 min execution). Revisit when the
+    # macos-26 pool actually serves this repo.
+    runs-on: macos-15
     # Fail visibly instead of hanging on a wedged runner (the v1.7.0 job
     # executed zero steps in 15 min before GitHub cancelled it).
     timeout-minutes: 45
