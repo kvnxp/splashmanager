@@ -92,7 +92,7 @@ export function LogsView(): HTMLElement {
         at: fmtClock(Date.now()),
         text: reqs.length
           ? "(no requests match the filters)"
-          : "(no API requests yet — they appear here as they hit the API port)",
+          : "(no requests yet — they appear here as they hit the router)",
       }));
     }
     pre.scrollTop = pre.scrollHeight;
@@ -154,7 +154,7 @@ export function LogsView(): HTMLElement {
           reqs = all;
         } else if (fresh.length) {
           reqs = reqs.concat(fresh);
-          if (reqs.length > 500) reqs = reqs.slice(-500);
+          if (reqs.length > 2000) reqs = reqs.slice(-2000);
         }
         seenSeq = last.seq;
       }
@@ -193,7 +193,7 @@ export function LogsView(): HTMLElement {
       reqOn = master.checked;
       bodies.disabled = !reqOn;
       void API.setLogRequests(reqOn)
-        .then(() => Toast(reqOn ? "API request log enabled" : "API request log disabled"))
+        .then(() => Toast(reqOn ? "Request log enabled" : "Request log disabled"))
         .catch((e: unknown) => Toast(`Failed: ${String(e)}`));
       if (!reqOn && source === "requests") {
         source = "all";
@@ -209,13 +209,13 @@ export function LogsView(): HTMLElement {
     };
     const dlg = Modal("Log settings", h("div", {},
       switchRow(
-        "API requests",
-        "Show the requests hitting the API port — every query, refused call included — with endpoint and status filters — in this log.",
+        "Requests",
+        "Show every request hitting the router — all methods, all paths, refused calls included — with endpoint and status filters — in this log.",
         master,
       ),
       switchRow(
         "Include request & response bodies",
-        "Keep truncated (16 KB) bodies for the last 500 requests in the router's memory. Bodies can contain prompts — off by default; only future requests are affected.",
+        "Keep truncated (16 KB) bodies for the last 2000 requests in the router's memory. Bodies can contain prompts — off by default; only future requests are affected.",
         bodies,
       ),
     ));

@@ -222,7 +222,7 @@ func testRouter(t *testing.T, st routerstate.State, dbPath string) (string, func
 	r.mu.Lock()
 	r.st = st
 	r.mu.Unlock()
-	ts := httptest.NewServer(r.authed(r.mux()))
+	ts := httptest.NewServer(r.recordAll(r.authed(r.mux())))
 	t.Cleanup(ts.Close)
 	return ts.URL, func() []apiRecord {
 		r.reqMu.Lock()
@@ -335,5 +335,68 @@ func TestAppModelsRecorded(t *testing.T) {
 	rec := recs[0]
 	if rec.Path != "/v1/models" || rec.Status != http.StatusOK || rec.ResBody == "" {
 		t.Fatalf("record = %+v (body capture on must keep the response)", rec)
+	}
+}
+
+func TestWebAndBridgePathsRecorded(t *testing.T) {
+	// every path is recorded now, not just the API surface: web UI paths
+	// and the RPC bridge land in the ring (here the relay is down, so they
+	// answer 503 — the record still lands with method and path)
+	url, records := testRouter(t, routerstate.State{APIKey: "k"}, "")
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/"},
+		{http.MethodGet, "/assets/app.js"},
+		{http.MethodPost, "/rpc"},
+		{http.MethodGet, "/ready"},
+	} {
+		req, _ := http.NewRequest(tc.method, url+tc.path, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	recs := records()
+	if len(recs) != 4 {
+		t.Fatalf("ring = %+v, want four records (/, /assets/app.js, /rpc, /ready)", recs)
+	}
+	seen := map[string]bool{}
+	for _, rec := range recs {
+		seen[rec.Method+" "+rec.Path] = true
+	}
+	for _, want := range []string{"GET /", "GET /assets/app.js", "POST /rpc", "GET /ready"} {
+		if !seen[want] {
+			t.Fatalf("missing record %q in %+v", want, recs)
+		}
+	}
+
+	// /health stays out — the app polls it every ~10s and recording it
+	// would flush the ring
+	resp, err := http.Get(url + "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("health status = %d, want 200", resp.StatusCode)
+	}
+	if len(records()) != 4 {
+		t.Fatalf("ring grew on /health: %+v", records())
+	}
+
+	// the /logs/* endpoints themselves stay out too (the log's plumbing),
+	// even when they answer 200
+	req, _ := http.NewRequest(http.MethodGet, url+"/logs/requests", nil)
+	req.Header.Set("Authorization", "Bearer k")
+	resp2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("logs status = %d, want 200", resp2.StatusCode)
+	}
+	if len(records()) != 4 {
+		t.Fatalf("ring grew on /logs/requests: %+v", records())
 	}
 }

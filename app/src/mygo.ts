@@ -538,8 +538,9 @@ export interface ProviderList {
 }
 
 /**
- * RequestRecord is one captured API request from the router's ring
- * buffer (the Logs view shows them while the toggle is on).
+ * RequestRecord is one captured request from the router's ring buffer —
+ * every method and path that reached the router (the Logs view shows them
+ * while the toggle is on).
  */
 export interface RequestRecord {
   seq: number;
@@ -658,7 +659,7 @@ export const API = {
    */
   apiConfig: bind<[], APIConfig>("API.APIConfig", () => []),
   /**
-   * APIRequests polls the router's API request ring (oldest first). An
+   * APIRequests polls the router's request ring (oldest first). An
    * unreachable router is an error — the Logs view keeps what it has.
    */
   apiRequests: bind<[], RequestRecord[]>("API.APIRequests", () => []),
@@ -989,8 +990,8 @@ export const API = {
    */
   logRequestBodies: bind<[], boolean>("API.LogRequestBodies", () => []),
   /**
-   * LogRequests reports whether the Logs view shows the captured API
-   * requests (setting log_requests).
+   * LogRequests reports whether the Logs view shows the captured requests
+   * (setting log_requests).
    */
   logRequests: bind<[], boolean>("API.LogRequests", () => []),
   /**
