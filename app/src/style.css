@@ -413,11 +413,29 @@ body {
 .log-requests .log-src { color: #64d2ff; }
 .log-requests {
   display: grid;
-  grid-template-columns: 4rem 4.8rem 3rem minmax(8rem, 1.5fr) 2.2rem 4.4rem 3.8rem minmax(7rem, 1fr) 5.8rem;
+  grid-template-columns: 4rem 4.8rem 3.7rem minmax(8rem, 1.5fr) 2.2rem 4.4rem 3.8rem minmax(7rem, 1fr) 5.8rem;
   column-gap: 0.5rem;
   white-space: normal;
   cursor: pointer;
+  border-radius: 0.3rem;
+  transition: background-color 0.12s ease;
 }
+.log-requests:not(.log-head):hover {
+  background: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.07));
+}
+.badge-method {
+  display: inline-block;
+  padding: 0.05em 0.45em;
+  border-radius: 0.35em;
+  font-size: 0.85em;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.badge-method.m-post { background: rgba(10, 132, 255, 0.18); color: light-dark(#0060c9, #4da3ff); }
+.badge-method.m-get { background: rgba(48, 209, 88, 0.18); color: light-dark(#137333, #5ee08a); }
+.badge-method.m-put { background: rgba(255, 159, 10, 0.2); color: light-dark(#a85a00, #ffb340); }
+.badge-method.m-delete { background: rgba(255, 69, 58, 0.16); color: light-dark(#c9181f, #ff6961); }
+.badge-method.m-other { background: rgba(142, 142, 147, 0.2); color: var(--muted); }
 .log-requests .cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .log-requests .cell-num { text-align: right; }
 .log-err .cell-status { color: var(--error); }

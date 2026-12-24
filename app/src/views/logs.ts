@@ -146,6 +146,16 @@ export function LogsView(): HTMLElement {
   const cell = (text: string, cls = "", title?: string) =>
     h("span", { class: cls ? `cell ${cls}` : "cell", ...(title ? { title } : {}) }, text);
 
+  // method cell with a verb-colored badge (POST blue, GET green, …)
+  const methodBadgeClass = (m: string) =>
+    m === "POST" ? "m-post"
+    : m === "GET" ? "m-get"
+    : m === "PUT" || m === "PATCH" ? "m-put"
+    : m === "DELETE" ? "m-delete" : "m-other";
+  const cellWithBadge = (method: string) =>
+    h("span", { class: "cell" },
+      h("span", { class: `badge-method ${methodBadgeClass(method)}` }, method));
+
   // plain-text form of a request line — the Copy button's clipboard
   // format (the list itself renders grid cells)
   const reqText = (r: RequestRecord) =>
@@ -193,7 +203,7 @@ export function LogsView(): HTMLElement {
     },
       h("span", { class: "log-time muted" }, fmtClock(r.at)),
       h("span", { class: "log-src" }, "[requests]"),
-      cell(r.method),
+      cellWithBadge(r.method),
       cell(r.path, "", r.path),
       cell(r.status === 0 ? "…" : String(r.status), "cell-status"),
       cell(r.status === 0 ? "in flight" : `${(r.dur_ms / 1000).toFixed(2)}s`, "cell-num"),
