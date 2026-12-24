@@ -58,13 +58,6 @@ function requestRate(r: ActiveRequest, done: number): number | null {
   return rate;
 }
 
-// Reasoning indicator for a live row: shown only when the request is
-// reasoning — the effective effort level, or "on" when thinking is
-// enabled without a named level. Empty effort renders nothing.
-function thinkingBadge(effort: string | null | undefined) {
-  return effort ? Badge(`thinking: ${effort}`, "neutral") : null;
-}
-
 function requestRow(r: ActiveRequest, prefillRate: number | null = null, effort = "") {
   let done: number, total: number | null;
   if (r.phase === "prefill") { done = r.prompt_processed; total = r.prompt_tokens; }
@@ -78,15 +71,16 @@ function requestRow(r: ActiveRequest, prefillRate: number | null = null, effort 
   const rate = r.phase === "prefill"
     ? (prefillRate ?? (done > 0 && r.age_ms > 0 ? done / (r.age_ms / 1000) : null))
     : r.phase === "decode" ? requestRate(r, done) : null;
+  // reasoning level rides at the end of the stats, right after the
+  // elapsed seconds — only when the request is actually reasoning
   const stats = [
     rate != null ? `${rate.toFixed(1)} tok/s` : "",
     total !== null ? `${num(done)} / ${num(total)} tok · ${num(total - done)} left` : `${num(done)} tok`,
     `${(r.age_ms / 1000).toFixed(1)} s`,
+    effort ? `thinking: ${effort}` : "",
   ].filter(Boolean);
   return h("div", { class: "live-row" },
-    h("span", { class: "live-badges" },
-      Badge(`${r.phase} #${r.id}`, PHASE_TONE[r.phase] ?? "warn"),
-      thinkingBadge(effort)),
+    Badge(`${r.phase} #${r.id}`, PHASE_TONE[r.phase] ?? "warn"),
     bar,
     h("span", { class: "live-stats" }, stats.join(" · ")));
 }
@@ -120,25 +114,21 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
     if (req && req.phase === "prefill") {
       const pctV = Math.min(100, Math.round(req.progress * 100));
       rows.push(h("div", { class: "live-row" },
-        h("span", { class: "live-badges" },
-          Badge(`prefill${req.task ? ` #${req.task}` : ""}`, "neutral"),
-          thinkingBadge(soloEffort)),
+        Badge(`prefill${req.task ? ` #${req.task}` : ""}`, "neutral"),
         h("div", { class: "progress live-progress", "aria-label": "prefill progress" },
           h("div", { class: "progress-bar", style: `width:${pctV}%` })),
         h("span", { class: "live-stats" },
-          `${num(req.tok_s)} tok/s · ${num(req.tokens)} tok · ${pctV}%`)));
+          `${num(req.tok_s)} tok/s · ${num(req.tokens)} tok · ${pctV}%${soloEffort ? ` · thinking: ${soloEffort}` : ""}`)));
     }
     if (req && req.phase === "decode") {
       // live decode from the engine's n_gen/tg_3s log lines — the
       // /metrics predict counters only move when the request finishes
       rows.push(h("div", { class: "live-row" },
-        h("span", { class: "live-badges" },
-          Badge(`decode${req.task ? ` #${req.task}` : ""}`, "ok"),
-          thinkingBadge(soloEffort)),
+        Badge(`decode${req.task ? ` #${req.task}` : ""}`, "ok"),
         h("div", { class: "progress live-progress", "aria-label": "decode progress" },
           h("div", { class: "progress-bar indeterminate" })),
         h("span", { class: "live-stats" },
-          `${tok(req.tok_s)} · ${num(req.tokens)} tok generated`)));
+          `${tok(req.tok_s)} · ${num(req.tokens)} tok generated${soloEffort ? ` · thinking: ${soloEffort}` : ""}`)));
     }
     if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, "no active requests"));
     // session quick-restore: with saved sessions and an idle slot, one row
@@ -163,13 +153,11 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
     const g = mlx?.gauges;
     if (g && (g.requests_running > 0 || g.requests_prefilling > 0)) {
       rows.push(h("div", { class: "live-row" },
-        h("span", { class: "live-badges" },
-          Badge(g.requests_prefilling > 0 ? "prefill" : "decode", g.requests_prefilling > 0 ? "neutral" : "ok"),
-          thinkingBadge(soloEffort)),
+        Badge(g.requests_prefilling > 0 ? "prefill" : "decode", g.requests_prefilling > 0 ? "neutral" : "ok"),
         h("div", { class: "progress live-progress", "aria-label": "engine activity" },
           h("div", { class: "progress-bar indeterminate" })),
         h("span", { class: "live-stats" },
-          `${num(g.requests_running)} running · ${num(g.requests_prefilling)} prefilling`)));
+          `${num(g.requests_running)} running · ${num(g.requests_prefilling)} prefilling${soloEffort ? ` · thinking: ${soloEffort}` : ""}`)));
     } else {
       rows.push(h("div", { class: "live-row muted" }, "no active requests"));
     }
