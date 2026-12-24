@@ -342,16 +342,26 @@ func requiresAuth(p string) bool {
 // authed wraps the mux with the Bearer check for API paths only (key read
 // live from the state, so a key change applies without a restart).
 // /health and all web paths stay public. Errors use each path's dialect
-// shape. Refusals are recorded by the recordAll wrapper further out.
+// shape. Refusals are recorded by the recordAll wrapper further out —
+// except /v1/* generation paths, which recordAll skips (proxyLogged owns
+// them); those refusals never reach proxyLogged, so they are recorded here.
 func (r *Router) authed(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, rec *http.Request) {
+		start := time.Now()
 		p := rec.URL.Path
 		if requiresAuth(p) {
 			r.mu.Lock()
 			key := r.st.APIKey
 			r.mu.Unlock()
 			if key != "" && rec.Header.Get("Authorization") != "Bearer "+key {
-				writeErr(w, p, http.StatusUnauthorized, "invalid api key", "authentication_error")
+				sr := &statusRecorder{ResponseWriter: w}
+				writeErr(sr, p, http.StatusUnauthorized, "invalid api key", "authentication_error")
+				if strings.HasPrefix(p, "/v1/") && p != "/v1/models" {
+					// recordAll skips /v1/* generation paths (proxyLogged
+					// owns them) and this refusal never reaches proxyLogged,
+					// so record it here
+					r.recordFinished(start, rec, sr)
+				}
 				return
 			}
 		}

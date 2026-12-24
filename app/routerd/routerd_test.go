@@ -400,3 +400,38 @@ func TestWebAndBridgePathsRecorded(t *testing.T) {
 		t.Fatalf("ring grew on /logs/requests: %+v", records())
 	}
 }
+
+func TestV1RefusalRecorded(t *testing.T) {
+	// /v1/* generation paths are skipped by recordAll (proxyLogged owns
+	// them), so an auth refusal on them must be recorded by authed itself —
+	// otherwise refused chat/completions calls vanish from the log
+	url, records := testRouter(t, routerstate.State{APIKey: "k"}, "")
+	req, _ := http.NewRequest(http.MethodPost, url+"/v1/chat/completions", strings.NewReader(`{}`))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	}
+	recs := records()
+	if len(recs) != 1 || recs[0].Path != "/v1/chat/completions" || recs[0].Status != http.StatusUnauthorized || recs[0].Method != http.MethodPost {
+		t.Fatalf("ring = %+v, want one 401 POST /v1/chat/completions record", recs)
+	}
+
+	// a refused non-/v1/* API path is recorded once by recordAll (not twice)
+	req2, _ := http.NewRequest(http.MethodGet, url+"/status", nil)
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	recs = records()
+	if len(recs) != 2 {
+		t.Fatalf("ring = %+v, want two records total", recs)
+	}
+	if recs[1].Path != "/status" || recs[1].Status != http.StatusUnauthorized {
+		t.Fatalf("second record = %+v, want 401 /status", recs[1])
+	}
+}
