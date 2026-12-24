@@ -445,11 +445,12 @@ type apiRecord struct {
 	At       int64  `json:"at"` // unix milliseconds when the request arrived
 	Method   string `json:"method"`
 	Path     string `json:"path"`
-	Model    string `json:"model"` // the id the client asked for
-	Status   int    `json:"status"`
+	Model    string `json:"model"`  // the id the client asked for
+	Status   int    `json:"status"` // 0 while in flight (record exists before the proxy runs)
 	DurMS    int64  `json:"dur_ms"`
 	ReqBytes int64  `json:"req_bytes"`
 	ResBytes int64  `json:"res_bytes"`
+	Effort   string `json:"effort,omitempty"`   // reasoning effort the engine received; "" = not reasoning
 	ReqBody  string `json:"req_body,omitempty"` // truncated, opt-in
 	ResBody  string `json:"res_body,omitempty"` // truncated, opt-in
 }
@@ -464,8 +465,20 @@ func truncateForLog(b []byte) string {
 	return string(b)
 }
 
-// addRequest appends one record, keeping the ring bounded.
+// addRequest appends one completed record, keeping the ring bounded.
 func (r *Router) addRequest(rec apiRecord) {
+	r.appendRequest(rec)
+}
+
+// beginRequest appends an in-flight record (Status 0) BEFORE the proxy
+// runs, so consumers (the Dashboard live rows) can pair it with the
+// engine's active request; endRequest fills in the outcome. Returns
+// the seq endRequest updates.
+func (r *Router) beginRequest(rec apiRecord) int64 {
+	return r.appendRequest(rec)
+}
+
+func (r *Router) appendRequest(rec apiRecord) int64 {
 	r.reqMu.Lock()
 	defer r.reqMu.Unlock()
 	r.reqSeq++
@@ -473,6 +486,21 @@ func (r *Router) addRequest(rec apiRecord) {
 	r.reqs = append(r.reqs, rec)
 	if len(r.reqs) > reqRingCap {
 		r.reqs = r.reqs[len(r.reqs)-reqRingCap:]
+	}
+	return rec.Seq
+}
+
+func (r *Router) endRequest(seq int64, status int, durMS, resBytes int64, resBody string) {
+	r.reqMu.Lock()
+	defer r.reqMu.Unlock()
+	for i := range r.reqs {
+		if r.reqs[i].Seq == seq {
+			r.reqs[i].Status = status
+			r.reqs[i].DurMS = durMS
+			r.reqs[i].ResBytes = resBytes
+			r.reqs[i].ResBody = resBody
+			return
+		}
 	}
 }
 
@@ -526,10 +554,10 @@ func (sr *statusRecorder) Unwrap() http.ResponseWriter { return sr.ResponseWrite
 // app enabled it — truncated request/response bodies.
 func (r *Router) proxyLogged(w http.ResponseWriter, rec *http.Request, st routerstate.State) {
 	p := rec.URL.Path
-	model, reqBody := "", []byte(nil)
+	model, effort, reqBody := "", "", []byte(nil)
 	if rec.Method == http.MethodPost && genPaths[p] &&
 		strings.Contains(rec.Header.Get("Content-Type"), "json") {
-		model, reqBody = r.applyProfile(rec, st)
+		model, reqBody, effort = r.applyProfile(rec, st)
 	}
 	// load-on-demand: a generation request for a registered but unloaded
 	// model waits for the app to load it, like the embedded relay does.
@@ -550,19 +578,19 @@ func (r *Router) proxyLogged(w http.ResponseWriter, rec *http.Request, st router
 	}
 	start := time.Now()
 	sr := &statusRecorder{ResponseWriter: w, capture: st.CaptureBodies, maxBody: bodyCap}
-	proxyTo(st.EngineBase, "model_not_served: engine unreachable")(sr, rec)
-	r.addRequest(apiRecord{
+	// in-flight record first (Status 0): the Dashboard pairs it with
+	// the engine's active request to show the reasoning effort live
+	seq := r.beginRequest(apiRecord{
 		At:       start.UnixMilli(),
 		Method:   rec.Method,
 		Path:     p,
 		Model:    model,
-		Status:   sr.status,
-		DurMS:    time.Since(start).Milliseconds(),
+		Effort:   effort,
 		ReqBytes: int64(len(reqBody)),
-		ResBytes: sr.bytes,
 		ReqBody:  truncateForLog(reqLog),
-		ResBody:  truncateForLog(sr.buf),
 	})
+	proxyTo(st.EngineBase, "model_not_served: engine unreachable")(sr, rec)
+	r.endRequest(seq, sr.status, time.Since(start).Milliseconds(), sr.bytes, truncateForLog(sr.buf))
 }
 
 // loadWait bounds how long a generation request holds on a model that is
@@ -785,24 +813,89 @@ func injectShim(resp *http.Response) error {
 	return nil
 }
 
+// requestEffort resolves the reasoning effort the engine will apply
+// for a generation body AFTER profile injection, across dialects:
+// chat_template_kwargs outranks the dialect fields (enable_thinking
+// false turns thinking off outright); "none" also means off. Returns
+// "" when the request does not reason, "on" when thinking is enabled
+// without a named level (Anthropic thinking, enable_thinking true).
+func requestEffort(obj map[string]any) string {
+	kwargs, _ := obj["chat_template_kwargs"].(map[string]any)
+	if b, ok := kwargs["enable_thinking"].(bool); ok && !b {
+		return ""
+	}
+	clean := func(v any) (string, bool) {
+		s, ok := v.(string)
+		if !ok {
+			return "", false
+		}
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s == "none" {
+			return "", true // present but off
+		}
+		for _, c := range s {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+				return "", false
+			}
+		}
+		return s, s != ""
+	}
+	effortOf := func(m map[string]any, key string) (string, bool) {
+		if m == nil {
+			return "", false
+		}
+		return clean(m[key])
+	}
+	if e, ok := effortOf(kwargs, "reasoning_effort"); ok {
+		return e
+	} else if _, present := kwargs["reasoning_effort"]; present {
+		return "" // kwargs effort "none" (or unusable): off
+	}
+	if e, ok := effortOf(obj, "reasoning_effort"); ok {
+		return e
+	} else if _, present := obj["reasoning_effort"]; present {
+		return ""
+	}
+	if reasoning, _ := obj["reasoning"].(map[string]any); reasoning != nil {
+		if e, ok := effortOf(reasoning, "effort"); ok {
+			return e
+		}
+	}
+	if oc, _ := obj["output_config"].(map[string]any); oc != nil {
+		if e, ok := effortOf(oc, "effort"); ok {
+			return e
+		}
+	}
+	if b, ok := kwargs["enable_thinking"].(bool); ok && b {
+		return "on"
+	}
+	if th, _ := obj["thinking"].(map[string]any); th != nil {
+		if t, _ := th["type"].(string); t == "enabled" || t == "adaptive" {
+			return "on"
+		}
+	}
+	return ""
+}
+
 // applyProfile rewrites the bare registry model id to the engine's id and
 // injects the model's profile fields the client omitted. Any error, or
 // nothing to change, leaves the request untouched. It returns the model id
-// the client asked for ("" when the body was not parseable JSON) and the
-// original body bytes, for the request log.
-func (r *Router) applyProfile(rec *http.Request, st routerstate.State) (string, []byte) {
+// the client asked for ("" when the body was not parseable JSON), the
+// original body bytes for the request log, and the reasoning effort the
+// engine will apply (post-injection; "" = not reasoning).
+func (r *Router) applyProfile(rec *http.Request, st routerstate.State) (string, []byte, string) {
 	body, err := io.ReadAll(io.LimitReader(rec.Body, 32<<20))
 	closeErr := rec.Body.Close()
 	if err != nil || closeErr != nil {
 		rec.Body = io.NopCloser(strings.NewReader(string(body)))
-		return "", body
+		return "", body, ""
 	}
 	restore := func() { rec.Body = io.NopCloser(strings.NewReader(string(body))) }
 
 	var obj map[string]any
 	if json.Unmarshal(body, &obj) != nil || obj == nil {
 		restore()
-		return "", body
+		return "", body, ""
 	}
 	modelID, _ := obj["model"].(string)
 	rewrote := false
@@ -832,17 +925,17 @@ func (r *Router) applyProfile(rec *http.Request, st routerstate.State) (string, 
 	}
 	if !rewrote && len(injected) == 0 {
 		restore()
-		return modelID, body
+		return modelID, body, requestEffort(obj)
 	}
 	newBody, err := json.Marshal(obj)
 	if err != nil {
 		restore()
-		return modelID, body
+		return modelID, body, requestEffort(obj)
 	}
 	rec.Body = io.NopCloser(strings.NewReader(string(newBody)))
 	rec.ContentLength = int64(len(newBody))
 	rec.Header.Set("Content-Length", strconv.Itoa(len(newBody)))
-	return modelID, body
+	return modelID, body, requestEffort(obj)
 }
 
 // ---- read-only SQLite registry ----

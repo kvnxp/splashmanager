@@ -1,6 +1,7 @@
 package routerd
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -156,5 +157,52 @@ func TestAwaitModelFallsBackOnRPCFailure(t *testing.T) {
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("blocked %s on an RPC failure", d)
+	}
+}
+
+func TestRequestEffort(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"chat effort", `{"reasoning_effort":"high"}`, "high"},
+		{"chat effort none", `{"reasoning_effort":"none"}`, ""},
+		{"absent", `{"temperature":0.5}`, ""},
+		{"responses effort", `{"reasoning":{"effort":"xhigh"}}`, "xhigh"},
+		{"anthropic output_config", `{"output_config":{"effort":"low"}}`, "low"},
+		{"anthropic thinking on", `{"thinking":{"type":"enabled","budget_tokens":4096}}`, "on"},
+		{"anthropic thinking off", `{"thinking":{"type":"disabled"}}`, ""},
+		{"kwargs effort wins", `{"reasoning_effort":"low","chat_template_kwargs":{"reasoning_effort":"max"}}`, "max"},
+		{"kwargs disables", `{"reasoning_effort":"high","chat_template_kwargs":{"enable_thinking":false}}`, ""},
+		{"kwargs enables", `{"chat_template_kwargs":{"enable_thinking":true}}`, "on"},
+		{"case and space", `{"reasoning_effort":" High "}`, "high"},
+		{"garbage effort", `{"reasoning_effort":"very high!"}`, ""},
+	}
+	for _, c := range cases {
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(c.body), &obj); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := requestEffort(obj); got != c.want {
+			t.Errorf("%s: effort = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestBeginEndRequest(t *testing.T) {
+	r := &Router{}
+	seq := r.beginRequest(apiRecord{Path: "/v1/chat/completions", Effort: "high"})
+	r.reqMu.Lock()
+	if len(r.reqs) != 1 || r.reqs[0].Status != 0 || r.reqs[0].Effort != "high" {
+		t.Fatalf("in-flight record = %+v", r.reqs)
+	}
+	r.reqMu.Unlock()
+	r.endRequest(seq, http.StatusOK, 1234, 99, "ok")
+	r.reqMu.Lock()
+	defer r.reqMu.Unlock()
+	rec := r.reqs[0]
+	if rec.Status != http.StatusOK || rec.DurMS != 1234 || rec.ResBytes != 99 || rec.ResBody != "ok" || rec.Effort != "high" {
+		t.Fatalf("ended record = %+v", rec)
 	}
 }

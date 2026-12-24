@@ -6,11 +6,13 @@ package splash
 // unavailable, and counters reset on engine restart.
 
 type Status struct {
-	Ready                bool   `json:"ready"`
-	MemoryPressure       string `json:"memory_pressure"`
-	MaximumContextTokens int64  `json:"maximum_context_tokens"`
-	ThermalState         string `json:"thermal_state"`
-	Vision               bool   `json:"vision"`
+	Ready                bool    `json:"ready"`
+	MemoryPressure       string  `json:"memory_pressure"`
+	MaximumContextTokens int64   `json:"maximum_context_tokens"`
+	ThermalState         string  `json:"thermal_state"`
+	Vision               bool    `json:"vision"`
+	ReasoningSwitch      bool    `json:"reasoning_switch"`
+	ReasoningEffort      *string `json:"reasoning_effort"` // server --reasoning-effort default; null = per-request
 	Admission            struct {
 		Waiting int `json:"waiting"`
 	} `json:"admission"`

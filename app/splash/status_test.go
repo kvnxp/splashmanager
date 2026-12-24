@@ -102,3 +102,20 @@ func TestStatusDecodesSchemaV8(t *testing.T) {
 		t.Errorf("http: %+v", s.HTTP)
 	}
 }
+
+func TestStatusReasoningEffort(t *testing.T) {
+	var s Status
+	if err := json.Unmarshal([]byte(`{"reasoning_switch":true,"reasoning_effort":"high"}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	if !s.ReasoningSwitch || s.ReasoningEffort == nil || *s.ReasoningEffort != "high" {
+		t.Fatalf("reasoning: switch=%v effort=%v", s.ReasoningSwitch, s.ReasoningEffort)
+	}
+	var bare Status
+	if err := json.Unmarshal([]byte(`{"reasoning_switch":false,"reasoning_effort":null}`), &bare); err != nil {
+		t.Fatal(err)
+	}
+	if bare.ReasoningSwitch || bare.ReasoningEffort != nil {
+		t.Fatalf("null effort must stay nil: switch=%v effort=%v", bare.ReasoningSwitch, bare.ReasoningEffort)
+	}
+}

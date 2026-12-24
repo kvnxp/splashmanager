@@ -60,7 +60,9 @@ export function LogsView(): HTMLElement {
   const match = (l: Line) => source !== "requests" && (source === "all" || l.source === source);
 
   const reqText = (r: RequestRecord) =>
-    `${r.method} ${r.path} → ${r.status} · ${(r.dur_ms / 1000).toFixed(2)}s${r.model ? ` · ${r.model}` : ""}`;
+    r.status === 0
+      ? `${r.method} ${r.path} → … in flight${r.model ? ` · ${r.model}` : ""}${r.effort ? ` · thinking: ${r.effort}` : ""}`
+      : `${r.method} ${r.path} → ${r.status} · ${(r.dur_ms / 1000).toFixed(2)}s${r.model ? ` · ${r.model}` : ""}${r.effort ? ` · thinking: ${r.effort}` : ""}`;
 
   const reqLine = (r: RequestRecord) =>
     h("div", {
