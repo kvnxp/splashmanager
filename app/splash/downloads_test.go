@@ -263,6 +263,116 @@ func TestModelDownloadInfo(t *testing.T) {
 	}
 }
 
+func TestModelUpdateInfo(t *testing.T) {
+	cur := strings.Repeat("a", 40)
+	mid := strings.Repeat("c", 40)
+	new := strings.Repeat("b", 40)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case p == "/org/repo" || p == "/org/repo3":
+			fmt.Fprintf(w, `{"sha":%q,"lastModified":"2026-12-10T00:00:00.000Z"}`, new)
+		case strings.HasSuffix(p, "/tree/"+new):
+			w.Write([]byte(`[
+				{"type":"file","oid":"cfg1","size":10,"path":"config.json"},
+				{"type":"file","size":100,"path":"weights.bin","lfs":{"oid":"w1","size":100}},
+				{"type":"file","oid":"n1","size":5,"path":"newfile.txt"}]`))
+		case strings.HasSuffix(p, "/tree/"+cur):
+			w.Write([]byte(`[
+				{"type":"file","oid":"cfg1","size":10,"path":"config.json"},
+				{"type":"file","size":90,"path":"weights.bin","lfs":{"oid":"w0","size":90}},
+				{"type":"file","oid":"o1","size":7,"path":"old.txt"}]`))
+		case strings.HasSuffix(p, "/commits/"+new):
+			fmt.Fprintf(w, `[
+				{"id":%q,"title":"release 2","date":"2026-12-10T00:00:00.000Z"},
+				{"id":%q,"title":"fix tokenizer","date":"2026-12-08T00:00:00.000Z"},
+				{"id":%q,"title":"release 1","date":"2026-12-01T00:00:00.000Z"}]`, new, mid, cur)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	old := hfModelURL
+	hfModelURL = srv.URL
+	defer func() { hfModelURL = old }()
+
+	api := newEngineTestService(t)
+	st, err := api.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	if err := st.AddFolder(folder); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(folder, "org", "repo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertModel(store.Model{ID: "repo", Path: dir, Revision: cur}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := api.ModelUpdateInfo("repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.CurrentRevision != cur || info.NewRevision != new || info.Repo != "org/repo" {
+		t.Fatalf("revisions = %+v", info)
+	}
+	if !info.DiffAvailable || info.DownloadBytes != 105 || info.NewFiles != 3 || info.NewBytes != 115 {
+		t.Fatalf("diff summary = %+v", info)
+	}
+	byPath := map[string]ModelUpdateFile{}
+	for _, f := range info.Files {
+		byPath[f.Path] = f
+	}
+	if len(byPath) != 3 {
+		t.Fatalf("files = %+v", info.Files)
+	}
+	if f := byPath["weights.bin"]; f.Change != "modified" || f.Size != 100 || f.OldSize != 90 {
+		t.Fatalf("weights.bin = %+v, want modified 90->100", f)
+	}
+	if f := byPath["newfile.txt"]; f.Change != "added" || f.Size != 5 {
+		t.Fatalf("newfile.txt = %+v, want added 5", f)
+	}
+	if f := byPath["old.txt"]; f.Change != "removed" || f.OldSize != 7 {
+		t.Fatalf("old.txt = %+v, want removed 7", f)
+	}
+	if _, ok := byPath["config.json"]; ok {
+		t.Fatalf("unchanged config.json must not be listed: %+v", info.Files)
+	}
+	wantNewDate := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC).UnixMilli()
+	if !info.Bounded || info.NewDateMS != wantNewDate || len(info.Commits) != 2 ||
+		info.Commits[0].OID != new || info.Commits[1].Title != "fix tokenizer" {
+		t.Fatalf("changelog = %+v", info)
+	}
+
+	// unrecorded current revision that does not resolve to HEAD: no diff,
+	// unbounded recent-commits changelog
+	dir3 := filepath.Join(folder, "org", "repo3")
+	if err := os.MkdirAll(dir3, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir3, "config.json"), []byte(`{"other":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertModel(store.Model{ID: "repo3", Path: dir3}); err != nil {
+		t.Fatal(err)
+	}
+	info, err = api.ModelUpdateInfo("repo3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.CurrentRevision != "" || info.DiffAvailable || len(info.Files) != 0 ||
+		info.NewFiles != 3 || info.Bounded || len(info.Commits) != 3 {
+		t.Fatalf("fallback info = %+v", info)
+	}
+
+	if _, err := api.ModelUpdateInfo("nope"); err == nil {
+		t.Fatal("unknown model must error")
+	}
+}
+
 func TestListHFModels(t *testing.T) {
 	var gotAuth, gotQuery string
 	var srv *httptest.Server

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -753,39 +754,43 @@ type ModelDownloadInfo struct {
 	DownloadedMS   int64  `json:"downloaded_ms,omitempty"`
 }
 
+// modelAndRepo loads a registry model by ID and resolves its provider
+// repo ("" when not derivable, e.g. loose folder-root models).
+func (a API) modelAndRepo(modelID string) (store.Model, string, string, error) {
+	st, err := a.store()
+	if err != nil {
+		return store.Model{}, "", "", err
+	}
+	ms, err := st.Models()
+	if err != nil {
+		return store.Model{}, "", "", err
+	}
+	for _, m := range ms {
+		if m.ID == modelID {
+			provider := "huggingface"
+			if m.Provider == "modelscope" {
+				provider = "modelscope"
+			}
+			folders, _ := st.Folders()
+			repo, _ := providerRepo(m, folders)
+			return m, provider, repo, nil
+		}
+	}
+	return store.Model{}, "", "", fmt.Errorf("no such model: %s", modelID)
+}
+
 // ModelDownloadInfo resolves the download provenance shown in the model
 // settings modal. Network calls are best-effort: whatever cannot be
 // resolved stays empty and the UI shows what it has.
 func (a API) ModelDownloadInfo(modelID string) (ModelDownloadInfo, error) {
 	var info ModelDownloadInfo
-	st, err := a.store()
+	m, provider, repo, err := a.modelAndRepo(modelID)
 	if err != nil {
 		return info, err
-	}
-	ms, err := st.Models()
-	if err != nil {
-		return info, err
-	}
-	var m store.Model
-	found := false
-	for _, mm := range ms {
-		if mm.ID == modelID {
-			m, found = mm, true
-			break
-		}
-	}
-	if !found {
-		return info, fmt.Errorf("no such model: %s", modelID)
 	}
 	info.DownloadedMS = newestFileMtime(m.Path)
-	folders, _ := st.Folders()
-	repo, ok := providerRepo(m, folders)
-	if !ok {
+	if repo == "" {
 		return info, nil
-	}
-	provider := "huggingface"
-	if m.Provider == "modelscope" {
-		provider = "modelscope"
 	}
 	info.Provider = provider
 	info.Repo = repo
@@ -840,17 +845,8 @@ func resolveLocalRevision(ctx context.Context, repo, dir, token string) (string,
 	if err != nil {
 		return "", err
 	}
-	var raw []struct {
-		Type string `json:"type"`
-		OID  string `json:"oid"`
-		Size int64  `json:"size"`
-		Path string `json:"path"`
-		LFS  struct {
-			Size int64 `json:"size"`
-		} `json:"lfs"`
-	}
-	treeURL := fmt.Sprintf("%s/%s/tree/%s?recursive=true", hfModelURL, repo, url.PathEscape(head))
-	if err := providerGet(ctx, treeURL, token, &raw); err != nil {
+	raw, err := hfTree(ctx, repo, head, token)
+	if err != nil {
 		return "", err
 	}
 	remote := map[string]int64{}
@@ -859,11 +855,7 @@ func resolveLocalRevision(ctx context.Context, repo, dir, token string) (string,
 		if f.Type != "file" {
 			continue
 		}
-		size := f.Size
-		if size == 0 {
-			size = f.LFS.Size
-		}
-		remote[f.Path] = size
+		remote[f.Path] = f.fileSize()
 		if f.Path == "config.json" {
 			configOID = f.OID
 		}
@@ -928,6 +920,195 @@ func hfCommitDateMS(ctx context.Context, repo, revision, token string) (int64, e
 		}
 	}
 	return 0, fmt.Errorf("commit %s not found in %s history", revision, repo)
+}
+
+// hfTreeEntry is one file of an HF repo tree listing.
+type hfTreeEntry struct {
+	Type string `json:"type"`
+	OID  string `json:"oid"`
+	Size int64  `json:"size"`
+	Path string `json:"path"`
+	LFS  struct {
+		OID  string `json:"oid"` // sha256 of the LFS object
+		Size int64  `json:"size"`
+	} `json:"lfs"`
+}
+
+func (e hfTreeEntry) fileSize() int64 {
+	if e.Size != 0 {
+		return e.Size
+	}
+	return e.LFS.Size
+}
+
+// hfTree lists a repo's files at a revision (recursive).
+func hfTree(ctx context.Context, repo, revision, token string) ([]hfTreeEntry, error) {
+	var raw []hfTreeEntry
+	u := fmt.Sprintf("%s/%s/tree/%s?recursive=true", hfModelURL, repo, url.PathEscape(revision))
+	if err := providerGet(ctx, u, token, &raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func isHexSHA(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+// ModelUpdateFile is one file-level change between the local revision
+// and the remote one.
+type ModelUpdateFile struct {
+	Path    string `json:"path"`
+	Change  string `json:"change"` // added | modified | removed
+	Size    int64  `json:"size,omitempty"`
+	OldSize int64  `json:"old_size,omitempty"`
+}
+
+// ModelUpdateCommit is one provider commit in the changelog range.
+type ModelUpdateCommit struct {
+	OID    string `json:"oid"`
+	Title  string `json:"title"`
+	DateMS int64  `json:"date_ms"`
+}
+
+// ModelUpdateInfo details a pending model update for the confirmation
+// modal: current vs new revision OIDs, the file-level diff between
+// them, and the changelog (provider commits between the revisions).
+// Diff and changelog need the current revision to be a recorded or
+// resolved sha; otherwise they stay empty (DiffAvailable false) and
+// only revision-level facts are reported.
+type ModelUpdateInfo struct {
+	Provider        string              `json:"provider"`
+	Repo            string              `json:"repo"`
+	CurrentRevision string              `json:"current_revision,omitempty"`
+	NewRevision     string              `json:"new_revision,omitempty"`
+	NewDateMS       int64               `json:"new_date_ms,omitempty"`
+	DownloadedMS    int64               `json:"downloaded_ms,omitempty"`
+	DiffAvailable   bool                `json:"diff_available"`
+	Files           []ModelUpdateFile   `json:"files,omitempty"`
+	DownloadBytes   int64               `json:"download_bytes"`
+	NewFiles        int                 `json:"new_files"`
+	NewBytes        int64               `json:"new_bytes"`
+	Commits         []ModelUpdateCommit `json:"commits,omitempty"`
+	Bounded         bool                `json:"bounded"` // changelog stops at the current revision
+}
+
+// ModelUpdateInfo resolves everything the update confirmation modal
+// shows. The new revision is required (an error lets the UI fall back
+// to the direct file picker); diff and changelog are best-effort.
+func (a API) ModelUpdateInfo(modelID string) (ModelUpdateInfo, error) {
+	var info ModelUpdateInfo
+	m, provider, repo, err := a.modelAndRepo(modelID)
+	if err != nil {
+		return info, err
+	}
+	info.Provider = provider
+	info.Repo = repo
+	info.DownloadedMS = newestFileMtime(m.Path)
+	info.CurrentRevision = m.Revision
+	if repo == "" {
+		return info, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	token := a.downloadKeys().HF
+	if info.CurrentRevision == "" && provider == "huggingface" {
+		if rev, rerr := resolveLocalRevision(ctx, repo, m.Path, token); rerr == nil {
+			info.CurrentRevision = rev
+		}
+	}
+	newRev, err := remoteRevision(ctx, provider, repo, token)
+	if err != nil {
+		return info, err
+	}
+	info.NewRevision = newRev
+	if provider != "huggingface" {
+		return info, nil
+	}
+	newTree, err := hfTree(ctx, repo, newRev, token)
+	if err != nil {
+		return info, err
+	}
+	newMap := map[string]hfTreeEntry{}
+	for _, f := range newTree {
+		if f.Type != "file" {
+			continue
+		}
+		newMap[f.Path] = f
+		info.NewFiles++
+		info.NewBytes += f.fileSize()
+	}
+	if isHexSHA(info.CurrentRevision) {
+		if oldTree, oerr := hfTree(ctx, repo, info.CurrentRevision, token); oerr == nil {
+			oldMap := map[string]hfTreeEntry{}
+			for _, f := range oldTree {
+				if f.Type == "file" {
+					oldMap[f.Path] = f
+				}
+			}
+			info.DiffAvailable = true
+			for path, nf := range newMap {
+				of, ok := oldMap[path]
+				switch {
+				case !ok:
+					info.Files = append(info.Files, ModelUpdateFile{Path: path, Change: "added", Size: nf.fileSize()})
+					info.DownloadBytes += nf.fileSize()
+				case of.OID != nf.OID || of.LFS.OID != nf.LFS.OID || of.fileSize() != nf.fileSize():
+					info.Files = append(info.Files, ModelUpdateFile{Path: path, Change: "modified", Size: nf.fileSize(), OldSize: of.fileSize()})
+					info.DownloadBytes += nf.fileSize()
+				}
+			}
+			for path, of := range oldMap {
+				if _, ok := newMap[path]; !ok {
+					info.Files = append(info.Files, ModelUpdateFile{Path: path, Change: "removed", OldSize: of.fileSize()})
+				}
+			}
+			sort.Slice(info.Files, func(i, j int) bool { return info.Files[i].Path < info.Files[j].Path })
+		}
+	}
+	// changelog: commits at the new revision walking back to (but not
+	// including) the current one when it appears in the list
+	var rawCommits []struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+		Date  string `json:"date"`
+	}
+	u := fmt.Sprintf("%s/%s/commits/%s", hfModelURL, repo, url.PathEscape(newRev))
+	if err := providerGet(ctx, u, token, &rawCommits); err == nil {
+		for _, c := range rawCommits {
+			if info.CurrentRevision != "" && c.ID == info.CurrentRevision {
+				info.Bounded = true
+				break
+			}
+			if len(info.Commits) >= 50 {
+				break
+			}
+			var ms int64
+			if t, terr := time.Parse(time.RFC3339, c.Date); terr == nil {
+				ms = t.UnixMilli()
+			}
+			info.Commits = append(info.Commits, ModelUpdateCommit{OID: c.ID, Title: c.Title, DateMS: ms})
+		}
+		if !info.Bounded && len(info.Commits) > 30 {
+			info.Commits = info.Commits[:30]
+		}
+		for _, c := range info.Commits {
+			if c.OID == newRev {
+				info.NewDateMS = c.DateMS
+				break
+			}
+		}
+	}
+	return info, nil
 }
 
 // Downloads returns every download job (progress included).

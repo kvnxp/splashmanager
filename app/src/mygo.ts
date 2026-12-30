@@ -512,6 +512,50 @@ export interface ModelUpdate {
   error?: string;
 }
 
+/** ModelUpdateCommit is one provider commit in the changelog range. */
+export interface ModelUpdateCommit {
+  oid: string;
+  title: string;
+  date_ms: number;
+}
+
+/**
+ * ModelUpdateFile is one file-level change between the local revision
+ * and the remote one.
+ */
+export interface ModelUpdateFile {
+  path: string;
+  /** added | modified | removed */
+  change: string;
+  size?: number;
+  old_size?: number;
+}
+
+/**
+ * ModelUpdateInfo details a pending model update for the confirmation
+ * modal: current vs new revision OIDs, the file-level diff between
+ * them, and the changelog (provider commits between the revisions).
+ * Diff and changelog need the current revision to be a recorded or
+ * resolved sha; otherwise they stay empty (DiffAvailable false) and
+ * only revision-level facts are reported.
+ */
+export interface ModelUpdateInfo {
+  provider: string;
+  repo: string;
+  current_revision?: string;
+  new_revision?: string;
+  new_date_ms?: number;
+  downloaded_ms?: number;
+  diff_available: boolean;
+  files?: ModelUpdateFile[];
+  download_bytes: number;
+  new_files: number;
+  new_bytes: number;
+  commits?: ModelUpdateCommit[];
+  /** changelog stops at the current revision */
+  bounded: boolean;
+}
+
 /**
  * ModelOnDisk walks <folder>/<org>/<repo> and sums the complete files
  * already present (the already-downloaded badge in the download dialog;
@@ -1105,6 +1149,12 @@ export const API = {
    * steer engine flags at launch).
    */
   modelTypes: bind<[], string[]>("API.ModelTypes", () => []),
+  /**
+   * ModelUpdateInfo resolves everything the update confirmation modal
+   * shows. The new revision is required (an error lets the UI fall back
+   * to the direct file picker); diff and changelog are best-effort.
+   */
+  modelUpdateInfo: bind<[string], ModelUpdateInfo>("API.ModelUpdateInfo", (modelID: string) => [modelID]),
   /** OpenURL opens a URL in the system browser (gated-model links). */
   openURL: bind<[string], void>("API.OpenURL", (url: string) => [url]),
   /**
