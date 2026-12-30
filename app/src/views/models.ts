@@ -190,6 +190,25 @@ async function doUnload(m?: Model) {
 // models with provider updates
 const modelUpdates = new Map<string, ModelUpdate>();
 
+// updateCounts buckets modelUpdates by kind tab (recomputed in
+// syncModelUpdates); the sidebar badge listens to the total.
+const updateCounts = new Map<string, number>();
+let updateCountListener: ((total: number) => void) | null = null;
+export function setModelUpdateCountListener(cb: ((total: number) => void) | null): void {
+  updateCountListener = cb;
+  if (cb) cb(modelUpdates.size);
+}
+function notifyUpdateCount(): void {
+  updateCountListener?.(modelUpdates.size);
+}
+// applyModelCheckResults replaces the map from a check response
+// (the Check button and the app startup check share this).
+export function applyModelCheckResults(updates: ModelUpdate[]): void {
+  modelUpdates.clear();
+  for (const u of updates) if (u.available) modelUpdates.set(u.id, u);
+  notifyUpdateCount();
+}
+
 // rowJobs is the latest downloads snapshot, fetched by the list
 // render itself (rows must not depend on another view's poll)
 let rowJobs: DownloadJob[] = [];
@@ -238,6 +257,16 @@ function syncModelUpdates(models: Model[]) {
       modelUpdates.delete(id);
     }
   }
+  updateCounts.clear();
+  for (const id of modelUpdates.keys()) {
+    const m = models.find((x) => x.id === id);
+    if (!m) continue;
+    const k = kindOf(m);
+    updateCounts.set(k, (updateCounts.get(k) ?? 0) + 1);
+    if (k === "mlx" || k === "gguf") updateCounts.set("mlxgguf", (updateCounts.get("mlxgguf") ?? 0) + 1);
+    updateCounts.set("all", (updateCounts.get("all") ?? 0) + 1);
+  }
+  notifyUpdateCount();
 }
 
 function quantToken(m: Model): string {
@@ -612,6 +641,16 @@ export function ModelsView(): HTMLElement {
       b.setAttribute("aria-selected", String(k.id === kind));
     });
   };
+  // kind-tab labels carry their update count: "DRAFT (1)" so an
+  // update hiding in another bucket is findable at a glance
+  const paintKindLabels = () => {
+    KINDS.forEach((k, i) => {
+      const b = kindBtns[i];
+      if (!b) return;
+      const n = updateCounts.get(k.id) ?? 0;
+      b.textContent = n > 0 ? `${k.label} (${n})` : k.label;
+    });
+  };
 
   const matches = (m: Model) => {
     if (kind === "mlxgguf") {
@@ -629,8 +668,7 @@ export function ModelsView(): HTMLElement {
     checkBtn.textContent = "Checking for updates…";
     try {
       const updates = await API.checkModelUpdates();
-      modelUpdates.clear();
-      for (const u of updates) if (u.available) modelUpdates.set(u.id, u);
+      applyModelCheckResults(updates);
       Toast(updates.length ? `${modelUpdates.size} update(s) available` : "No provider-backed models found");
       render();
     } catch (e) {
@@ -680,6 +718,7 @@ export function ModelsView(): HTMLElement {
     ]);
     rowJobs = jobs ?? [];
     syncModelUpdates(all ?? []);
+    paintKindLabels();
     if ((all ?? []).length === 0) {
       list.replaceChildren(h("div", { class: "placeholder" }, "No models. Click the folder button (top right) to add a folder of models, then Rescan."));
       return;
