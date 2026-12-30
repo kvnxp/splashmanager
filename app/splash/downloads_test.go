@@ -373,6 +373,88 @@ func TestModelUpdateInfo(t *testing.T) {
 	}
 }
 
+func TestCheckModelUpdatesResolvesRevision(t *testing.T) {
+	head := strings.Repeat("b", 40)
+	configBody := []byte(`{"model_type":"qwen"}`)
+	blob := sha1.Sum(append([]byte(fmt.Sprintf("blob %d\x00", len(configBody))), configBody...))
+	configOID := fmt.Sprintf("%x", blob)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case p == "/org/repo" || p == "/org/repo2":
+			fmt.Fprintf(w, `{"sha":%q,"lastModified":"2026-12-01T00:00:00.000Z"}`, head)
+		case strings.HasSuffix(p, "/tree/"+head):
+			fmt.Fprintf(w, `[{"type":"file","oid":%q,"size":%d,"path":"config.json"},{"type":"file","size":5,"path":"weights.bin","lfs":{"oid":"w1","size":5}}]`, configOID, len(configBody))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	old := hfModelURL
+	hfModelURL = srv.URL
+	defer func() { hfModelURL = old }()
+
+	api := newEngineTestService(t)
+	st, err := api.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	if err := st.AddFolder(folder); err != nil {
+		t.Fatal(err)
+	}
+	write := func(dir string, files map[string][]byte) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// folder matching HEAD exactly: resolves, stamps, no update available
+	dirMatch := filepath.Join(folder, "org", "repo")
+	write(dirMatch, map[string][]byte{"config.json": configBody, "weights.bin": []byte("12345")})
+	if err := st.UpsertModel(store.Model{ID: "repo", Path: dirMatch}); err != nil {
+		t.Fatal(err)
+	}
+	// folder differing from HEAD: stays unresolved, update available
+	dirDiff := filepath.Join(folder, "org", "repo2")
+	write(dirDiff, map[string][]byte{"config.json": []byte(`{}`), "weights.bin": []byte("12345")})
+	if err := st.UpsertModel(store.Model{ID: "repo2", Path: dirDiff}); err != nil {
+		t.Fatal(err)
+	}
+
+	updates, err := api.CheckModelUpdates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]ModelUpdate{}
+	for _, u := range updates {
+		byID[u.ID] = u
+	}
+	if u := byID["repo"]; u.Available || u.CurrentRevision != head || u.Revision != head {
+		t.Fatalf("matching folder update = %+v, want current=%s not available", u, head)
+	}
+	if u := byID["repo2"]; !u.Available || u.CurrentRevision != "" {
+		t.Fatalf("differing folder update = %+v, want available with empty current", u)
+	}
+	ms, err := st.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range ms {
+		if m.ID == "repo" && (m.Revision != head || m.Provider != "huggingface" || m.UpdateAvailable) {
+			t.Fatalf("stamped model = %+v, want revision/provider recorded, no badge", m)
+		}
+		if m.ID == "repo2" && m.Revision != "" {
+			t.Fatalf("differing model must stay unstamped: %+v", m)
+		}
+	}
+}
+
 func TestListHFModels(t *testing.T) {
 	var gotAuth, gotQuery string
 	var srv *httptest.Server

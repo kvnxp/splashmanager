@@ -725,16 +725,29 @@ func (a API) CheckModelUpdates() ([]ModelUpdate, error) {
 			provider = "modelscope"
 		}
 		entry := ModelUpdate{ID: m.ID, Provider: provider, Repo: repo, CurrentRevision: m.Revision}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		rev, err := remoteRevision(ctx, provider, repo, a.downloadKeys().HF)
-		cancel()
 		if err != nil {
+			cancel()
 			entry.Error = err.Error()
 			out = append(out, entry)
 			continue
 		}
 		entry.Revision = rev
-		entry.Available = m.Revision == "" || m.Revision != entry.Revision
+		current := m.Revision
+		if current == "" && provider == "huggingface" {
+			// plain-layout downloads recorded no revision: prove the
+			// folder against HEAD the same way the update modal does,
+			// and stamp the match so later checks agree without
+			// resolving again
+			if resolved, rerr := resolveLocalRevision(ctx, repo, m.Path, a.downloadKeys().HF); rerr == nil && resolved != "" {
+				current = resolved
+				entry.CurrentRevision = resolved
+				_ = st.SetModelRevisionProvider(m.ID, provider, resolved)
+			}
+		}
+		cancel()
+		entry.Available = current == "" || current != entry.Revision
 		_ = st.SetModelUpdate(m.ID, entry.Available)
 		out = append(out, entry)
 	}
