@@ -302,12 +302,19 @@ const (
 	adoptStale                    // a leftover from another build was killed; spawn ours
 )
 
+// staleBuild reports whether a leftover daemon advertising build theirs
+// is not this build. A daemon from this binary always advertises its ID
+// when ours is known, so a missing header means a pre-build-ID daemon —
+// stale too. Only an ID-less app (ours == "") adopts blindly.
+func staleBuild(ours, theirs string) bool {
+	return ours != "" && theirs != ours
+}
+
 // adoptExisting probes the API port for a router left by a previous app
 // session. One built from this same binary is adopted. A leftover from
-// another build (both build IDs known, differing) is killed so the caller
-// spawns this build's daemon instead — it would otherwise keep serving
-// indefinitely (it outlives the app while an engine runs) and never pick
-// up router fixes. Unknown build IDs keep the plain adopt behavior.
+// another build is killed so the caller spawns this build's daemon
+// instead — it would otherwise keep serving indefinitely (it outlives
+// the app while an engine runs) and never pick up router fixes.
 func (rc *RouterCtl) adoptExisting() adoptResult {
 	st := rc.State()
 	client := &http.Client{Timeout: 400 * time.Millisecond}
@@ -320,8 +327,8 @@ func (rc *RouterCtl) adoptExisting() adoptResult {
 		return adoptNone
 	}
 	theirs := resp.Header.Get("X-Splashrouter-Build")
-	if ours := routerd.BuildID(); ours != "" && theirs != "" && ours != theirs {
-		rc.pushLog(fmt.Sprintf("router: leftover daemon is build %s, this app is %s — replacing it", theirs, ours))
+	if ours := routerd.BuildID(); staleBuild(ours, theirs) {
+		rc.pushLog(fmt.Sprintf("router: leftover daemon is build %q, this app is %q — replacing it", theirs, ours))
 		killListener(st.Port)
 		waitPortFree(st.Port)
 		return adoptStale

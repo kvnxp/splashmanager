@@ -50,8 +50,10 @@ the failures are in the layers above it.
       Router `/health` advertises a build ID (`debug.ReadBuildInfo`
       vcs revision+modified); `adoptExisting` rejects a leftover whose build
       differs from this binary's, kills the listener pid on the API port
-      (found via `lsof`), and lets the normal spawn path replace it. Unknown
-      build IDs (either side) keep today's adopt behavior.
+      (found via `lsof`), and lets the normal spawn path replace it. A
+      header-less leftover also counts as stale when this build has an ID
+      (a same-binary daemon always sends one); only an ID-less app adopts
+      blindly.
 - [x] 5. Verify and ship
       Focused tests (logbuf clear, `API.ClearLogs`, router epoch);
       `go build ./...`, `go vet ./...`, `go test ./...`,
