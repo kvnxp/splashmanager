@@ -37,6 +37,7 @@ type Model struct {
 	Provider        string `json:"provider,omitempty"` // huggingface | modelscope | ""
 	Revision        string `json:"revision,omitempty"` // provider revision/commit checked locally
 	UpdateAvailable bool   `json:"update_available,omitempty"`
+	Manifest        string `json:"-"` // ModelScope file manifest JSON (internal)
 }
 
 // Override is a per-model serve option set, stored as JSON flags.
@@ -291,7 +292,7 @@ func (s *Store) ensureColumns() error {
 	}
 	defer rows.Close()
 	hasMeta := false
-	hasProvider, hasRevision, hasUpdate := false, false, false
+	hasProvider, hasRevision, hasUpdate, hasManifest := false, false, false, false
 	for rows.Next() {
 		var cid int
 		var name string
@@ -312,6 +313,9 @@ func (s *Store) ensureColumns() error {
 		}
 		if name == "update_available" {
 			hasUpdate = true
+		}
+		if name == "manifest" {
+			hasManifest = true
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -334,6 +338,11 @@ func (s *Store) ensureColumns() error {
 	}
 	if !hasUpdate {
 		if _, err := s.db.Exec(`alter table models add column update_available integer not null default 0`); err != nil {
+			return err
+		}
+	}
+	if !hasManifest {
+		if _, err := s.db.Exec(`alter table models add column manifest text not null default ''`); err != nil {
 			return err
 		}
 	}
@@ -399,6 +408,13 @@ func (s *Store) Folders() ([]Folder, error) {
 // SetModelRevisionProvider records provider metadata after a download/check.
 func (s *Store) SetModelRevisionProvider(modelID, provider, revision string) error {
 	_, err := s.db.Exec("update models set provider=?, revision=?, update_available=0 where id=?", provider, revision, modelID)
+	return err
+}
+
+// SetModelRevisionManifest stamps provider+revision+file manifest in
+// one go (ModelScope models, whose revision is the manifest digest).
+func (s *Store) SetModelRevisionManifest(modelID, provider, revision, manifest string) error {
+	_, err := s.db.Exec("update models set provider=?, revision=?, manifest=?, update_available=0 where id=?", provider, revision, manifest, modelID)
 	return err
 }
 
@@ -544,7 +560,7 @@ func (s *Store) ReplaceFolderModels(folder string, found []Model) error {
 }
 
 func (s *Store) Models() ([]Model, error) {
-	rows, err := s.db.Query("select id, family, quant, path, size, format, scanned, served, meta, provider, revision, update_available from models order by id")
+	rows, err := s.db.Query("select id, family, quant, path, size, format, scanned, served, meta, provider, revision, update_available, manifest from models order by id")
 	if err != nil {
 		return nil, err
 	}
@@ -553,7 +569,7 @@ func (s *Store) Models() ([]Model, error) {
 	for rows.Next() {
 		var m Model
 		var served, updateAvailable int
-		if err := rows.Scan(&m.ID, &m.Family, &m.Quant, &m.Path, &m.Size, &m.Format, &m.Scanned, &served, &m.Meta, &m.Provider, &m.Revision, &updateAvailable); err != nil {
+		if err := rows.Scan(&m.ID, &m.Family, &m.Quant, &m.Path, &m.Size, &m.Format, &m.Scanned, &served, &m.Meta, &m.Provider, &m.Revision, &updateAvailable, &m.Manifest); err != nil {
 			return nil, err
 		}
 		m.Served = served != 0

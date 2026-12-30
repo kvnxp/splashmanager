@@ -688,6 +688,12 @@ export function App(root: HTMLElement) {
 
   void checkEngineUpdates();
   void checkAppUpdate();
+  // once per launch: stamp model update badges so the list shows them
+  // without a manual check (the list seeds from the persisted flags)
+  void API.checkModelUpdates().then((us) => {
+    const n = (us ?? []).filter((x) => x.available).length;
+    if (n > 0) Toast(`${n} model update${n === 1 ? "" : "s"} available — see Models`);
+  }).catch(() => {});
   const updateTimer = window.setInterval(() => { void checkEngineUpdates(); void checkAppUpdate(); }, 5 * 60 * 1000);
   const recheckOnVisibility = () => {
     if (document.visibilityState === "visible") { void checkEngineUpdates(); void checkAppUpdate(); }

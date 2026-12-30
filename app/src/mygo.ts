@@ -203,6 +203,11 @@ export interface DownloadJob {
   /** branch/ref; "" = the provider's default */
   revision: string;
   files: DownloadFile[];
+  /**
+   * RemovePaths are obsolete files (removed by the new revision) the
+   * user opted to delete after this download succeeds.
+   */
+  remove_paths?: string[];
   status: string;
   error: string;
   created_at: string;
@@ -897,7 +902,7 @@ export const API = {
    * (empty selection = every file) into a configured library folder. Returns
    * the job id; progress rides API.Downloads.
    */
-  downloadFiles: bind<[string, string, string, string, string[]], string>("API.DownloadFiles", (provider: string, repo: string, destFolder: string, revision: string, paths: string[]) => [provider, repo, destFolder, revision, paths]),
+  downloadFiles: bind<[string, string, string, string, string[], string[]], string>("API.DownloadFiles", (provider: string, repo: string, destFolder: string, revision: string, paths: string[], removePaths: string[]) => [provider, repo, destFolder, revision, paths, removePaths]),
   /** DownloadKeys returns the stored provider tokens (empty when unset). */
   downloadKeys: bind<[], DownloadKeys>("API.DownloadKeys", () => []),
   /** Downloads returns every download job (progress included). */
@@ -938,6 +943,11 @@ export const API = {
   exitApp: bind<[boolean], string>("API.ExitApp", (complete: boolean) => [complete]),
   /** Folders returns the configured model folders. */
   folders: bind<[], Folder[]>("API.Folders", () => []),
+  /**
+   * FreeSpace reports the bytes available to unprivileged users on the
+   * filesystem holding path (the update modal's disk guard).
+   */
+  freeSpace: bind<[string], number>("API.FreeSpace", (path: string) => [path]),
   /**
    * GetAPIBind returns the relay's current bind reference (kept for compat;
    * the listen list is AddedInterfaces plus 127.0.0.1).

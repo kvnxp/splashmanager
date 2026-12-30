@@ -341,8 +341,10 @@ function openUpdateModal(m: Model, info: ModelUpdateInfo) {
   } else {
     rows.push(h("dt", {}, "New revision"), h("dd", {}, `${info.new_files} files · ${bytes(info.new_bytes)}`));
   }
+  const gridEl = h("div", { class: "detail-grid" }, ...rows);
+  const removeBox = h("input", { type: "checkbox" }) as HTMLInputElement;
   const detailsEl = h("div", {},
-    h("div", { class: "detail-grid" }, ...rows),
+    gridEl,
     info.diff_available && info.files?.length
       ? h("div", { class: "mono", style: "font-size:0.78rem;max-height:180px;overflow:auto;margin-top:10px" },
           ...(info.files ?? []).map((f) =>
@@ -350,6 +352,11 @@ function openUpdateModal(m: Model, info: ModelUpdateInfo) {
               f.change === "added" ? `+ ${f.path} (${bytes(f.size ?? 0)})`
                 : f.change === "removed" ? `− ${f.path} (${bytes(f.old_size ?? 0)})`
                 : `~ ${f.path} (${bytes(f.old_size ?? 0)} → ${bytes(f.size ?? 0)})`)))
+      : null,
+    counts.removed > 0
+      ? h("label", { class: "row", style: "margin-top:10px;gap:8px;align-items:center" },
+          removeBox,
+          `Also remove ${counts.removed} obsolete file${counts.removed === 1 ? "" : "s"} after updating`)
       : null,
     !info.diff_available && !sameRev
       ? h("p", { class: "muted", style: "margin-top:10px" }, "Current revision not recorded, so the exact file diff is unavailable — the file picker will show the new revision's files.")
@@ -378,17 +385,40 @@ function openUpdateModal(m: Model, info: ModelUpdateInfo) {
     detailsEl.style.display = tab === "details" ? "" : "none";
     changelogEl.style.display = tab === "changelog" ? "" : "none";
   }
+  const updateBtn = sameRev ? null : h("button", { class: "btn btn-primary", onclick: () => {
+    dlg.close();
+    const rp = removeBox.checked ? (info.files ?? []).filter((f) => f.change === "removed").map((f) => f.path) : undefined;
+    openRepoDetail(u?.provider === "modelscope" ? "modelscope" : "hf", u?.repo ?? info.repo, u?.revision || info.new_revision || "main", quantToken(m), { removePaths: rp });
+  } }, "Update") as HTMLButtonElement;
+  const unloadBtn = servedNow && !sameRev ? h("button", { class: "btn", onclick: async (e: MouseEvent) => {
+    const b = e.currentTarget as HTMLButtonElement;
+    b.disabled = true;
+    await doUnload(m);
+    b.disabled = false;
+  } }, "Unload first") : null;
   const dlg = Modal(`Update — ${displayName(m)}`, h("div", { class: "modal-col" },
     h("div", { class: "tabs", role: "tablist" }, detailsBtn, changelogBtn),
     detailsEl,
     changelogEl,
     h("div", { class: "row", style: "justify-content:flex-end;margin-top:14px" },
+      unloadBtn,
       h("button", { class: "btn", onclick: () => dlg.close() }, "Cancel"),
-      sameRev ? null : h("button", { class: "btn btn-primary", onclick: () => {
-        dlg.close();
-        openRepoDetail(u?.provider === "modelscope" ? "modelscope" : "hf", u?.repo ?? info.repo, u?.revision || info.new_revision || "main", quantToken(m));
-      } }, "Update"))));
+      updateBtn)));
   openModal(dlg);
+  // free-disk guard: the fetch lands after open; too little space
+  // for this update blocks the Update button
+  void API.freeSpace(m.path).then((free) => {
+    if (!gridEl.isConnected) return;
+    const need = info.download_bytes ?? 0;
+    const low = need > 0 && free < need;
+    gridEl.append(
+      h("dt", {}, "Free disk"),
+      h("dd", low ? { style: "color:var(--error)" } : {}, low ? `${bytes(free)} — not enough (${bytes(need)} needed)` : bytes(free)));
+    if (low && updateBtn) {
+      updateBtn.disabled = true;
+      updateBtn.title = "Not enough free disk space";
+    }
+  }).catch(() => {});
 }
 
 // Load/Unload action for the row — sits next to the served badge.

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"splashmanager/store"
 )
@@ -617,7 +621,7 @@ func (a API) ModelInfoCard(provider string, repo string, revision string) (Model
 // DownloadFiles enqueues a background download of the selected repo files
 // (empty selection = every file) into a configured library folder. Returns
 // the job id; progress rides API.Downloads.
-func (a API) DownloadFiles(provider, repo, destFolder, revision string, paths []string) (string, error) {
+func (a API) DownloadFiles(provider, repo, destFolder, revision string, paths, removePaths []string) (string, error) {
 	a.svc.mu.RLock()
 	st := a.svc.st
 	a.svc.mu.RUnlock()
@@ -639,7 +643,7 @@ func (a API) DownloadFiles(provider, repo, destFolder, revision string, paths []
 	if a.svc.dlm == nil {
 		return "", fmt.Errorf("download manager not started")
 	}
-	return a.svc.dlm.Enqueue(provider, repo, destFolder, revision, paths)
+	return a.svc.dlm.Enqueue(provider, repo, destFolder, revision, paths, removePaths)
 }
 
 // ModelUpdate describes a provider-backed model update.
@@ -740,6 +744,23 @@ func (a API) CheckModelUpdates() ([]ModelUpdate, error) {
 			continue
 		}
 		entry := ModelUpdate{ID: m.ID, Provider: provider, Repo: repo, CurrentRevision: m.Revision}
+		if provider == "modelscope" {
+			// no branch sha to compare: the manifest digest is the
+			// revision (stamped at download completion)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			entries, lerr := listMSFiles(ctx, repo, "master", a.downloadKeys().ModelScope)
+			cancel()
+			if lerr != nil {
+				entry.Error = lerr.Error()
+				out = append(out, entry)
+				continue
+			}
+			entry.Revision = manifestDigest(entries)
+			entry.Available = m.Revision != entry.Revision
+			_ = st.SetModelUpdate(m.ID, entry.Available)
+			out = append(out, entry)
+			continue
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		rev, err := remoteRevision(ctx, provider, repo, a.downloadKeys().HF)
 		if err != nil {
@@ -834,6 +855,35 @@ func (a API) ModelDownloadInfo(modelID string) (ModelDownloadInfo, error) {
 	if info.Revision != "" && provider == "huggingface" {
 		if revMS, rerr := hfCommitDateMS(ctx, repo, info.Revision, token); rerr == nil {
 			info.RevisionDateMS = revMS
+		}
+	}
+	if provider == "modelscope" {
+		if m.Manifest != "" {
+			if entries, perr := parseMSManifest(m.Manifest); perr == nil {
+				info.Revision = manifestDigest(entries)
+				var maxC int64
+				for _, e := range entries {
+					if e.Committed > maxC {
+						maxC = e.Committed
+					}
+				}
+				if maxC > 0 {
+					info.RevisionDateMS = maxC * 1000
+				}
+			}
+		} else if info.Revision == "master" || info.Revision == "main" {
+			info.Revision = ""
+		}
+		if info.RevisionDateMS == 0 {
+			var raw struct {
+				Code int `json:"Code"`
+				Data struct {
+					LastUpdatedTime int64 `json:"LastUpdatedTime"`
+				} `json:"Data"`
+			}
+			if err := providerGet(ctx, fmt.Sprintf("%s/api/v1/models/%s", msFileURL, repo), a.downloadKeys().ModelScope, &raw); err == nil && raw.Code == 200 && raw.Data.LastUpdatedTime > 0 {
+				info.RevisionDateMS = raw.Data.LastUpdatedTime * 1000
+			}
 		}
 	}
 	return info, nil
@@ -1030,6 +1080,95 @@ type ModelUpdateInfo struct {
 	Bounded         bool                `json:"bounded"` // changelog stops at the current revision
 }
 
+// modelScopeUpdateInfo fills the ModelScope update picture: diff the
+// stored manifest against the live listing and bound the changelog
+// at a commit the old manifest's files point to.
+func modelScopeUpdateInfo(ctx context.Context, m store.Model, info ModelUpdateInfo, repo, token string) (ModelUpdateInfo, error) {
+	entries, err := listMSFiles(ctx, repo, "master", token)
+	if err != nil {
+		return info, err
+	}
+	info.NewRevision = manifestDigest(entries)
+	newByPath := map[string]msFileEntry{}
+	var maxC int64
+	for _, e := range entries {
+		newByPath[e.Path] = e
+		info.NewFiles++
+		info.NewBytes += e.Size
+		if e.Committed > maxC {
+			maxC = e.Committed
+		}
+	}
+	if maxC > 0 {
+		info.NewDateMS = maxC * 1000
+	}
+	if m.Manifest == "" {
+		return info, nil
+	}
+	old, perr := parseMSManifest(m.Manifest)
+	if perr != nil {
+		return info, nil
+	}
+	info.CurrentRevision = manifestDigest(old)
+	oldByPath := map[string]msFileEntry{}
+	oldRevs := map[string]bool{}
+	for _, e := range old {
+		oldByPath[e.Path] = e
+		if e.Revision != "" {
+			oldRevs[e.Revision] = true
+		}
+	}
+	info.DiffAvailable = true
+	for path, nf := range newByPath {
+		of, ok := oldByPath[path]
+		switch {
+		case !ok:
+			info.Files = append(info.Files, ModelUpdateFile{Path: path, Change: "added", Size: nf.Size})
+			info.DownloadBytes += nf.Size
+		case of.SHA256 != nf.SHA256 || of.Size != nf.Size:
+			info.Files = append(info.Files, ModelUpdateFile{Path: path, Change: "modified", Size: nf.Size, OldSize: of.Size})
+			info.DownloadBytes += nf.Size
+		}
+	}
+	for path, of := range oldByPath {
+		if _, ok := newByPath[path]; !ok {
+			info.Files = append(info.Files, ModelUpdateFile{Path: path, Change: "removed", OldSize: of.Size})
+		}
+	}
+	sort.Slice(info.Files, func(i, j int) bool { return info.Files[i].Path < info.Files[j].Path })
+	var raw struct {
+		Code int `json:"Code"`
+		Data struct {
+			Commit []struct {
+				Id            string `json:"Id"`
+				Message       string `json:"Message"`
+				CommittedDate int64  `json:"CommittedDate"`
+			} `json:"Commit"`
+		} `json:"Data"`
+	}
+	u := fmt.Sprintf("%s/%s/commits?PageNumber=1&PageSize=50", msRepoURL, repo)
+	if err := providerGet(ctx, u, token, &raw); err == nil && raw.Code == 200 {
+		for _, c := range raw.Data.Commit {
+			if oldRevs[c.Id] {
+				info.Bounded = true
+				break
+			}
+			if len(info.Commits) >= 50 {
+				break
+			}
+			title := c.Message
+			if i := strings.IndexByte(title, '\n'); i >= 0 {
+				title = title[:i]
+			}
+			info.Commits = append(info.Commits, ModelUpdateCommit{OID: c.Id, Title: title, DateMS: c.CommittedDate * 1000})
+		}
+		if !info.Bounded && len(info.Commits) > 30 {
+			info.Commits = info.Commits[:30]
+		}
+	}
+	return info, nil
+}
+
 // ModelUpdateInfo resolves everything the update confirmation modal
 // shows. The new revision is required (an error lets the UI fall back
 // to the direct file picker); diff and changelog are best-effort.
@@ -1059,6 +1198,9 @@ func (a API) ModelUpdateInfo(modelID string) (ModelUpdateInfo, error) {
 		return info, err
 	}
 	info.NewRevision = newRev
+	if provider == "modelscope" {
+		return modelScopeUpdateInfo(ctx, m, info, repo, a.downloadKeys().ModelScope)
+	}
 	if provider != "huggingface" {
 		return info, nil
 	}
@@ -1152,6 +1294,16 @@ func (a API) ClearModelUpdate(modelID string) error {
 	return st.SetModelUpdate(modelID, false)
 }
 
+// FreeSpace reports the bytes available to unprivileged users on the
+// filesystem holding path (the update modal's disk guard).
+func (a API) FreeSpace(path string) (uint64, error) {
+	var st unix.Statfs_t
+	if err := unix.Statfs(path, &st); err != nil {
+		return 0, err
+	}
+	return uint64(st.Bavail) * uint64(st.Bsize), nil
+}
+
 // Downloads returns every download job (progress included).
 func (a API) Downloads() ([]DownloadJob, error) {
 	if a.svc.dlm == nil {
@@ -1222,6 +1374,73 @@ func (a API) DeleteDownload(id string, deleteFiles bool) error {
 	return a.svc.dlm.DeleteDownload(id, deleteFiles)
 }
 
+// msFileEntry is one file of a ModelScope listing, hashes included —
+// the manifest a downloaded ModelScope model is identified by.
+type msFileEntry struct {
+	Path      string `json:"p"`
+	Size      int64  `json:"s"`
+	SHA256    string `json:"h,omitempty"`
+	Revision  string `json:"r,omitempty"` // commit that last touched the file
+	Committed int64  `json:"c,omitempty"` // unix seconds
+}
+
+// listMSFiles fetches the recursive ModelScope listing (blob entries
+// only) at a revision ("" = master).
+func listMSFiles(ctx context.Context, repo, rev, token string) ([]msFileEntry, error) {
+	if rev == "" {
+		rev = "master"
+	}
+	var raw struct {
+		Code int `json:"Code"`
+		Data struct {
+			Files []struct {
+				Type          string `json:"Type"`
+				Path          string `json:"Path"`
+				Size          int64  `json:"Size"`
+				Sha256        string `json:"Sha256"`
+				Revision      string `json:"Revision"`
+				CommittedDate int64  `json:"CommittedDate"`
+			} `json:"Files"`
+		} `json:"Data"`
+	}
+	// msRepoURL already ends in /models — the repo path appends <org>/<name>
+	u := fmt.Sprintf("%s/%s/repo/files?Revision=%s&Recursive=true", msRepoURL, repo, url.QueryEscape(rev))
+	if err := providerGet(ctx, u, token, &raw); err != nil {
+		return nil, err
+	}
+	if raw.Code != 200 {
+		return nil, fmt.Errorf("modelscope: request failed with code %d", raw.Code)
+	}
+	out := []msFileEntry{}
+	for _, f := range raw.Data.Files {
+		// ModelScope marks files as "blob", directories as "tree"
+		if f.Type != "file" && f.Type != "blob" {
+			continue
+		}
+		out = append(out, msFileEntry{Path: f.Path, Size: f.Size, SHA256: f.Sha256, Revision: f.Revision, Committed: f.CommittedDate})
+	}
+	return out, nil
+}
+
+// manifestDigest identifies a ModelScope file set: sha256 over the
+// sorted path/size/hash lines. Stable across listing orderings.
+func manifestDigest(entries []msFileEntry) string {
+	sorted := append([]msFileEntry(nil), entries...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
+	h := sha256.New()
+	for _, e := range sorted {
+		fmt.Fprintf(h, "%s\x00%d\x00%s\n", e.Path, e.Size, e.SHA256)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// parseMSManifest decodes a stored manifest (see msFileEntry).
+func parseMSManifest(s string) ([]msFileEntry, error) {
+	var entries []msFileEntry
+	err := json.Unmarshal([]byte(s), &entries)
+	return entries, err
+}
+
 // listProviderFiles is the token-explicit core (the download manager
 // passes the per-provider token it resolved itself). Empty revision =
 // the provider's default branch (main / master).
@@ -1257,31 +1476,13 @@ func listProviderFiles(provider string, repo string, revision string, token stri
 		}
 		return out, nil
 	case "modelscope":
-		var raw struct {
-			Code int `json:"Code"`
-			Data struct {
-				Files []struct {
-					Type string `json:"Type"`
-					Path string `json:"Path"`
-					Size int64  `json:"Size"`
-				} `json:"Files"`
-			} `json:"Data"`
-		}
-		// msRepoURL already ends in /models — the repo path appends <org>/<name>
-		url := fmt.Sprintf("%s/%s/repo/files?Revision=%s&Recursive=true", msRepoURL, repo, url.QueryEscape(rev))
-		if err := providerGet(context.Background(), url, token, &raw); err != nil {
+		entries, err := listMSFiles(context.Background(), repo, rev, token)
+		if err != nil {
 			return nil, err
 		}
-		if raw.Code != 200 {
-			return nil, fmt.Errorf("modelscope: request failed with code %d", raw.Code)
-		}
 		out := []ProviderFile{}
-		for _, f := range raw.Data.Files {
-			// ModelScope marks files as "blob", directories as "tree"
-			if f.Type != "file" && f.Type != "blob" {
-				continue
-			}
-			out = append(out, ProviderFile{Path: f.Path, Size: f.Size})
+		for _, e := range entries {
+			out = append(out, ProviderFile{Path: e.Path, Size: e.Size, SHA256: e.SHA256})
 		}
 		return out, nil
 	default:

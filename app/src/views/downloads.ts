@@ -626,7 +626,7 @@ function readmeArticle(text: string): HTMLElement {
   return article;
 }
 
-export function openRepoDetail(tab: TabID, repo: string, revisionArg = "", quantArg = ""): void {
+export function openRepoDetail(tab: TabID, repo: string, revisionArg = "", quantArg = "", opts?: { removePaths?: string[] }): void {
   const provider = tab === "hf" ? "huggingface" : "modelscope";
   let revision = revisionArg || (tab === "hf" ? "main" : "master");
   const pageURL = tab === "hf"
@@ -889,7 +889,7 @@ export function openRepoDetail(tab: TabID, repo: string, revisionArg = "", quant
     const downloadPaths = async (paths: string[]) => {
       if (paths.length === 0) { Toast("Select at least one file"); return; }
       try {
-        await API.downloadFiles(provider, repo, destSel.value, revision, paths);
+        await API.downloadFiles(provider, repo, destSel.value, revision, paths, opts?.removePaths ?? []);
         Toast(`Downloading ${repo} — see the panel above`);
         m.close();
       } catch (e) { alert(String(e)); }
