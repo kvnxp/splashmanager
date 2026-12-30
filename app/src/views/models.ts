@@ -506,6 +506,23 @@ export function ModelsView(): HTMLElement {
     return `${m.id} ${m.family ?? ""} ${m.quant ?? ""}`.toLowerCase().includes(q);
   };
 
+  const checkBtn = h("button", { class: "btn", onclick: async () => {
+    checkBtn.disabled = true;
+    checkBtn.textContent = "Checking for updates…";
+    try {
+      const updates = await API.checkModelUpdates();
+      modelUpdates.clear();
+      for (const u of updates) if (u.available) modelUpdates.set(u.id, u);
+      Toast(updates.length ? `${modelUpdates.size} update(s) available` : "No provider-backed models found");
+      render();
+    } catch (e) {
+      Toast(`Update check failed: ${e}`);
+    } finally {
+      checkBtn.disabled = false;
+      checkBtn.textContent = "Check for updates";
+    }
+  } }, "Check for updates") as HTMLButtonElement;
+
   const root = h(
     "section",
     { class: "view" },
@@ -517,15 +534,7 @@ export function ModelsView(): HTMLElement {
         "div",
         { class: "view-header-right" },
         h("button", { class: "btn", onclick: async () => { await API.scanAll(); render(); } }, "Rescan"),
-        h("button", { class: "btn", onclick: async () => {
-          try {
-            const updates = await API.checkModelUpdates();
-            modelUpdates.clear();
-            for (const u of updates) if (u.available) modelUpdates.set(u.id, u);
-            Toast(updates.length ? `${modelUpdates.size} update(s) available` : "No provider-backed models found");
-            render();
-          } catch (e) { Toast(`Update check failed: ${e}`); }
-        } }, "Check for updates"),
+        checkBtn,
         h("button", { class: "btn", title: "Model folders", "aria-label": "Model folders", onclick: () => openModal(foldersModal(refresh)) },
           (() => {
             const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
