@@ -82,6 +82,18 @@ export function jobProgress(j: DownloadJob): { done: number; total: number } {
   return { done, total };
 }
 
+// jobSpeed samples bytes/sec per job across calls (the models list
+// calls it once per render while a row download is active).
+const rowSpeeds = new Map<string, { at: number; done: number }>();
+export function jobSpeed(j: DownloadJob): number {
+  const { done } = jobProgress(j);
+  const now = Date.now();
+  const prev = rowSpeeds.get(j.id);
+  rowSpeeds.set(j.id, { at: now, done });
+  if (!prev || now <= prev.at) return 0;
+  return Math.max(0, (done - prev.done) / ((now - prev.at) / 1000));
+}
+
 // speedOf derives tok-style speed from two consecutive polls; idle or
 // first-poll reads null.
 function speedOf(samples: DlSamples, j: DownloadJob, now: number): number | null {

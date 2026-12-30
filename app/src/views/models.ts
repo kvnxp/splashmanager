@@ -4,7 +4,7 @@ import { Badge, type BadgeTone } from "../components/badge";
 import { Modal, openModal } from "../components/modal";
 import { Toast } from "../components/toast";
 import { editorModal } from "./profiles";
-import { jobProgress, openRepoDetail } from "./downloads";
+import { jobProgress, jobSpeed, openRepoDetail } from "./downloads";
 import type { Profile } from "../mygo";
 import { bytes, stageLabel, parseSizeValue, formatSizeValue, SIZE_UNITS, SIZE_UNIT_LABELS, TOKEN_UNITS, DURATION_UNITS, PIXEL_UNITS, tokenUnitTokens, durationUnitSeconds, sizeUnitBytes, pixelUnitPixels, parseTokenValue, parseDurationValue, parsePixelValue } from "../format";
 import type { DownloadJob, EngineKind, Model, ModelCapsEntry, ModelInfo, MemoryMeta, ModelUpdate, ModelUpdateInfo, ProviderFile } from "../mygo";
@@ -190,11 +190,15 @@ async function doUnload(m?: Model) {
 // models with provider updates
 const modelUpdates = new Map<string, ModelUpdate>();
 
+// rowJobs is the latest downloads snapshot, fetched by the list
+// render itself (rows must not depend on another view's poll)
+let rowJobs: DownloadJob[] = [];
+
 // jobForModel finds the download job writing a model's folder (the
 // backend matches finished jobs to models by downloadDir() = the
 // library folder + repo, which is exactly the model path here)
 function jobForModel(m: Model): DownloadJob | undefined {
-  const jobs = state.downloads ?? [];
+  const jobs = rowJobs.length > 0 ? rowJobs : (state.downloads ?? []);
   const dest = (j: DownloadJob) => `${j.dest_folder.replace(/\/+$/, "")}/${j.repo}`;
   const repo = repoOf(m);
   return jobs.find((j) => dest(j) === m.path) ?? (repo ? jobs.find((j) => j.repo === repo) : undefined);
@@ -224,8 +228,13 @@ function syncModelUpdates(models: Model[]) {
   for (const [id, u] of [...modelUpdates]) {
     const m = models.find((x) => x.id === id);
     if (!m) continue;
+    // completion stamps a fresh revision in the registry — that is
+    // the ground truth (a done job at the checked revision also
+    // counts, covering stamp lag)
+    const restamped = !!m.revision && m.revision !== u.current_revision && (!u.revision || m.revision === u.revision);
     const j = jobForModel(m);
-    if (j && j.status === "done" && (!u.revision || !j.revision || u.revision === j.revision)) {
+    const jobDone = !!j && j.status === "done" && (!u.revision || !j.revision || u.revision === j.revision);
+    if (restamped || jobDone) {
       modelUpdates.delete(id);
     }
   }
@@ -505,9 +514,18 @@ function rowActions(m: Model, refresh: () => void): HTMLElement {
     const { done, total } = jobProgress(job);
     const pctv = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : null;
     const label = job.status === "paused" ? "Paused" : job.status === "queued" ? "Queued" : modelUpdates.has(m.id) ? "Updating" : "Downloading";
-    actions.append(h("span", { class: "muted", style: "font-size:0.75rem" }, `${label}…${pctv !== null ? ` ${pctv}%` : ""}`));
-    actions.append(h("div", { class: "progress", style: "width:120px", "aria-label": "Download progress" },
-      h("div", { class: `progress-bar${pctv === null ? " indeterminate" : ""}`, style: pctv !== null ? `width:${pctv}%` : undefined })));
+    const speed = jobSpeed(job);
+    const detail = total > 0 ? `${bytes(done)} / ${bytes(total)}${pctv !== null ? ` · ${pctv}%` : ""}` : "";
+    actions.append(h("span", { class: `pulse-dot${job.status === "paused" ? " paused" : ""}`, "aria-hidden": "true" }));
+    actions.append(h("span", { class: "muted", style: "font-size:0.75rem;white-space:nowrap" },
+      `${label}${detail ? ` · ${detail}` : ""}${speed > 0 ? ` · ${bytes(speed)}/s` : ""}`));
+    if (job.status === "downloading") {
+      actions.append(h("button", { class: "btn", onclick: async (e: MouseEvent) => { e.stopPropagation(); await API.pauseDownload(job.id).catch(() => {}); refresh(); } }, "Pause"));
+    }
+    if (job.status === "paused") {
+      actions.append(h("button", { class: "btn", onclick: async (e: MouseEvent) => { e.stopPropagation(); await API.resumeDownload(job.id).catch(() => {}); refresh(); } }, "Resume"));
+    }
+    actions.append(h("button", { class: "btn btn-danger", onclick: async (e: MouseEvent) => { e.stopPropagation(); await API.cancelDownload(job.id).catch(() => {}); refresh(); } }, "Cancel"));
     return actions;
   }
   // Disabling and failures: keep the button clickable so the user can retry.
@@ -654,11 +672,13 @@ export function ModelsView(): HTMLElement {
   );
 
   const render = async () => {
-    const [all, capsMap, engineKinds] = await Promise.all([
+    const [all, capsMap, engineKinds, jobs] = await Promise.all([
       API.knownModels(),
       API.modelCapsBatch().catch(() => ({}) as Record<string, ModelCapsEntry>),
       API.modelEngines().catch(() => ({} as Record<string, string>)),
+      API.downloads().catch(() => [] as DownloadJob[]),
     ]);
+    rowJobs = jobs ?? [];
     syncModelUpdates(all ?? []);
     if ((all ?? []).length === 0) {
       list.replaceChildren(h("div", { class: "placeholder" }, "No models. Click the folder button (top right) to add a folder of models, then Rescan."));
@@ -670,11 +690,15 @@ export function ModelsView(): HTMLElement {
       return;
     }
     list.replaceChildren(
-      ...models.map((m) =>
-        h(
+      ...models.map((m) => {
+        const job = jobForModel(m);
+        const active = job && (job.status === "downloading" || job.status === "queued" || job.status === "paused") ? job : undefined;
+        const prog = active ? jobProgress(active) : { done: 0, total: 0 };
+        const pct = active && prog.total > 0 ? Math.min(100, Math.round((prog.done / prog.total) * 100)) : null;
+        return h(
           "div",
           {
-            class: "model-row", role: "button", tabIndex: 0,
+            class: `model-row${active ? " model-row-job" : ""}`, role: "button", tabIndex: 0,
             onclick: () => { void detailModal(m).then(openModal); },
             onkeydown: (e: KeyboardEvent) => {
               if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void detailModal(m).then(openModal); }
@@ -693,6 +717,9 @@ export function ModelsView(): HTMLElement {
               if (c?.draft && !isDraft(m)) {
                 icons.append(capIcon(/dflash2|mtp/i.test(c.draft) ? "layers" : "bolt", `draft: ${c.draft.split("/").pop()}`));
               }
+              if (modelUpdates.has(m.id)) {
+                icons.append(h("span", { class: "badge badge-warn", title: "Update available" }, "update"));
+              }
               return icons;
             })(),
             h("div", { class: "model-sub muted" }, `${m.family || "unknown family"} · ${m.quant || "—"}`)),
@@ -702,8 +729,12 @@ export function ModelsView(): HTMLElement {
           servedBadge(m),
           procBadge(m),
           rowActions(m, refresh),
-        ),
-      ),
+          active
+            ? h("div", { class: "row-progress", role: "progressbar", "aria-label": "Download progress", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": pct ?? undefined },
+                h("div", { class: `row-progress-bar${pct === null ? " indeterminate" : ""}${active.status === "paused" ? " paused" : ""}`, style: pct !== null ? `width:${pct}%` : undefined }))
+            : null,
+        );
+      }),
     );
   };
 
