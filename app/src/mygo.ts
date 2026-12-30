@@ -443,6 +443,21 @@ export interface ModelCapsEntry {
 }
 
 /**
+ * ModelDownloadInfo identifies what a local model folder actually is:
+ * its provider repo, the revision OID that was downloaded (recorded, or
+ * resolved live against the provider HEAD when the folder matches it),
+ * the revision's publication date, and the local download date (the
+ * newest file mtime in the folder).
+ */
+export interface ModelDownloadInfo {
+  provider: string;
+  repo: string;
+  revision?: string;
+  revision_date_ms?: number;
+  downloaded_ms?: number;
+}
+
+/**
  * ModelEntry is one model from a download provider's list (HuggingFace or
  * ModelScope); the Download view renders it.
  */
@@ -1052,6 +1067,12 @@ export const API = {
    * call — the model list renders an icon per row.
    */
   modelCapsBatch: bind<[], Record<string, ModelCapsEntry>>("API.ModelCapsBatch", () => []),
+  /**
+   * ModelDownloadInfo resolves the download provenance shown in the model
+   * settings modal. Network calls are best-effort: whatever cannot be
+   * resolved stays empty and the UI shows what it has.
+   */
+  modelDownloadInfo: bind<[string], ModelDownloadInfo>("API.ModelDownloadInfo", (modelID: string) => [modelID]),
   /**
    * ModelEngines returns the effective preferred engine for every registered
    * model. GGUF models default to llama.cpp (the priority engine for GGUF,

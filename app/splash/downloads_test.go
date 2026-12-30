@@ -2,7 +2,9 @@ package splash
 
 import (
 	"context"
+	"crypto/sha1"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -149,6 +151,115 @@ func TestReplaceFolderModelsPreservesProvider(t *testing.T) {
 	ms, _ = st.Models()
 	if len(ms) != 1 || ms[0].Revision != "def456" || ms[0].UpdateAvailable {
 		t.Fatalf("after reporting rescan: %+v, want scanned values", ms)
+	}
+}
+
+func TestModelDownloadInfo(t *testing.T) {
+	configBody := []byte(`{"model_type":"qwen"}`)
+	blob := sha1.Sum(append([]byte(fmt.Sprintf("blob %d\x00", len(configBody))), configBody...))
+	configOID := fmt.Sprintf("%x", blob)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case p == "/org/repo" || p == "/org/repo3":
+			w.Write([]byte(`{"sha":"head123","lastModified":"2026-12-01T00:00:00.000Z"}`))
+		case strings.HasSuffix(p, "/tree/head123"):
+			fmt.Fprintf(w, `[{"type":"file","oid":%q,"size":%d,"path":"config.json"},{"type":"file","size":5,"path":"weights.safetensors","lfs":{"oid":"abc","size":5}}]`, configOID, len(configBody))
+		case strings.HasSuffix(p, "/commits/head123"):
+			w.Write([]byte(`[{"id":"head123","date":"2026-12-01T10:00:00.000Z"}]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	old := hfModelURL
+	hfModelURL = srv.URL
+	defer func() { hfModelURL = old }()
+
+	api := newEngineTestService(t)
+	st, err := api.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	if err := st.AddFolder(folder); err != nil {
+		t.Fatal(err)
+	}
+	write := func(dir string, files map[string][]byte, mtime time.Time) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), body, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(filepath.Join(dir, name), mtime, mtime); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	mtimeA := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	wantDate := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC).UnixMilli()
+
+	// unrecorded plain-layout model whose folder matches HEAD exactly
+	dirA := filepath.Join(folder, "org", "repo")
+	write(dirA, map[string][]byte{"config.json": configBody, "weights.safetensors": []byte("12345")}, mtimeA)
+	if err := st.UpsertModel(store.Model{ID: "repo", Path: dirA}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := api.ModelDownloadInfo("repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Repo != "org/repo" || info.Revision != "head123" || info.RevisionDateMS != wantDate || info.DownloadedMS != mtimeA.UnixMilli() {
+		t.Fatalf("resolved info = %+v", info)
+	}
+
+	// recorded revision is used as-is (no resolution), date still resolves
+	dirB := filepath.Join(folder, "org", "other")
+	write(dirB, map[string][]byte{"config.json": []byte(`{"different":true}`)}, mtimeA)
+	if err := st.UpsertModel(store.Model{ID: "other", Path: dirB, Provider: "huggingface", Revision: "head123"}); err != nil {
+		t.Fatal(err)
+	}
+	info, err = api.ModelDownloadInfo("other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Revision != "head123" || info.RevisionDateMS != wantDate || info.DownloadedMS != mtimeA.UnixMilli() {
+		t.Fatalf("recorded info = %+v", info)
+	}
+
+	// files that do not match HEAD stay unresolved (repo only)
+	dirC := filepath.Join(folder, "org", "repo3")
+	write(dirC, map[string][]byte{"config.json": []byte(`{"changed":1}`), "weights.safetensors": []byte("12345")}, mtimeA)
+	if err := st.UpsertModel(store.Model{ID: "repo3", Path: dirC}); err != nil {
+		t.Fatal(err)
+	}
+	info, err = api.ModelDownloadInfo("repo3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Repo != "org/repo3" || info.Revision != "" || info.RevisionDateMS != 0 || info.DownloadedMS != mtimeA.UnixMilli() {
+		t.Fatalf("unresolved info = %+v", info)
+	}
+
+	// loose folder-root model: no repo, local date only
+	dirD := filepath.Join(folder, "loose")
+	write(dirD, map[string][]byte{"x.gguf": []byte("z")}, mtimeA)
+	if err := st.UpsertModel(store.Model{ID: "loose", Path: dirD}); err != nil {
+		t.Fatal(err)
+	}
+	info, err = api.ModelDownloadInfo("loose")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Repo != "" || info.DownloadedMS != mtimeA.UnixMilli() {
+		t.Fatalf("loose info = %+v", info)
+	}
+
+	if _, err := api.ModelDownloadInfo("nope"); err == nil {
+		t.Fatal("unknown model must error")
 	}
 }
 

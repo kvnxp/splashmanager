@@ -1473,12 +1473,15 @@ async function detailModal(m: Model) {
   // General tab content: the former left column (identity metadata +
   // capability badges, Engine, Profile, Draft) stacked above the General
   // field grid — the modal is a single tabbed column now
+  // download provenance (repo · OID · dates) fills in when its probe lands
+  const downloadInfoEl = h("span", { class: "muted", style: "font-size:0.8rem" });
   const generalHead: HTMLElement[] = [
     // compact identity: one metadata line + capability badges + a
     // reveal-in-Finder button (badges fill in when the caps probe lands)
     h("div", { class: "row", style: "gap:8px;align-items:center;flex-wrap:wrap" },
       h("span", { class: "muted", style: "font-size:0.8rem" },
         [m.format, m.family, m.quant, bytes(m.size)].filter(Boolean).join(" · ")),
+      downloadInfoEl,
       h("span", { class: "row", style: "gap:4px", id: "caps-badges" }),
       (() => {
         const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -1724,6 +1727,22 @@ async function detailModal(m: Model) {
     capsLine.replaceChildren(...badges);
   };
   void API.modelCapabilities(m.id).then(renderCaps).catch(() => renderCaps(null));
+  const fmtDay = (ms: number) =>
+    new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  const paintDownloadInfo = (info: Awaited<ReturnType<typeof API.modelDownloadInfo>>) => {
+    const parts: string[] = [];
+    if (info.repo) parts.push(info.repo);
+    if (info.revision) {
+      parts.push(`OID ${info.revision.slice(0, 12)}…`);
+      downloadInfoEl.title = info.revision;
+    } else if (info.repo) {
+      parts.push("OID not recorded");
+    }
+    if (info.revision_date_ms) parts.push(`revision ${fmtDay(info.revision_date_ms)}`);
+    if (info.downloaded_ms) parts.push(`downloaded ${fmtDay(info.downloaded_ms)}`);
+    downloadInfoEl.textContent = parts.join(" · ");
+  };
+  void API.modelDownloadInfo(m.id).then(paintDownloadInfo).catch(() => {});
   // the sticky Save footer lives at the scroll bottom (modal-body is the
   // scroll container; the body's 1rem bottom padding is offset out)
   draftControl = body.querySelector(".draft-control");

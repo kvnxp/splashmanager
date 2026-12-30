@@ -3,11 +3,14 @@ package splash
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -735,6 +738,196 @@ func (a API) CheckModelUpdates() ([]ModelUpdate, error) {
 		out = append(out, entry)
 	}
 	return out, nil
+}
+
+// ModelDownloadInfo identifies what a local model folder actually is:
+// its provider repo, the revision OID that was downloaded (recorded, or
+// resolved live against the provider HEAD when the folder matches it),
+// the revision's publication date, and the local download date (the
+// newest file mtime in the folder).
+type ModelDownloadInfo struct {
+	Provider       string `json:"provider"`
+	Repo           string `json:"repo"`
+	Revision       string `json:"revision,omitempty"`
+	RevisionDateMS int64  `json:"revision_date_ms,omitempty"`
+	DownloadedMS   int64  `json:"downloaded_ms,omitempty"`
+}
+
+// ModelDownloadInfo resolves the download provenance shown in the model
+// settings modal. Network calls are best-effort: whatever cannot be
+// resolved stays empty and the UI shows what it has.
+func (a API) ModelDownloadInfo(modelID string) (ModelDownloadInfo, error) {
+	var info ModelDownloadInfo
+	st, err := a.store()
+	if err != nil {
+		return info, err
+	}
+	ms, err := st.Models()
+	if err != nil {
+		return info, err
+	}
+	var m store.Model
+	found := false
+	for _, mm := range ms {
+		if mm.ID == modelID {
+			m, found = mm, true
+			break
+		}
+	}
+	if !found {
+		return info, fmt.Errorf("no such model: %s", modelID)
+	}
+	info.DownloadedMS = newestFileMtime(m.Path)
+	folders, _ := st.Folders()
+	repo, ok := providerRepo(m, folders)
+	if !ok {
+		return info, nil
+	}
+	provider := "huggingface"
+	if m.Provider == "modelscope" {
+		provider = "modelscope"
+	}
+	info.Provider = provider
+	info.Repo = repo
+	info.Revision = m.Revision
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	token := a.downloadKeys().HF
+	if info.Revision == "" && provider == "huggingface" {
+		if rev, rerr := resolveLocalRevision(ctx, repo, m.Path, token); rerr == nil {
+			info.Revision = rev
+		}
+	}
+	if info.Revision != "" && provider == "huggingface" {
+		if revMS, rerr := hfCommitDateMS(ctx, repo, info.Revision, token); rerr == nil {
+			info.RevisionDateMS = revMS
+		}
+	}
+	return info, nil
+}
+
+// newestFileMtime is the newest modification time among the files under
+// root (symlinks followed — HF hub snapshots symlink into blobs, whose
+// mtime is the download time). 0 when nothing is readable.
+func newestFileMtime(root string) int64 {
+	var newest int64
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != root && (d.Name() == ".git" || d.Name() == ".cache") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if fi, err := os.Stat(p); err == nil {
+			if ms := fi.ModTime().UnixMilli(); ms > newest {
+				newest = ms
+			}
+		}
+		return nil
+	})
+	return newest
+}
+
+// resolveLocalRevision identifies a plain-layout model folder's remote
+// revision: the provider HEAD sha when the local file set matches
+// HEAD's tree exactly (names, sizes, and the git blob id of
+// config.json when the repo has one), "" otherwise.
+func resolveLocalRevision(ctx context.Context, repo, dir, token string) (string, error) {
+	head, err := remoteRevision(ctx, "huggingface", repo, token)
+	if err != nil {
+		return "", err
+	}
+	var raw []struct {
+		Type string `json:"type"`
+		OID  string `json:"oid"`
+		Size int64  `json:"size"`
+		Path string `json:"path"`
+		LFS  struct {
+			Size int64 `json:"size"`
+		} `json:"lfs"`
+	}
+	treeURL := fmt.Sprintf("%s/%s/tree/%s?recursive=true", hfModelURL, repo, url.PathEscape(head))
+	if err := providerGet(ctx, treeURL, token, &raw); err != nil {
+		return "", err
+	}
+	remote := map[string]int64{}
+	var configOID string
+	for _, f := range raw {
+		if f.Type != "file" {
+			continue
+		}
+		size := f.Size
+		if size == 0 {
+			size = f.LFS.Size
+		}
+		remote[f.Path] = size
+		if f.Path == "config.json" {
+			configOID = f.OID
+		}
+	}
+	local := map[string]int64{}
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != dir && (d.Name() == ".git" || d.Name() == ".cache") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if fi, err := os.Stat(p); err == nil {
+			if rel, rerr := filepath.Rel(dir, p); rerr == nil {
+				local[filepath.ToSlash(rel)] = fi.Size()
+			}
+		}
+		return nil
+	})
+	if len(local) != len(remote) {
+		return "", nil
+	}
+	for name, size := range remote {
+		if local[name] != size {
+			return "", nil
+		}
+	}
+	if configOID != "" {
+		data, err := os.ReadFile(filepath.Join(dir, "config.json"))
+		if err != nil {
+			return "", nil
+		}
+		sum := sha1.Sum(append([]byte(fmt.Sprintf("blob %d\x00", len(data))), data...))
+		if fmt.Sprintf("%x", sum) != configOID {
+			return "", nil
+		}
+	}
+	return head, nil
+}
+
+// hfCommitDateMS returns the publication date (unix ms) of one HF
+// commit: the /commits/<sha> listing starts at that commit.
+func hfCommitDateMS(ctx context.Context, repo, revision, token string) (int64, error) {
+	var commits []struct {
+		ID   string `json:"id"`
+		Date string `json:"date"`
+	}
+	u := fmt.Sprintf("%s/%s/commits/%s", hfModelURL, repo, url.PathEscape(revision))
+	if err := providerGet(ctx, u, token, &commits); err != nil {
+		return 0, err
+	}
+	for _, c := range commits {
+		if c.ID == revision {
+			t, err := time.Parse(time.RFC3339, c.Date)
+			if err != nil {
+				return 0, err
+			}
+			return t.UnixMilli(), nil
+		}
+	}
+	return 0, fmt.Errorf("commit %s not found in %s history", revision, repo)
 }
 
 // Downloads returns every download job (progress included).
