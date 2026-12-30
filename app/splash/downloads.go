@@ -8,9 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"splashmanager/store"
 )
 
 // ModelEntry is one model from a download provider's list (HuggingFace or
@@ -646,8 +649,55 @@ type ModelUpdate struct {
 	Error           string `json:"error,omitempty"`
 }
 
+// providerRepo resolves the remote repo an update check should query
+// for a local model: its registry ID when that is already org/repo (HF
+// hub cache scans), else the <folder>/<org>/<repo> layout app downloads
+// and plain clones use, which the scan IDs by bare folder name. Loose
+// models at a folder root have no derivable repo and are skipped.
+func providerRepo(m store.Model, folders []store.Folder) (string, bool) {
+	if strings.Contains(m.ID, "/") {
+		return m.ID, true
+	}
+	for _, f := range folders {
+		rel, err := filepath.Rel(f.Path, m.Path)
+		if err != nil {
+			continue
+		}
+		org, name, ok := strings.Cut(rel, string(filepath.Separator))
+		if !ok || org == "" || org == ".." || name == "" || strings.Contains(name, string(filepath.Separator)) {
+			continue
+		}
+		return org + "/" + name, true
+	}
+	return "", false
+}
+
+// remoteRevision resolves a repo's current remote revision: the HF
+// commit sha (lastModified fallback), or the pseudo-revision "main"
+// for ModelScope, whose check has no sha to compare against.
+func remoteRevision(ctx context.Context, provider, repo, hfToken string) (string, error) {
+	if provider == "modelscope" {
+		return "main", nil
+	}
+	body, _, err := providerGetRaw(ctx, hfModelURL+"/"+repo, hfToken)
+	if err != nil {
+		return "", err
+	}
+	var meta struct {
+		Sha          string `json:"sha"`
+		LastModified string `json:"lastModified"`
+	}
+	if json.Unmarshal(body, &meta) == nil && meta.Sha != "" {
+		return meta.Sha, nil
+	}
+	if meta.LastModified != "" {
+		return meta.LastModified, nil
+	}
+	return "", fmt.Errorf("remote revision unavailable")
+}
+
 // CheckModelUpdates compares provider remote revisions with local revision
-// metadata. Models without a provider repo ID are skipped.
+// metadata. Models without a resolvable provider repo are skipped.
 func (a API) CheckModelUpdates() ([]ModelUpdate, error) {
 	a.svc.mu.RLock()
 	st := a.svc.st
@@ -659,10 +709,11 @@ func (a API) CheckModelUpdates() ([]ModelUpdate, error) {
 	if err != nil {
 		return nil, err
 	}
+	folders, _ := st.Folders() // path-derived repos below; slash IDs work without it
 	out := []ModelUpdate{}
 	for _, m := range ms {
-		repo := m.ID
-		if !strings.Contains(repo, "/") {
+		repo, ok := providerRepo(m, folders)
+		if !ok {
 			continue
 		}
 		provider := "huggingface"
@@ -670,31 +721,15 @@ func (a API) CheckModelUpdates() ([]ModelUpdate, error) {
 			provider = "modelscope"
 		}
 		entry := ModelUpdate{ID: m.ID, Provider: provider, Repo: repo, CurrentRevision: m.Revision}
-		if provider == "huggingface" {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			body, _, err := providerGetRaw(ctx, hfModelURL+"/"+repo, a.downloadKeys().HF)
-			cancel()
-			if err != nil {
-				entry.Error = err.Error()
-				out = append(out, entry)
-				continue
-			}
-			var meta struct {
-				Sha          string `json:"sha"`
-				LastModified string `json:"lastModified"`
-			}
-			if json.Unmarshal(body, &meta) == nil && meta.Sha != "" {
-				entry.Revision = meta.Sha
-			} else if meta.LastModified != "" {
-				entry.Revision = meta.LastModified
-			} else {
-				entry.Error = "remote revision unavailable"
-				out = append(out, entry)
-				continue
-			}
-		} else {
-			entry.Revision = "main"
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		rev, err := remoteRevision(ctx, provider, repo, a.downloadKeys().HF)
+		cancel()
+		if err != nil {
+			entry.Error = err.Error()
+			out = append(out, entry)
+			continue
 		}
+		entry.Revision = rev
 		entry.Available = m.Revision == "" || m.Revision != entry.Revision
 		_ = st.SetModelUpdate(m.ID, entry.Available)
 		out = append(out, entry)

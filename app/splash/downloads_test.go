@@ -77,6 +77,79 @@ func TestCheckModelUpdates(t *testing.T) {
 			t.Fatal("local-only model must be skipped")
 		}
 	}
+
+	// plain <folder>/<org>/<repo> layout (where app downloads land; the
+	// scan IDs them by bare folder name) is provider-backed too
+	folder := t.TempDir()
+	if err := st.AddFolder(folder); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertModel(store.Model{ID: "repo", Path: filepath.Join(folder, "org", "repo")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertModel(store.Model{ID: "loose", Path: filepath.Join(folder, "loose")}); err != nil {
+		t.Fatal(err)
+	}
+	updates, err = api.CheckModelUpdates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundPlain := false
+	for _, u := range updates {
+		if u.ID == "loose" {
+			t.Fatal("folder-root model must be skipped (no derivable repo)")
+		}
+		if u.ID == "repo" {
+			foundPlain = true
+			if u.Repo != "org/repo" || !u.Available {
+				t.Fatalf("plain-layout update = %+v, want org/repo available", u)
+			}
+		}
+	}
+	if !foundPlain {
+		t.Fatalf("plain-layout model missing from updates: %+v", updates)
+	}
+}
+
+func TestReplaceFolderModelsPreservesProvider(t *testing.T) {
+	api := newEngineTestService(t)
+	st, err := api.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	p := filepath.Join(folder, "org", "repo")
+	if err := st.UpsertModel(store.Model{ID: "repo", Path: p}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetModelRevisionProvider("repo", "huggingface", "abc123"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetModelUpdate("repo", true); err != nil {
+		t.Fatal(err)
+	}
+	// a rescan in the plain layout finds no provider metadata of its own
+	if err := st.ReplaceFolderModels(folder, []store.Model{{ID: "repo", Path: p}}); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := st.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 1 {
+		t.Fatalf("models = %+v, want the one rescanned row", ms)
+	}
+	if ms[0].Provider != "huggingface" || ms[0].Revision != "abc123" || !ms[0].UpdateAvailable {
+		t.Fatalf("after rescan: %+v, want provider/revision/badge preserved", ms[0])
+	}
+	// a scan that DOES report metadata (HF hub cache layout) wins over the carry-over
+	if err := st.ReplaceFolderModels(folder, []store.Model{{ID: "org/repo", Path: p, Provider: "huggingface", Revision: "def456"}}); err != nil {
+		t.Fatal(err)
+	}
+	ms, _ = st.Models()
+	if len(ms) != 1 || ms[0].Revision != "def456" || ms[0].UpdateAvailable {
+		t.Fatalf("after reporting rescan: %+v, want scanned values", ms)
+	}
 }
 
 func TestListHFModels(t *testing.T) {

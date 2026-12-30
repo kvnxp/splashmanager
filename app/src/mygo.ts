@@ -771,7 +771,7 @@ export const API = {
   cancelEngineInstallFor: bind<[EngineKind], void>("API.CancelEngineInstallFor", (kind: EngineKind) => [kind]),
   /**
    * CheckModelUpdates compares provider remote revisions with local revision
-   * metadata. Models without a provider repo ID are skipped.
+   * metadata. Models without a resolvable provider repo are skipped.
    */
   checkModelUpdates: bind<[], ModelUpdate[]>("API.CheckModelUpdates", () => []),
   /** ClearAPIRequests empties the router's request ring. */
