@@ -794,6 +794,12 @@ export const API = {
    * deletes its partial files; complete files stay on disk.
    */
   clearDownload: bind<[string], void>("API.ClearDownload", (id: string) => [id]),
+  /**
+   * ClearLogs empties the app log buffer (the text lines the Logs view
+   * shows under all/app/engine/downloads). Without it a UI-side clear is
+   * cosmetic: the next RecentLogs resurrects every line.
+   */
+  clearLogs: bind<[], void>("API.ClearLogs", () => []),
   /** CustomLlamaRunnerPath resolves a runner ID to its llama-server executable. */
   customLlamaRunnerPath: bind<[string], string>("API.CustomLlamaRunnerPath", (id: string) => [id]),
   /** CustomLlamaRunners returns user-imported llama.cpp builds. */

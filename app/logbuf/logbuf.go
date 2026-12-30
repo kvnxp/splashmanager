@@ -79,6 +79,14 @@ func (b *Buffer) Recent(n int) []Line {
 	return out
 }
 
+// Clear empties the buffer. Subscribers stay subscribed: lines pushed
+// after the clear are delivered (and buffered) as usual.
+func (b *Buffer) Clear() {
+	b.mu.Lock()
+	b.lines = nil
+	b.mu.Unlock()
+}
+
 // Subscribe returns a channel of new lines.
 func (b *Buffer) Subscribe() chan Line {
 	ch := make(chan Line, 256)

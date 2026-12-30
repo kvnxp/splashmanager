@@ -128,6 +128,8 @@ export function LogsView(): HTMLElement {
   let endpoint: Endpoint = "all";
   let statusF: StatusF = "all";
   let reqs: RequestRecord[] = [];
+  let reqGeneration = 0; // bumped by Clear — a poll started before it must not resurrect the wiped list
+  let pollInFlight = false;
 
   // filter rules (persisted): exclude patterns hide matching requests; any
   // include pattern restricts the list to matching requests (exclude wins)
@@ -454,11 +456,16 @@ export function LogsView(): HTMLElement {
   // status/duration/sizes when they finish (an append-only merge froze
   // them at ⏰ forever), and a daemon restart (seq reset) just works.
   const pollRequests = async () => {
-    if (!reqOn || !pre.isConnected) return; // unmounted: stop polling
+    if (!reqOn || !pre.isConnected || pollInFlight) return; // unmounted: stop polling
+    pollInFlight = true;
+    const gen = reqGeneration;
     try {
-      reqs = (await API.apiRequests()) ?? [];
+      const fresh = (await API.apiRequests()) ?? [];
+      if (gen !== reqGeneration) return; // cleared while this poll was in flight — its snapshot predates the clear
+      reqs = fresh;
       if (source === "requests") renderReqs();
     } catch { /* router unreachable — keep what we have */ }
+    finally { pollInFlight = false; }
   };
   activePoll = () => { void pollRequests(); };
   if (!pollTimerOn) {
@@ -559,7 +566,7 @@ export function LogsView(): HTMLElement {
         onclick: openLogSettings,
       }, gearIcon()),
       h("button", { class: "btn", onclick: () => { void copyLogs(); } }, "Copy"),
-      h("button", { class: "btn", onclick: clearLogs }, "Clear logs"),
+      h("button", { class: "btn", onclick: () => { void clearLogs(); } }, "Clear logs"),
     );
     // the request filters only exist while the toggle is on and the
     // requests source is selected
@@ -584,17 +591,38 @@ export function LogsView(): HTMLElement {
     );
   };
 
-  const clearLogs = () => {
+  // Clear empties what this source shows — really empties it: both clears
+  // go to their owner (the router ring / the app log buffer) and are
+  // awaited. A failed clear keeps the list and says so — wiping locally
+  // and letting the next poll/RecentLogs resurrect everything read as
+  // "Clear doesn't work".
+  const clearLogs = async () => {
+    const fail = (e: unknown) =>
+      Toast(`Clear failed: ${e instanceof Error ? e.message : String(e)}`);
     if (source === "requests") {
-      void API.clearAPIRequests().catch(() => { /* router unreachable */ });
+      try {
+        await API.clearAPIRequests();
+      } catch (e) {
+        fail(e);
+        return;
+      }
+      reqGeneration++; // in-flight polls now discard their pre-clear snapshot
       reqs = [];
       renderReqs();
+      void pollRequests(); // sync post-clear traffic only
+      return;
+    }
+    try {
+      await API.clearLogs();
+    } catch (e) {
+      fail(e);
       return;
     }
     loadGeneration++;
     shown = [];
-    placeholderEl = null;
-    pre.replaceChildren();
+    const placeholder = { source: "app" as const, at: "--:--:--", text: "(no log lines yet — engine/app/api lines appear here as they happen)" };
+    placeholderEl = lineEl(placeholder);
+    pre.replaceChildren(placeholderEl);
   };
 
   const copyLogs = async () => {

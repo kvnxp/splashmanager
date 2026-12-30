@@ -56,6 +56,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,6 +67,39 @@ import (
 
 	"splashmanager/routerstate"
 )
+
+// BuildID identifies the build this binary was compiled from (vcs
+// revision, "+modified" for a dirty tree); "" when unavailable. The
+// /health handler advertises it and the app compares it against its own
+// build to replace a leftover daemon from an older build instead of
+// adopting it forever — an adopted daemon would never pick up router
+// fixes (it outlives the app while an engine runs).
+func BuildID() string { return buildID() }
+
+var buildID = sync.OnceValue(computeBuildID)
+
+func computeBuildID() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	var rev, modified string
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = s.Value
+		case "vcs.modified":
+			modified = s.Value
+		}
+	}
+	if rev == "" {
+		return ""
+	}
+	if modified == "true" {
+		return rev + "+modified"
+	}
+	return rev
+}
 
 // Run builds the daemon for the given state and DB paths and runs it until
 // the exit rule fires or a signal arrives.
@@ -100,10 +134,11 @@ type Router struct {
 	engFailsAt time.Time
 
 	// reqMu guards the API request ring the Logs view reads back.
-	reqMu     sync.Mutex
-	reqs      []apiRecord
-	reqSeq    int64
-	bodyBytes int64 // total stored body bytes across the ring (reqMu)
+	reqMu      sync.Mutex
+	reqs       []apiRecord
+	reqSeq     int64
+	clearEpoch uint64 // bumped by every ring clear; completions started before it are dropped instead of re-appended (reqMu)
+	bodyBytes  int64  // total stored body bytes across the ring (reqMu)
 }
 
 // Run loads the state, binds, and serves until the exit rule fires or a
@@ -294,6 +329,9 @@ func (r *Router) mux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-Splashrouter", "splashrouter")
+		if id := BuildID(); id != "" {
+			w.Header().Set("X-Splashrouter-Build", id)
+		}
 		w.WriteHeader(200)
 		_, _ = w.Write([]byte("ok"))
 	})
@@ -350,6 +388,7 @@ func requiresAuth(p string) bool {
 func (r *Router) authed(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, rec *http.Request) {
 		start := time.Now()
+		epoch := r.currentEpoch()
 		p := rec.URL.Path
 		if requiresAuth(p) {
 			r.mu.Lock()
@@ -365,7 +404,7 @@ func (r *Router) authed(next http.Handler) http.Handler {
 					// recordAll skips /v1/* generation paths (proxyLogged
 					// owns them) and this refusal never reaches proxyLogged,
 					// so record it here
-					r.recordFinished(start, rec, sr)
+					r.recordFinished(start, rec, sr, epoch)
 				}
 				return
 			}
@@ -399,6 +438,7 @@ func (r *Router) recordAll(next http.Handler) http.Handler {
 			return
 		}
 		start := time.Now()
+		epoch := r.currentEpoch()
 		r.mu.Lock()
 		capture := r.st.CaptureBodies
 		r.mu.Unlock()
@@ -410,7 +450,7 @@ func (r *Router) recordAll(next http.Handler) http.Handler {
 		}
 		sr := &statusRecorder{ResponseWriter: w, capture: capture}
 		next.ServeHTTP(sr, rec)
-		r.recordFinished(start, rec, sr)
+		r.recordFinished(start, rec, sr, epoch)
 	})
 }
 
@@ -466,6 +506,7 @@ func (r *Router) ready(w http.ResponseWriter, rec *http.Request) {
 // API answers the same 503 model_not_served the embedded relay uses.
 func (r *Router) handle(w http.ResponseWriter, rec *http.Request) {
 	start := time.Now()
+	epoch := r.currentEpoch()
 	p := rec.URL.Path
 	if isBridgePath(p) {
 		proxyTo(r.relayBase(), "relay unavailable")(w, rec)
@@ -494,7 +535,7 @@ func (r *Router) handle(w http.ResponseWriter, rec *http.Request) {
 		if strings.HasPrefix(p, "/v1/") && p != "/v1/models" {
 			sr := &statusRecorder{ResponseWriter: w, capture: st.CaptureBodies}
 			writeErr(sr, p, 503, "model_not_served: no engine", "server_error")
-			r.recordFinished(start, rec, sr)
+			r.recordFinished(start, rec, sr, epoch)
 			return
 		}
 		writeErr(w, p, 503, "model_not_served: no engine", "server_error")
@@ -593,6 +634,11 @@ func (r *Router) beginRequest(rec apiRecord) int64 {
 func (r *Router) appendRequest(rec apiRecord) int64 {
 	r.reqMu.Lock()
 	defer r.reqMu.Unlock()
+	return r.appendLocked(rec)
+}
+
+// appendLocked appends rec to the ring. Callers hold reqMu.
+func (r *Router) appendLocked(rec apiRecord) int64 {
 	r.reqSeq++
 	rec.Seq = r.reqSeq
 	r.freeBodyBytes(len(rec.ReqBody) + len(rec.ResBody))
@@ -605,6 +651,27 @@ func (r *Router) appendRequest(rec apiRecord) int64 {
 	}
 	r.bodyBytes += int64(len(rec.ReqBody)) + int64(len(rec.ResBody))
 	return rec.Seq
+}
+
+// currentEpoch returns the ring's clear epoch: a request that started in
+// an older epoch must not re-enter the ring when it finishes after a
+// clear (recordFinished checks via addRequestIfEpoch).
+func (r *Router) currentEpoch() uint64 {
+	r.reqMu.Lock()
+	defer r.reqMu.Unlock()
+	return r.clearEpoch
+}
+
+// addRequestIfEpoch appends rec only when no clear happened since epoch
+// was captured; reports whether the record was kept.
+func (r *Router) addRequestIfEpoch(rec apiRecord, epoch uint64) bool {
+	r.reqMu.Lock()
+	defer r.reqMu.Unlock()
+	if epoch != r.clearEpoch {
+		return false
+	}
+	r.appendLocked(rec)
+	return true
 }
 
 func (r *Router) endRequest(seq int64, status int, durMS, resBytes int64, resBody, resHeaders string) {
@@ -628,8 +695,9 @@ func (r *Router) endRequest(seq int64, status int, durMS, resBytes int64, resBod
 // phase (registry listings, engine utility endpoints, auth failures): the
 // Dashboard pairs in-flight records with the engine's active requests, and
 // only generation requests are those. The response body is kept only when
-// the recorder captured it (CaptureBodies on).
-func (r *Router) recordFinished(start time.Time, rec *http.Request, sr *statusRecorder) {
+// the recorder captured it (CaptureBodies on). A completion whose epoch
+// predates a ring clear is dropped, not re-appended.
+func (r *Router) recordFinished(start time.Time, rec *http.Request, sr *statusRecorder, epoch uint64) {
 	reqBytes := int64(0)
 	if rec.ContentLength > 0 {
 		reqBytes = rec.ContentLength
@@ -638,7 +706,7 @@ func (r *Router) recordFinished(start time.Time, rec *http.Request, sr *statusRe
 	if sr.capture {
 		reqHeaders = headerText(rec.Header)
 	}
-	r.addRequest(apiRecord{
+	r.addRequestIfEpoch(apiRecord{
 		At:         start.UnixMilli(),
 		Method:     rec.Method,
 		Path:       rec.URL.Path,
@@ -649,7 +717,7 @@ func (r *Router) recordFinished(start time.Time, rec *http.Request, sr *statusRe
 		ResBody:    string(sr.buf),
 		ReqHeaders: reqHeaders,
 		ResHeaders: sr.hdrs,
-	})
+	}, epoch)
 }
 
 // statusRecorder captures the response status, byte count, and — when
@@ -900,11 +968,14 @@ func (r *Router) getRequest(w http.ResponseWriter, rec *http.Request) {
 	writeErr(w, "/logs/request", http.StatusNotFound, "no such request", "invalid_request_error")
 }
 
-// clearRequests empties the ring (the Logs view's Clear button).
+// clearRequests empties the ring (the Logs view's Clear button). The
+// epoch bump bars requests that started before the clear from
+// re-appending their records when they finish (see currentEpoch).
 func (r *Router) clearRequests(w http.ResponseWriter, _ *http.Request) {
 	r.reqMu.Lock()
 	r.reqs = nil
 	r.bodyBytes = 0
+	r.clearEpoch++
 	r.reqMu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"ok":true}`))
