@@ -518,6 +518,97 @@ func TestRPCBodiesNotCaptured(t *testing.T) {
 	}
 }
 
+func TestAwaitRefusalRecorded(t *testing.T) {
+	// a generation request the app refuses during load-on-demand (503)
+	// still lands in the ring — the log's promise is every request
+	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true,"value":{"served":false,"retry":false,"reason":"model is loading"}}`))
+	}))
+	t.Cleanup(bridge.Close)
+	u, err := url.Parse(bridge.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	url, records := testRouter(t, routerstate.State{APIKey: "k", UIPort: port, EngineBase: "http://127.0.0.1:1"}, "")
+
+	req, _ := http.NewRequest(http.MethodPost, url+"/v1/chat/completions", strings.NewReader(`{"model":"m","messages":[]}`))
+	req.Header.Set("Authorization", "Bearer k")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.StatusCode)
+	}
+	recs := records()
+	if len(recs) != 1 {
+		t.Fatalf("ring = %+v, want the single refused request", recs)
+	}
+	rec := recs[0]
+	if rec.Path != "/v1/chat/completions" || rec.Status != http.StatusServiceUnavailable || rec.Model != "m" {
+		t.Fatalf("record = %+v, want the 503 chat request for model m", rec)
+	}
+}
+
+func TestNoEngineV1RefusalRecorded(t *testing.T) {
+	// with no engine configured the mux 503s /v1/* before proxyLogged —
+	// the refusal must still land in the ring exactly once
+	url, records := testRouter(t, routerstate.State{APIKey: "k"}, "")
+
+	req, _ := http.NewRequest(http.MethodPost, url+"/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
+	req.Header.Set("Authorization", "Bearer k")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.StatusCode)
+	}
+	recs := records()
+	if len(recs) != 1 || recs[0].Path != "/v1/chat/completions" || recs[0].Status != http.StatusServiceUnavailable {
+		t.Fatalf("ring = %+v, want one recorded 503", recs)
+	}
+}
+
+func TestNonGenPostReqBytes(t *testing.T) {
+	// a non-generation POST (embeddings) never reads its body for a
+	// profile — the ring must still record its size from ContentLength
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	t.Cleanup(engine.Close)
+	url, records := testRouter(t, routerstate.State{APIKey: "k", EngineBase: engine.URL}, "")
+
+	body := `{"input":"hello"}`
+	req, _ := http.NewRequest(http.MethodPost, url+"/v1/embeddings", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer k")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	recs := records()
+	if len(recs) != 1 {
+		t.Fatalf("ring = %+v, want one embeddings record", recs)
+	}
+	if recs[0].ReqBytes != int64(len(body)) {
+		t.Fatalf("req_bytes = %d, want %d (the posted body)", recs[0].ReqBytes, len(body))
+	}
+}
+
 func TestHeadersCaptured(t *testing.T) {
 	// with capture on, the request and response header dumps land in the
 	// record — both for a normal request and for an auth refusal
@@ -598,5 +689,109 @@ func TestV1RefusalRecorded(t *testing.T) {
 	}
 	if recs[1].Path != "/status" || recs[1].Status != http.StatusUnauthorized {
 		t.Fatalf("second record = %+v, want 401 /status", recs[1])
+	}
+}
+
+func TestClearRequestsEmptiesRing(t *testing.T) {
+	url, records := testRouter(t, routerstate.State{APIKey: "k"}, "")
+	resp, err := http.Get(url + "/v1/models") // unauthed: recorded 401
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got := len(records()); got != 1 {
+		t.Fatalf("ring len = %d, want 1 before clear", got)
+	}
+	// unauthed clear is refused and leaves the ring intact
+	req, _ := http.NewRequest(http.MethodPost, url+"/logs/requests/clear", nil)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthed clear status = %d, want 401", resp.StatusCode)
+	}
+	if got := len(records()); got != 1 {
+		t.Fatalf("ring len = %d after refused clear, want 1", got)
+	}
+	// authed clear empties the ring
+	req, _ = http.NewRequest(http.MethodPost, url+"/logs/requests/clear", nil)
+	req.Header.Set("Authorization", "Bearer k")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("clear status = %d, want 200", resp.StatusCode)
+	}
+	if got := len(records()); got != 0 {
+		t.Fatalf("ring len = %d after clear, want 0", got)
+	}
+}
+
+func TestClearDropsStaleCompletions(t *testing.T) {
+	r := &Router{}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	handler := r.recordAll(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/status", nil))
+	}()
+	<-started // the request captured its epoch and is in flight
+	rec := httptest.NewRecorder()
+	r.clearRequests(rec, httptest.NewRequest(http.MethodPost, "/logs/requests/clear", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear status = %d, want 200", rec.Code)
+	}
+	close(release)
+	<-done
+	r.reqMu.Lock()
+	n := len(r.reqs)
+	r.reqMu.Unlock()
+	if n != 0 {
+		t.Fatalf("ring len = %d, want 0 — the pre-clear completion was re-appended", n)
+	}
+	// traffic after the clear is recorded as usual
+	now := r.recordAll(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	now.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/status", nil))
+	r.reqMu.Lock()
+	defer r.reqMu.Unlock()
+	if len(r.reqs) != 1 || r.reqs[0].Path != "/status" {
+		t.Fatalf("ring = %+v, want one /status record from after the clear", r.reqs)
+	}
+	// the epoch guard itself: stale epoch dropped, current epoch kept
+	r2 := &Router{}
+	stale := r2.currentEpoch()
+	r2.clearRequests(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/logs/requests/clear", nil))
+	if r2.addRequestIfEpoch(apiRecord{Path: "/old"}, stale) {
+		t.Fatal("record from before the clear was kept")
+	}
+	if !r2.addRequestIfEpoch(apiRecord{Path: "/new"}, r2.currentEpoch()) {
+		t.Fatal("record from after the clear was dropped")
+	}
+}
+
+func TestHealthAdvertisesBuild(t *testing.T) {
+	url, _ := testRouter(t, routerstate.State{}, "")
+	resp, err := http.Get(url + "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.Header.Get("X-Splashrouter") != "splashrouter" {
+		t.Fatal("missing X-Splashrouter marker")
+	}
+	if id := BuildID(); id != "" && resp.Header.Get("X-Splashrouter-Build") != id {
+		t.Fatalf("build header = %q, want %q", resp.Header.Get("X-Splashrouter-Build"), id)
 	}
 }

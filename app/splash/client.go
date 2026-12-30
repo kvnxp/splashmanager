@@ -1212,6 +1212,19 @@ func (a API) APIRequest(seq int64) (RequestRecord, error) {
 	return out, nil
 }
 
+// ClearLogs empties the app log buffer (the text lines the Logs view
+// shows under all/app/engine/downloads). Without it a UI-side clear is
+// cosmetic: the next RecentLogs resurrects every line.
+func (a API) ClearLogs() error {
+	a.svc.mu.RLock()
+	b := a.svc.logs
+	a.svc.mu.RUnlock()
+	if b != nil {
+		b.Clear()
+	}
+	return nil
+}
+
 // ClearAPIRequests empties the router's request ring.
 func (a API) ClearAPIRequests() error {
 	return a.routerRequest(http.MethodPost, "/logs/requests/clear")

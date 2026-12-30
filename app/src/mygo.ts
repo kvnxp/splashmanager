@@ -443,6 +443,21 @@ export interface ModelCapsEntry {
 }
 
 /**
+ * ModelDownloadInfo identifies what a local model folder actually is:
+ * its provider repo, the revision OID that was downloaded (recorded, or
+ * resolved live against the provider HEAD when the folder matches it),
+ * the revision's publication date, and the local download date (the
+ * newest file mtime in the folder).
+ */
+export interface ModelDownloadInfo {
+  provider: string;
+  repo: string;
+  revision?: string;
+  revision_date_ms?: number;
+  downloaded_ms?: number;
+}
+
+/**
  * ModelEntry is one model from a download provider's list (HuggingFace or
  * ModelScope); the Download view renders it.
  */
@@ -495,6 +510,50 @@ export interface ModelUpdate {
   current_revision: string;
   available: boolean;
   error?: string;
+}
+
+/** ModelUpdateCommit is one provider commit in the changelog range. */
+export interface ModelUpdateCommit {
+  oid: string;
+  title: string;
+  date_ms: number;
+}
+
+/**
+ * ModelUpdateFile is one file-level change between the local revision
+ * and the remote one.
+ */
+export interface ModelUpdateFile {
+  path: string;
+  /** added | modified | removed */
+  change: string;
+  size?: number;
+  old_size?: number;
+}
+
+/**
+ * ModelUpdateInfo details a pending model update for the confirmation
+ * modal: current vs new revision OIDs, the file-level diff between
+ * them, and the changelog (provider commits between the revisions).
+ * Diff and changelog need the current revision to be a recorded or
+ * resolved sha; otherwise they stay empty (DiffAvailable false) and
+ * only revision-level facts are reported.
+ */
+export interface ModelUpdateInfo {
+  provider: string;
+  repo: string;
+  current_revision?: string;
+  new_revision?: string;
+  new_date_ms?: number;
+  downloaded_ms?: number;
+  diff_available: boolean;
+  files?: ModelUpdateFile[];
+  download_bytes: number;
+  new_files: number;
+  new_bytes: number;
+  commits?: ModelUpdateCommit[];
+  /** changelog stops at the current revision */
+  bounded: boolean;
 }
 
 /**
@@ -771,7 +830,7 @@ export const API = {
   cancelEngineInstallFor: bind<[EngineKind], void>("API.CancelEngineInstallFor", (kind: EngineKind) => [kind]),
   /**
    * CheckModelUpdates compares provider remote revisions with local revision
-   * metadata. Models without a provider repo ID are skipped.
+   * metadata. Models without a resolvable provider repo are skipped.
    */
   checkModelUpdates: bind<[], ModelUpdate[]>("API.CheckModelUpdates", () => []),
   /** ClearAPIRequests empties the router's request ring. */
@@ -794,6 +853,12 @@ export const API = {
    * deletes its partial files; complete files stay on disk.
    */
   clearDownload: bind<[string], void>("API.ClearDownload", (id: string) => [id]),
+  /**
+   * ClearLogs empties the app log buffer (the text lines the Logs view
+   * shows under all/app/engine/downloads). Without it a UI-side clear is
+   * cosmetic: the next RecentLogs resurrects every line.
+   */
+  clearLogs: bind<[], void>("API.ClearLogs", () => []),
   /** CustomLlamaRunnerPath resolves a runner ID to its llama-server executable. */
   customLlamaRunnerPath: bind<[string], string>("API.CustomLlamaRunnerPath", (id: string) => [id]),
   /** CustomLlamaRunners returns user-imported llama.cpp builds. */
@@ -1047,6 +1112,12 @@ export const API = {
    */
   modelCapsBatch: bind<[], Record<string, ModelCapsEntry>>("API.ModelCapsBatch", () => []),
   /**
+   * ModelDownloadInfo resolves the download provenance shown in the model
+   * settings modal. Network calls are best-effort: whatever cannot be
+   * resolved stays empty and the UI shows what it has.
+   */
+  modelDownloadInfo: bind<[string], ModelDownloadInfo>("API.ModelDownloadInfo", (modelID: string) => [modelID]),
+  /**
    * ModelEngines returns the effective preferred engine for every registered
    * model. GGUF models default to llama.cpp (the priority engine for GGUF,
    * with splash and mlx-serve behind it in the auto chain); explicit
@@ -1078,6 +1149,12 @@ export const API = {
    * steer engine flags at launch).
    */
   modelTypes: bind<[], string[]>("API.ModelTypes", () => []),
+  /**
+   * ModelUpdateInfo resolves everything the update confirmation modal
+   * shows. The new revision is required (an error lets the UI fall back
+   * to the direct file picker); diff and changelog are best-effort.
+   */
+  modelUpdateInfo: bind<[string], ModelUpdateInfo>("API.ModelUpdateInfo", (modelID: string) => [modelID]),
   /** OpenURL opens a URL in the system browser (gated-model links). */
   openURL: bind<[string], void>("API.OpenURL", (url: string) => [url]),
   /**

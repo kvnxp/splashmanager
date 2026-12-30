@@ -386,6 +386,20 @@ func TestReleaseCheckErrorDiagnostics(t *testing.T) {
 	}
 }
 
+func TestClearLogs(t *testing.T) {
+	api := newEngineTestService(t)
+	api.svc.logs.Push("app", "before clear")
+	if got := len(api.RecentLogs(0)); got != 1 {
+		t.Fatalf("before clear: %d lines, want 1", got)
+	}
+	if err := api.ClearLogs(); err != nil {
+		t.Fatal(err)
+	}
+	if got := api.RecentLogs(0); len(got) != 0 {
+		t.Fatalf("after ClearLogs: %v, want empty", got)
+	}
+}
+
 func TestLatestEngineVersion(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte(`{"tag_name":"1.2.3-m1"}`))

@@ -2,9 +2,15 @@ import { h } from "../ui";
 import { Toast } from "../components/toast";
 import { Modal, openModal } from "../components/modal";
 import { reassembleSSE, formatJSON } from "../sse";
+import { bytes } from "../format";
 import { events, API, type Line, type RequestRecord, type LogFilterRules } from "../mygo";
 
 const SOURCES = ["all", "app", "engine", "downloads"] as const;
+
+// true byte length (UTF-8) of a captured text — the detail modal shows
+// each section's weight next to its title
+const encoder = new TextEncoder();
+const byteLen = (s: string): number => encoder.encode(s).length;
 
 // "requests" is the unified request list — the router's ring, which records
 // every method and path (the relay's text access lines keep showing under
@@ -22,7 +28,7 @@ const endpointOf = (path: string): Endpoint => {
   if (path === "/v1/chat/completions") return "chat";
   if (path === "/v1/completions") return "completions";
   if (path === "/v1/messages") return "messages";
-  if (path === "/v1/models" || path === "/models") return "models";
+  if (path === "/v1/models" || path.startsWith("/v1/models/") || path === "/models") return "models";
   if (path === "/status" || path === "/metrics" || path === "/tokenize" ||
       path === "/apply-template" || path === "/ready") return "utility";
   if (path === "/rpc" || path === "/events" || path === "/auth") return "rpc";
@@ -99,12 +105,21 @@ events.logLine.on((l) => {
   if (activeAppend) activeAppend(l);
 });
 
+// Same delegation for the request-ring poll: one app-lifetime interval
+// calling the mounted view's pollRequests. A per-instance interval leaked
+// a timer (retaining its detached DOM) on every Logs visit, since the
+// view factory re-runs on each navigation.
+let activePoll: (() => void) | null = null;
+let pollTimerOn = false;
+
 const REQ_POLL_MS = 3000;
+const LOG_CAP = 2000; // mirrors the Go logbuf ring — the text list is capped too
 
 export function LogsView(): HTMLElement {
   const pre = h("div", { class: "log-view" });
   let source: Source = "all";
   let shown: Line[] = []; // the log lines currently displayed — Copy takes these
+  let placeholderEl: HTMLElement | null = null; // the "(no log lines yet…)" row, dropped on first real line
   let loadGeneration = 0;
 
   // request-log state: the router's ring, polled while this view is mounted
@@ -113,7 +128,8 @@ export function LogsView(): HTMLElement {
   let endpoint: Endpoint = "all";
   let statusF: StatusF = "all";
   let reqs: RequestRecord[] = [];
-  let seenSeq = 0;
+  let reqGeneration = 0; // bumped by Clear — a poll started before it must not resurrect the wiped list
+  let pollInFlight = false;
 
   // filter rules (persisted): exclude patterns hide matching requests; any
   // include pattern restricts the list to matching requests (exclude wins)
@@ -135,10 +151,34 @@ export function LogsView(): HTMLElement {
 
   const match = (l: Line) => source !== "requests" && (source === "all" || l.source === source);
 
+  // one grid cell of a request row (or of the header row) — path and
+  // model ellipsize when narrow, full text stays in the title
+  const cell = (text: string, cls = "", title?: string) =>
+    h("span", { class: cls ? `cell ${cls}` : "cell", ...(title ? { title } : {}) }, text);
+
+  // method cell with a verb-colored badge (POST blue, GET green, …)
+  const methodBadgeClass = (m: string) =>
+    m === "POST" ? "m-post"
+    : m === "GET" ? "m-get"
+    : m === "PUT" || m === "PATCH" ? "m-put"
+    : m === "DELETE" ? "m-delete" : "m-other";
+  const cellWithBadge = (method: string) =>
+    h("span", { class: "cell" },
+      h("span", { class: `badge-method ${methodBadgeClass(method)}` }, method));
+
+  // plain-text form of a request line — the Copy button's clipboard
+  // format (the list itself renders grid cells)
   const reqText = (r: RequestRecord) =>
     r.status === 0
-      ? `${r.method} ${r.path} → … in flight${r.model ? ` · ${r.model}` : ""}${r.effort ? ` · thinking: ${r.effort}` : ""}`
-      : `${r.method} ${r.path} → ${r.status} · ${(r.dur_ms / 1000).toFixed(2)}s${r.model ? ` · ${r.model}` : ""}${r.effort ? ` · thinking: ${r.effort}` : ""}`;
+      ? `${r.method} ${r.path} → … in flight · total ${bytes(r.req_bytes + r.res_bytes)}${r.model ? ` · ${r.model}` : ""}${r.effort ? ` · thinking: ${r.effort}` : ""}`
+      : `${r.method} ${r.path} → ${r.status} · ${(r.dur_ms / 1000).toFixed(2)}s · total ${bytes(r.req_bytes + r.res_bytes)}${r.model ? ` · ${r.model}` : ""}${r.effort ? ` · thinking: ${r.effort}` : ""}`;
+
+  const reqHead = () =>
+    h("div", { class: "log-line log-requests log-head" },
+      h("span", {}), h("span", {}),
+      cell("Method"), cell("Path"), cell("Status"),
+      cell("Time", "cell-num"), cell("Total", "cell-num"),
+      cell("Model"), cell("Thinking"));
 
   const reqLine = (r: RequestRecord) =>
     h("div", {
@@ -173,7 +213,13 @@ export function LogsView(): HTMLElement {
     },
       h("span", { class: "log-time muted" }, fmtClock(r.at)),
       h("span", { class: "log-src" }, "[requests]"),
-      h("span", { class: "log-text" }, reqText(r)),
+      cellWithBadge(r.method),
+      cell(r.path, "", r.path),
+      cell(r.status === 0 ? "⏰" : String(r.status), "cell-status", r.status === 0 ? "in flight" : undefined),
+      cell(r.status === 0 ? "in flight" : `${(r.dur_ms / 1000).toFixed(2)}s`, "cell-num"),
+      cell(bytes(r.req_bytes + r.res_bytes), "cell-num"),
+      cell(r.model ?? "", "", r.model || undefined),
+      cell(r.effort ? `thinking: ${r.effort}` : ""),
     );
 
   const filteredReqs = () =>
@@ -182,14 +228,14 @@ export function LogsView(): HTMLElement {
       !matchesAny(r.path, filters.exclude) &&
       (endpoint === "all" || endpointOf(r.path) === endpoint) &&
       (statusF === "all" ||
-        (statusF === "2xx" && r.status < 300) ||
+        (statusF === "2xx" && r.status > 0 && r.status < 300) ||
         (statusF === "4xx" && r.status >= 400 && r.status < 500) ||
         (statusF === "5xx" && r.status >= 500)));
 
   const renderReqs = () => {
-    // newest first
+    // newest first, under a sticky column header
     const list = filteredReqs().reverse();
-    pre.replaceChildren(...list.map(reqLine));
+    pre.replaceChildren(...(list.length ? [reqHead()] : []), ...list.map(reqLine));
     if (list.length === 0) {
       pre.append(lineEl({
         source: "requests",
@@ -226,20 +272,22 @@ export function LogsView(): HTMLElement {
         h("span", { style: "word-break:break-all" }, v));
     const section = (title: string, text: string) =>
       h("div", { style: "margin-bottom:12px" },
-        h("div", { class: "muted", style: "margin-bottom:4px" }, title),
+        h("div", { class: "muted", style: "margin-bottom:4px" }, `${title} · ${bytes(byteLen(text))}`),
         bodyPre(text));
     const notCaptured = () =>
       h("p", { class: "muted", style: "margin:8px 0 0" },
-        fetchFailed
-          ? "Couldn't load this record's details from the router — it may have been evicted from the ring, or capture was off for it."
-          : 'Headers and bodies were not captured — enable "Include request & response details" in log settings (only future requests are affected).');
+        r.status === 0
+          ? "⏰ Still in flight — the response isn't complete yet; reopen in a moment."
+          : fetchFailed
+            ? "Couldn't load this record's details from the router — it may have been evicted from the ring, or capture was off for it."
+            : 'Headers and bodies were not captured — enable "Include request & response details" in log settings (only future requests are affected).');
     // bodySection renders a body formatted (pretty JSON, or one merged
     // JSON for event streams); when that differs from the raw capture a
     // "Raw" checkbox flips between the two.
     const bodySection = (title: string, raw: string, shown: string) => {
       const pre = bodyPre(shown);
       const parts: HTMLElement[] = [
-        h("div", { class: "muted", style: "margin-bottom:4px" }, title),
+        h("div", { class: "muted", style: "margin-bottom:4px" }, `${title} · ${bytes(byteLen(raw))}`),
       ];
       if (shown !== raw) {
         let rawOn = false;
@@ -267,9 +315,9 @@ export function LogsView(): HTMLElement {
             kv("Time", new Date(r.at).toLocaleString()),
             kv("Request", `${r.method} ${r.path}`),
             ...(r.model ? [kv("Model", r.model)] : []),
-            kv("Status", r.status === 0 ? "in flight" : String(r.status)),
+            kv("Status", r.status === 0 ? "⏰ in flight" : String(r.status)),
             kv("Duration", `${(r.dur_ms / 1000).toFixed(2)}s`),
-            kv("Bytes", `request ${r.req_bytes} · response ${r.res_bytes}`)),
+            kv("Bytes", `request ${bytes(r.req_bytes)} · response ${bytes(r.res_bytes)}`)),
       },
       {
         id: "request",
@@ -402,32 +450,28 @@ export function LogsView(): HTMLElement {
     openModal(dlg);
   };
 
-  // pollRequests pulls the router's ring while this view is mounted: only
-  // new records are appended (seq-based); a gap or an empty ring (rotation
-  // or Clear elsewhere) replaces the list.
+  // pollRequests pulls the router's ring while this view is mounted. The
+  // ring is authoritative and bounded (<=2000 metadata records), so each
+  // poll adopts it wholesale: records first seen in flight get their final
+  // status/duration/sizes when they finish (an append-only merge froze
+  // them at ⏰ forever), and a daemon restart (seq reset) just works.
   const pollRequests = async () => {
-    if (!reqOn || !pre.isConnected) return; // unmounted: stop polling
+    if (!reqOn || !pre.isConnected || pollInFlight) return; // unmounted: stop polling
+    pollInFlight = true;
+    const gen = reqGeneration;
     try {
-      const all = (await API.apiRequests()) ?? [];
-      if (all.length === 0) {
-        if (reqs.length) { reqs = []; seenSeq = 0; }
-      } else {
-        const first = all[0];
-        const last = all[all.length - 1];
-        if (!first || !last) return;
-        const fresh = all.filter((x) => x.seq > seenSeq);
-        if (fresh.length && first.seq > seenSeq + 1) {
-          reqs = all;
-        } else if (fresh.length) {
-          reqs = reqs.concat(fresh);
-          if (reqs.length > 2000) reqs = reqs.slice(-2000);
-        }
-        seenSeq = last.seq;
-      }
+      const fresh = (await API.apiRequests()) ?? [];
+      if (gen !== reqGeneration) return; // cleared while this poll was in flight — its snapshot predates the clear
+      reqs = fresh;
       if (source === "requests") renderReqs();
     } catch { /* router unreachable — keep what we have */ }
+    finally { pollInFlight = false; }
   };
-  window.setInterval(() => { void pollRequests(); }, REQ_POLL_MS);
+  activePoll = () => { void pollRequests(); };
+  if (!pollTimerOn) {
+    pollTimerOn = true;
+    window.setInterval(() => activePoll?.(), REQ_POLL_MS);
+  }
 
   const gearIcon = () => {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -522,7 +566,7 @@ export function LogsView(): HTMLElement {
         onclick: openLogSettings,
       }, gearIcon()),
       h("button", { class: "btn", onclick: () => { void copyLogs(); } }, "Copy"),
-      h("button", { class: "btn", onclick: clearLogs }, "Clear logs"),
+      h("button", { class: "btn", onclick: () => { void clearLogs(); } }, "Clear logs"),
     );
     // the request filters only exist while the toggle is on and the
     // requests source is selected
@@ -547,17 +591,38 @@ export function LogsView(): HTMLElement {
     );
   };
 
-  const clearLogs = () => {
+  // Clear empties what this source shows — really empties it: both clears
+  // go to their owner (the router ring / the app log buffer) and are
+  // awaited. A failed clear keeps the list and says so — wiping locally
+  // and letting the next poll/RecentLogs resurrect everything read as
+  // "Clear doesn't work".
+  const clearLogs = async () => {
+    const fail = (e: unknown) =>
+      Toast(`Clear failed: ${e instanceof Error ? e.message : String(e)}`);
     if (source === "requests") {
-      void API.clearAPIRequests().catch(() => { /* router unreachable */ });
+      try {
+        await API.clearAPIRequests();
+      } catch (e) {
+        fail(e);
+        return;
+      }
+      reqGeneration++; // in-flight polls now discard their pre-clear snapshot
       reqs = [];
-      seenSeq = 0;
       renderReqs();
+      void pollRequests(); // sync post-clear traffic only
+      return;
+    }
+    try {
+      await API.clearLogs();
+    } catch (e) {
+      fail(e);
       return;
     }
     loadGeneration++;
     shown = [];
-    pre.replaceChildren();
+    const placeholder = { source: "app" as const, at: "--:--:--", text: "(no log lines yet — engine/app/api lines appear here as they happen)" };
+    placeholderEl = lineEl(placeholder);
+    pre.replaceChildren(placeholderEl);
   };
 
   const copyLogs = async () => {
@@ -615,15 +680,20 @@ export function LogsView(): HTMLElement {
     pre.replaceChildren(...[...shown].reverse().map(lineEl));
     if (shown.length === 0) {
       const placeholder = { source: "app" as const, at: "--:--:--", text: "(no log lines yet — engine/app/api lines appear here as they happen)" };
-      pre.append(lineEl(placeholder));
+      placeholderEl = lineEl(placeholder);
+      pre.append(placeholderEl);
     }
   };
 
   const append = (l: Line) => {
     if (!match(l)) return;
     shown.push(l);
-    // newest first: prepend instead of appending at the bottom
+    if (shown.length > LOG_CAP) shown.splice(0, shown.length - LOG_CAP);
+    if (placeholderEl) { placeholderEl.remove(); placeholderEl = null; }
+    // newest first: prepend instead of appending at the bottom; trim the
+    // DOM tail to the same cap — an unbounded list janks over time
     pre.prepend(lineEl(l));
+    while (pre.children.length > LOG_CAP) pre.removeChild(pre.lastElementChild!);
   };
 
   activeAppend = append;

@@ -509,12 +509,34 @@ func (s *Store) DeleteModelsUnder(folder string) error {
 
 // ReplaceFolderModels reconciles one configured folder: stale registry rows
 // below it are removed, then the models found by the latest scan are upserted.
+// Provider metadata a scan cannot see in the plain <folder>/<org>/<repo>
+// layout (only HF hub cache scans report it — recorded at download time
+// instead) is carried over from the prior row at the same path, badge
+// included, so a rescan does not wipe what a download/check recorded.
 func (s *Store) ReplaceFolderModels(folder string, found []Model) error {
+	prior := map[string]Model{}
+	if ms, err := s.Models(); err == nil {
+		for _, m := range ms {
+			prior[m.Path] = m
+		}
+	}
 	if err := s.DeleteModelsUnder(folder); err != nil {
 		return err
 	}
-	for _, m := range found {
-		if err := s.UpsertModel(m); err != nil {
+	for i := range found {
+		if old, ok := prior[found[i].Path]; ok {
+			scanEmpty := found[i].Provider == "" && found[i].Revision == ""
+			if found[i].Provider == "" {
+				found[i].Provider = old.Provider
+			}
+			if found[i].Revision == "" {
+				found[i].Revision = old.Revision
+			}
+			if scanEmpty {
+				found[i].UpdateAvailable = old.UpdateAvailable
+			}
+		}
+		if err := s.UpsertModel(found[i]); err != nil {
 			return err
 		}
 	}

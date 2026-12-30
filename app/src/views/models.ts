@@ -7,7 +7,7 @@ import { editorModal } from "./profiles";
 import { openRepoDetail } from "./downloads";
 import type { Profile } from "../mygo";
 import { bytes, stageLabel, parseSizeValue, formatSizeValue, SIZE_UNITS, SIZE_UNIT_LABELS, TOKEN_UNITS, DURATION_UNITS, PIXEL_UNITS, tokenUnitTokens, durationUnitSeconds, sizeUnitBytes, pixelUnitPixels, parseTokenValue, parseDurationValue, parsePixelValue } from "../format";
-import type { EngineKind, Model, ModelCapsEntry, ModelInfo, MemoryMeta, ModelUpdate, ProviderFile } from "../mygo";
+import type { EngineKind, Model, ModelCapsEntry, ModelInfo, MemoryMeta, ModelUpdate, ModelUpdateInfo, ProviderFile } from "../mygo";
 import { API } from "../mygo";
 
 // isDraft marks a DFlash2 draft (the same pattern the detail modal uses
@@ -229,10 +229,108 @@ async function updateModel(m: Model) {
   if (!u) return;
   try {
     if (!u.repo) throw new Error("provider repo unavailable");
+    const info = await API.modelUpdateInfo(m.id).catch(() => null);
+    if (info && info.repo) {
+      openUpdateModal(m, info);
+      return;
+    }
     openRepoDetail(u.provider === "modelscope" ? "modelscope" : "hf", u.repo, u.revision || "main", quantToken(m));
   } catch (e) {
     Toast(`Update failed: ${e}`);
   }
+}
+
+// openUpdateModal confirms a pending update with the full picture: the
+// current and new revision OIDs, what will change on disk, and the
+// commits between them (Changelog tab). Confirming continues into the
+// repo file picker at the new revision, as before.
+function openUpdateModal(m: Model, info: ModelUpdateInfo) {
+  const u = modelUpdates.get(m.id);
+  const fmtDay = (ms: number) =>
+    new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  const shortOID = (s?: string) => (s ? `${s.slice(0, 12)}…` : "not recorded");
+  const oidCell = (s?: string) => {
+    const el = h("span", {}, shortOID(s));
+    if (s) el.title = s;
+    return el;
+  };
+  const sameRev = !!info.current_revision && info.current_revision === info.new_revision;
+  const counts = { added: 0, modified: 0, removed: 0 };
+  for (const f of info.files ?? []) {
+    if (f.change === "added") counts.added++;
+    else if (f.change === "modified") counts.modified++;
+    else if (f.change === "removed") counts.removed++;
+  }
+  const rows: HTMLElement[] = [
+    h("dt", {}, "Repo"), h("dd", {}, info.repo),
+    h("dt", {}, "Current OID"), h("dd", {}, oidCell(info.current_revision)),
+  ];
+  if (info.downloaded_ms) rows.push(h("dt", {}, "Downloaded"), h("dd", {}, fmtDay(info.downloaded_ms)));
+  rows.push(h("dt", {}, "New OID"), h("dd", {}, oidCell(info.new_revision)));
+  if (info.new_date_ms) rows.push(h("dt", {}, "Revision date"), h("dd", {}, fmtDay(info.new_date_ms)));
+  if (sameRev) {
+    rows.push(h("dt", {}, "Status"), h("dd", {}, "Already at the latest revision"));
+  } else if (info.diff_available) {
+    const parts = [
+      counts.added ? `${counts.added} added` : "",
+      counts.modified ? `${counts.modified} modified` : "",
+      counts.removed ? `${counts.removed} removed` : "",
+    ].filter(Boolean);
+    rows.push(
+      h("dt", {}, "Will update"),
+      h("dd", {}, `${parts.join(" · ") || "no file changes"} — ${bytes(info.download_bytes)} to download`),
+    );
+  } else {
+    rows.push(h("dt", {}, "New revision"), h("dd", {}, `${info.new_files} files · ${bytes(info.new_bytes)}`));
+  }
+  const detailsEl = h("div", {},
+    h("div", { class: "detail-grid" }, ...rows),
+    info.diff_available && info.files?.length
+      ? h("div", { class: "mono", style: "font-size:0.78rem;max-height:180px;overflow:auto;margin-top:10px" },
+          ...(info.files ?? []).map((f) =>
+            h("div", { class: f.change === "removed" ? "muted" : undefined },
+              f.change === "added" ? `+ ${f.path} (${bytes(f.size ?? 0)})`
+                : f.change === "removed" ? `− ${f.path} (${bytes(f.old_size ?? 0)})`
+                : `~ ${f.path} (${bytes(f.old_size ?? 0)} → ${bytes(f.size ?? 0)})`)))
+      : null,
+    !info.diff_available && !sameRev
+      ? h("p", { class: "muted", style: "margin-top:10px" }, "Current revision not recorded, so the exact file diff is unavailable — the file picker will show the new revision's files.")
+      : null,
+  );
+  const commits = info.commits ?? [];
+  const changelogEl = h("div", {},
+    h("p", { class: "muted" }, info.bounded
+      ? `Commits since ${shortOID(info.current_revision)}`
+      : "Recent commits"),
+    commits.length
+      ? h("div", { style: "display:grid;gap:4px;margin-top:8px" },
+          ...commits.map((c) => h("div", {},
+            h("span", { class: "muted" }, c.date_ms ? `${fmtDay(c.date_ms)} · ` : ""),
+            c.title || "(no title)",
+            h("span", { class: "muted" }, ` (${shortOID(c.oid)})`))))
+      : h("p", { class: "muted" }, "No commit history available for this update."),
+  );
+  let tab: "details" | "changelog" = "details";
+  const detailsBtn = h("button", { class: "tab", role: "tab", "aria-selected": "true", onclick: () => { tab = "details"; paint(); } }, "Details");
+  const changelogBtn = h("button", { class: "tab", role: "tab", "aria-selected": "false", onclick: () => { tab = "changelog"; paint(); } },
+    commits.length ? `Changelog (${commits.length})` : "Changelog");
+  function paint() {
+    detailsBtn.setAttribute("aria-selected", String(tab === "details"));
+    changelogBtn.setAttribute("aria-selected", String(tab === "changelog"));
+    detailsEl.style.display = tab === "details" ? "" : "none";
+    changelogEl.style.display = tab === "changelog" ? "" : "none";
+  }
+  const dlg = Modal(`Update — ${displayName(m)}`, h("div", { class: "modal-col" },
+    h("div", { class: "tabs", role: "tablist" }, detailsBtn, changelogBtn),
+    detailsEl,
+    changelogEl,
+    h("div", { class: "row", style: "justify-content:flex-end;margin-top:14px" },
+      h("button", { class: "btn", onclick: () => dlg.close() }, "Cancel"),
+      sameRev ? null : h("button", { class: "btn btn-primary", onclick: () => {
+        dlg.close();
+        openRepoDetail(u?.provider === "modelscope" ? "modelscope" : "hf", u?.repo ?? info.repo, u?.revision || info.new_revision || "main", quantToken(m));
+      } }, "Update"))));
+  openModal(dlg);
 }
 
 // Load/Unload action for the row — sits next to the served badge.
@@ -408,6 +506,23 @@ export function ModelsView(): HTMLElement {
     return `${m.id} ${m.family ?? ""} ${m.quant ?? ""}`.toLowerCase().includes(q);
   };
 
+  const checkBtn = h("button", { class: "btn", onclick: async () => {
+    checkBtn.disabled = true;
+    checkBtn.textContent = "Checking for updates…";
+    try {
+      const updates = await API.checkModelUpdates();
+      modelUpdates.clear();
+      for (const u of updates) if (u.available) modelUpdates.set(u.id, u);
+      Toast(updates.length ? `${modelUpdates.size} update(s) available` : "No provider-backed models found");
+      render();
+    } catch (e) {
+      Toast(`Update check failed: ${e}`);
+    } finally {
+      checkBtn.disabled = false;
+      checkBtn.textContent = "Check for updates";
+    }
+  } }, "Check for updates") as HTMLButtonElement;
+
   const root = h(
     "section",
     { class: "view" },
@@ -419,15 +534,7 @@ export function ModelsView(): HTMLElement {
         "div",
         { class: "view-header-right" },
         h("button", { class: "btn", onclick: async () => { await API.scanAll(); render(); } }, "Rescan"),
-        h("button", { class: "btn", onclick: async () => {
-          try {
-            const updates = await API.checkModelUpdates();
-            modelUpdates.clear();
-            for (const u of updates) if (u.available) modelUpdates.set(u.id, u);
-            Toast(updates.length ? `${modelUpdates.size} update(s) available` : "No provider-backed models found");
-            render();
-          } catch (e) { Toast(`Update check failed: ${e}`); }
-        } }, "Check for updates"),
+        checkBtn,
         h("button", { class: "btn", title: "Model folders", "aria-label": "Model folders", onclick: () => openModal(foldersModal(refresh)) },
           (() => {
             const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -1473,12 +1580,15 @@ async function detailModal(m: Model) {
   // General tab content: the former left column (identity metadata +
   // capability badges, Engine, Profile, Draft) stacked above the General
   // field grid — the modal is a single tabbed column now
+  // download provenance (repo · OID · dates) fills in when its probe lands
+  const downloadInfoEl = h("span", { class: "muted", style: "font-size:0.8rem" });
   const generalHead: HTMLElement[] = [
     // compact identity: one metadata line + capability badges + a
     // reveal-in-Finder button (badges fill in when the caps probe lands)
     h("div", { class: "row", style: "gap:8px;align-items:center;flex-wrap:wrap" },
       h("span", { class: "muted", style: "font-size:0.8rem" },
         [m.format, m.family, m.quant, bytes(m.size)].filter(Boolean).join(" · ")),
+      downloadInfoEl,
       h("span", { class: "row", style: "gap:4px", id: "caps-badges" }),
       (() => {
         const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -1724,6 +1834,22 @@ async function detailModal(m: Model) {
     capsLine.replaceChildren(...badges);
   };
   void API.modelCapabilities(m.id).then(renderCaps).catch(() => renderCaps(null));
+  const fmtDay = (ms: number) =>
+    new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  const paintDownloadInfo = (info: Awaited<ReturnType<typeof API.modelDownloadInfo>>) => {
+    const parts: string[] = [];
+    if (info.repo) parts.push(info.repo);
+    if (info.revision) {
+      parts.push(`OID ${info.revision.slice(0, 12)}…`);
+      downloadInfoEl.title = info.revision;
+    } else if (info.repo) {
+      parts.push("OID not recorded");
+    }
+    if (info.revision_date_ms) parts.push(`revision ${fmtDay(info.revision_date_ms)}`);
+    if (info.downloaded_ms) parts.push(`downloaded ${fmtDay(info.downloaded_ms)}`);
+    downloadInfoEl.textContent = parts.join(" · ");
+  };
+  void API.modelDownloadInfo(m.id).then(paintDownloadInfo).catch(() => {});
   // the sticky Save footer lives at the scroll bottom (modal-body is the
   // scroll container; the body's 1rem bottom padding is offset out)
   draftControl = body.querySelector(".draft-control");

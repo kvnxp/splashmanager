@@ -279,6 +279,32 @@ func (m *DownloadManager) run(j *DownloadJob, ctx context.Context, cancel contex
 	m.logf("%s done — %s in %.1fs, rescanning %s", j.Repo, humanBytes(j.BytesDone()), time.Since(t0).Seconds(), j.DestFolder)
 	if st := m.svc.st; st != nil {
 		_ = m.svc.rescanFolder(st, j.DestFolder)
+		m.recordDownloadedRevision(st, j)
+	}
+}
+
+// recordDownloadedRevision stamps the registry row for a finished
+// download with its provider and remote revision, so update checks can
+// tell "current" from "stale" for plain-layout downloads (the scan
+// reports neither). Best-effort: any failure just leaves the model
+// flagged available by the next check.
+func (m *DownloadManager) recordDownloadedRevision(st *store.Store, j *DownloadJob) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	rev, err := remoteRevision(ctx, j.Provider, j.Repo, m.svc.API().downloadKeys().HF)
+	cancel()
+	if err != nil || rev == "" {
+		return
+	}
+	ms, err := st.Models()
+	if err != nil {
+		return
+	}
+	dir := j.downloadDir()
+	for _, mm := range ms {
+		if mm.Path == dir {
+			_ = st.SetModelRevisionProvider(mm.ID, j.Provider, rev)
+			return
+		}
 	}
 }
 

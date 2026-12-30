@@ -9,15 +9,18 @@ package splash
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"splashmanager/routerd"
 	"splashmanager/routerstate"
 	"splashmanager/store"
 )
@@ -178,7 +181,7 @@ func (rc *RouterCtl) EnsureRunning() {
 	rc.mu.Lock()
 	rc.lastEnsure = time.Now()
 	rc.mu.Unlock()
-	if rc.adoptExisting() {
+	if rc.adoptExisting() == adopted {
 		rc.pushLog(fmt.Sprintf("router: adopted the router left by a previous session — API on port %d",
 			rc.State().Port))
 		return
@@ -208,10 +211,17 @@ func (rc *RouterCtl) EnsurePeriodic() {
 			return
 		}
 	}
-	if rc.adoptExisting() {
+	switch rc.adoptExisting() {
+	case adopted:
 		rc.mu.Lock()
 		rc.failStreak = 0
 		rc.mu.Unlock()
+		return
+	case adoptStale: // leftover from another build killed; replace it now
+		rc.mu.Lock()
+		rc.failStreak = 0
+		rc.mu.Unlock()
+		rc.spawn()
 		return
 	}
 	rc.mu.Lock()
@@ -283,17 +293,76 @@ func (rc *RouterCtl) StopIfIdle() {
 	// engine unreachable) fires within seconds
 }
 
-// adoptExisting reports whether a splashrouter already answers on the API
-// port (a leftover from a previous app session with a live engine).
-func (rc *RouterCtl) adoptExisting() bool {
+// adoptResult is the outcome of probing the API port for a leftover router.
+type adoptResult int
+
+const (
+	adoptNone  adoptResult = iota // nothing answers on the API port
+	adopted                       // a router of this build is serving
+	adoptStale                    // a leftover from another build was killed; spawn ours
+)
+
+// staleBuild reports whether a leftover daemon advertising build theirs
+// is not this build. A daemon from this binary always advertises its ID
+// when ours is known, so a missing header means a pre-build-ID daemon —
+// stale too. Only an ID-less app (ours == "") adopts blindly.
+func staleBuild(ours, theirs string) bool {
+	return ours != "" && theirs != ours
+}
+
+// adoptExisting probes the API port for a router left by a previous app
+// session. One built from this same binary is adopted. A leftover from
+// another build is killed so the caller spawns this build's daemon
+// instead — it would otherwise keep serving indefinitely (it outlives
+// the app while an engine runs) and never pick up router fixes.
+func (rc *RouterCtl) adoptExisting() adoptResult {
 	st := rc.State()
 	client := &http.Client{Timeout: 400 * time.Millisecond}
 	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/health", st.Port))
 	if err != nil {
-		return false
+		return adoptNone
 	}
 	defer resp.Body.Close()
-	return resp.Header.Get("X-Splashrouter") == "splashrouter"
+	if resp.Header.Get("X-Splashrouter") != "splashrouter" {
+		return adoptNone
+	}
+	theirs := resp.Header.Get("X-Splashrouter-Build")
+	if ours := routerd.BuildID(); staleBuild(ours, theirs) {
+		rc.pushLog(fmt.Sprintf("router: leftover daemon is build %q, this app is %q — replacing it", theirs, ours))
+		killListener(st.Port)
+		waitPortFree(st.Port)
+		return adoptStale
+	}
+	return adopted
+}
+
+// killListener terminates whoever listens on the API port (the stale
+// daemon adoptExisting just identified by its /health build header),
+// freeing the port for our own spawn. Best-effort.
+func killListener(port int) {
+	out, err := exec.Command("lsof", "-tiTCP:"+strconv.Itoa(port), "-sTCP:LISTEN").Output()
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if pid, err := strconv.Atoi(strings.TrimSpace(line)); err == nil && pid > 0 {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+}
+
+// waitPortFree polls until nothing accepts on the port (the killed
+// daemon's socket closing) or ~1 s passes, whichever comes first.
+func waitPortFree(port int) {
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	for range 10 {
+		conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if err != nil {
+			return
+		}
+		conn.Close()
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 func (rc *RouterCtl) pushLog(line string) {
