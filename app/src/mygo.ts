@@ -859,6 +859,11 @@ export const API = {
    * cosmetic: the next RecentLogs resurrects every line.
    */
   clearLogs: bind<[], void>("API.ClearLogs", () => []),
+  /**
+   * ClearModelUpdate clears a model's update-available flag (used when
+   * the update modal proved the local revision already is the latest).
+   */
+  clearModelUpdate: bind<[string], void>("API.ClearModelUpdate", (modelID: string) => [modelID]),
   /** CustomLlamaRunnerPath resolves a runner ID to its llama-server executable. */
   customLlamaRunnerPath: bind<[string], string>("API.CustomLlamaRunnerPath", (id: string) => [id]),
   /** CustomLlamaRunners returns user-imported llama.cpp builds. */

@@ -76,7 +76,7 @@ function keysModal(onSaved: () => void) {
 type DlSamples = Map<string, { at: number; done: number; rate: number }>;
 const dlSpeeds: DlSamples = new Map();
 
-function jobProgress(j: DownloadJob): { done: number; total: number } {
+export function jobProgress(j: DownloadJob): { done: number; total: number } {
   let done = 0, total = 0;
   for (const f of j.files) { done += f.done; total += f.size; }
   return { done, total };

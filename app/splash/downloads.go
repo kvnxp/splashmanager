@@ -714,6 +714,14 @@ func (a API) CheckModelUpdates() ([]ModelUpdate, error) {
 		return nil, err
 	}
 	folders, _ := st.Folders() // path-derived repos below; slash IDs work without it
+	activeDirs := map[string]bool{}
+	if a.svc.dlm != nil {
+		for _, j := range a.svc.dlm.Snapshot() {
+			if j.Status == DLQueued || j.Status == DLDownloading || j.Status == DLPaused {
+				activeDirs[j.downloadDir()] = true
+			}
+		}
+	}
 	out := []ModelUpdate{}
 	for _, m := range ms {
 		repo, ok := providerRepo(m, folders)
@@ -723,6 +731,13 @@ func (a API) CheckModelUpdates() ([]ModelUpdate, error) {
 		provider := "huggingface"
 		if m.Provider == "modelscope" {
 			provider = "modelscope"
+		}
+		if activeDirs[m.Path] {
+			// a download is writing this folder right now: leave its
+			// recorded availability untouched (resolving or comparing
+			// mid-write could stamp a half-updated revision)
+			out = append(out, ModelUpdate{ID: m.ID, Provider: provider, Repo: repo, CurrentRevision: m.Revision, Revision: m.Revision, Available: m.UpdateAvailable})
+			continue
 		}
 		entry := ModelUpdate{ID: m.ID, Provider: provider, Repo: repo, CurrentRevision: m.Revision}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -1122,6 +1137,19 @@ func (a API) ModelUpdateInfo(modelID string) (ModelUpdateInfo, error) {
 		}
 	}
 	return info, nil
+}
+
+// ClearModelUpdate clears a model's update-available flag (used when
+// the update modal proved the local revision already is the latest).
+func (a API) ClearModelUpdate(modelID string) error {
+	if _, _, _, err := a.modelAndRepo(modelID); err != nil {
+		return err
+	}
+	st, err := a.store()
+	if err != nil {
+		return err
+	}
+	return st.SetModelUpdate(modelID, false)
 }
 
 // Downloads returns every download job (progress included).

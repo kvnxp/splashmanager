@@ -4,10 +4,10 @@ import { Badge, type BadgeTone } from "../components/badge";
 import { Modal, openModal } from "../components/modal";
 import { Toast } from "../components/toast";
 import { editorModal } from "./profiles";
-import { openRepoDetail } from "./downloads";
+import { jobProgress, openRepoDetail } from "./downloads";
 import type { Profile } from "../mygo";
 import { bytes, stageLabel, parseSizeValue, formatSizeValue, SIZE_UNITS, SIZE_UNIT_LABELS, TOKEN_UNITS, DURATION_UNITS, PIXEL_UNITS, tokenUnitTokens, durationUnitSeconds, sizeUnitBytes, pixelUnitPixels, parseTokenValue, parseDurationValue, parsePixelValue } from "../format";
-import type { EngineKind, Model, ModelCapsEntry, ModelInfo, MemoryMeta, ModelUpdate, ModelUpdateInfo, ProviderFile } from "../mygo";
+import type { DownloadJob, EngineKind, Model, ModelCapsEntry, ModelInfo, MemoryMeta, ModelUpdate, ModelUpdateInfo, ProviderFile } from "../mygo";
 import { API } from "../mygo";
 
 // isDraft marks a DFlash2 draft (the same pattern the detail modal uses
@@ -190,6 +190,47 @@ async function doUnload(m?: Model) {
 // models with provider updates
 const modelUpdates = new Map<string, ModelUpdate>();
 
+// jobForModel finds the download job writing a model's folder (the
+// backend matches finished jobs to models by downloadDir() = the
+// library folder + repo, which is exactly the model path here)
+function jobForModel(m: Model): DownloadJob | undefined {
+  const jobs = state.downloads ?? [];
+  const dest = (j: DownloadJob) => `${j.dest_folder.replace(/\/+$/, "")}/${j.repo}`;
+  const repo = repoOf(m);
+  return jobs.find((j) => dest(j) === m.path) ?? (repo ? jobs.find((j) => j.repo === repo) : undefined);
+}
+
+// syncModelUpdates reconciles the in-memory update map with the
+// registry: seed entries from persisted update_available flags (so
+// the badge survives restarts), and drop entries whose download has
+// finished at the checked revision (the backend already stamped the
+// new revision and cleared the flag on completion)
+function syncModelUpdates(models: Model[]) {
+  for (const m of models) {
+    if (m.update_available && !modelUpdates.has(m.id)) {
+      const repo = repoOf(m);
+      if (repo) {
+        modelUpdates.set(m.id, {
+          id: m.id,
+          provider: m.provider === "modelscope" ? "modelscope" : "huggingface",
+          repo,
+          revision: "",
+          current_revision: m.revision ?? "",
+          available: true,
+        });
+      }
+    }
+  }
+  for (const [id, u] of [...modelUpdates]) {
+    const m = models.find((x) => x.id === id);
+    if (!m) continue;
+    const j = jobForModel(m);
+    if (j && j.status === "done" && (!u.revision || !j.revision || u.revision === j.revision)) {
+      modelUpdates.delete(id);
+    }
+  }
+}
+
 function quantToken(m: Model): string {
   const quant = (m.quant || "").toUpperCase();
   const quantMatch = quant.match(/IQ[0-9]+_[A-Z0-9]+|Q[0-9]+(?:_[A-Z0-9]+)+|BF16|F16|F32|Q[0-9]+/);
@@ -224,9 +265,13 @@ function updateWeightPaths(m: Model, files: ProviderFile[]): string[] {
   return aux.map((f) => f.Path);
 }
 
-async function updateModel(m: Model) {
+async function updateModel(m: Model, btn?: HTMLButtonElement) {
   const u = modelUpdates.get(m.id);
   if (!u) return;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Loading…";
+  }
   try {
     if (!u.repo) throw new Error("provider repo unavailable");
     const info = await API.modelUpdateInfo(m.id).catch(() => null);
@@ -237,6 +282,11 @@ async function updateModel(m: Model) {
     openRepoDetail(u.provider === "modelscope" ? "modelscope" : "hf", u.repo, u.revision || "main", quantToken(m));
   } catch (e) {
     Toast(`Update failed: ${e}`);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Update";
+    }
   }
 }
 
@@ -255,6 +305,10 @@ function openUpdateModal(m: Model, info: ModelUpdateInfo) {
     return el;
   };
   const sameRev = !!info.current_revision && info.current_revision === info.new_revision;
+  if (sameRev) {
+    modelUpdates.delete(m.id);
+    void API.clearModelUpdate(m.id).catch(() => {});
+  }
   const counts = { added: 0, modified: 0, removed: 0 };
   for (const f of info.files ?? []) {
     if (f.change === "added") counts.added++;
@@ -266,6 +320,10 @@ function openUpdateModal(m: Model, info: ModelUpdateInfo) {
     h("dt", {}, "Current OID"), h("dd", {}, oidCell(info.current_revision)),
   ];
   if (info.downloaded_ms) rows.push(h("dt", {}, "Downloaded"), h("dd", {}, fmtDay(info.downloaded_ms)));
+  const servedNow = state.online && (state.models?.find((x: ModelInfo) => x.id === m.id)?.served ?? m.served);
+  if (servedNow && !sameRev) {
+    rows.push(h("dt", {}, "Loaded"), h("dd", {}, "Restart the model after updating to apply the new files"));
+  }
   rows.push(h("dt", {}, "New OID"), h("dd", {}, oidCell(info.new_revision)));
   if (info.new_date_ms) rows.push(h("dt", {}, "Revision date"), h("dd", {}, fmtDay(info.new_date_ms)));
   if (sameRev) {
@@ -410,6 +468,18 @@ function rowActions(m: Model, refresh: () => void): HTMLElement {
   const served = state.online && (state.models?.find((x: ModelInfo) => x.id === m.id)?.served ?? m.served);
   const serving = servingOrLoading(m);
   const actions = h("div", { class: "model-actions" });
+  // a download writing this model shows its progress in the row
+  // (Load/Update/Delete pause until it settles)
+  const job = jobForModel(m);
+  if (job && (job.status === "downloading" || job.status === "queued" || job.status === "paused")) {
+    const { done, total } = jobProgress(job);
+    const pctv = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : null;
+    const label = job.status === "paused" ? "Paused" : job.status === "queued" ? "Queued" : modelUpdates.has(m.id) ? "Updating" : "Downloading";
+    actions.append(h("span", { class: "muted", style: "font-size:0.75rem" }, `${label}…${pctv !== null ? ` ${pctv}%` : ""}`));
+    actions.append(h("div", { class: "progress", style: "width:120px", "aria-label": "Download progress" },
+      h("div", { class: `progress-bar${pctv === null ? " indeterminate" : ""}`, style: pctv !== null ? `width:${pctv}%` : undefined })));
+    return actions;
+  }
   // Disabling and failures: keep the button clickable so the user can retry.
   const starting = serving && state.procStatus === "starting";
   if (starting) {
@@ -433,7 +503,7 @@ function rowActions(m: Model, refresh: () => void): HTMLElement {
   const failed = serving && state.procStatus === "failed";
   actions.append(h("button", { class: "btn btn-primary", "aria-label": `Load ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void doLoad(m); } }, failed ? "Retry" : "Load"));
   if (modelUpdates.has(m.id)) {
-    actions.append(h("button", { class: "btn", "aria-label": `Update ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void updateModel(m); } }, "Update"));
+    actions.append(h("button", { class: "btn", "aria-label": `Update ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void updateModel(m, e.currentTarget as HTMLButtonElement); } }, "Update"));
   }
   actions.append(h("button", { class: "btn", title: `Delete ${m.id}`, "aria-label": `Delete ${m.id}`, onclick: (e: MouseEvent) => { e.stopPropagation(); void confirmDelete(m, refresh); } }, trashIcon()));
   return actions;
@@ -559,6 +629,7 @@ export function ModelsView(): HTMLElement {
       API.modelCapsBatch().catch(() => ({}) as Record<string, ModelCapsEntry>),
       API.modelEngines().catch(() => ({} as Record<string, string>)),
     ]);
+    syncModelUpdates(all ?? []);
     if ((all ?? []).length === 0) {
       list.replaceChildren(h("div", { class: "placeholder" }, "No models. Click the folder button (top right) to add a folder of models, then Rescan."));
       return;

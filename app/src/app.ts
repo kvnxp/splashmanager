@@ -222,6 +222,7 @@ export function App(root: HTMLElement) {
       dlSeen.clear();
       for (const [k, v] of now) dlSeen.set(k, v);
       dlLastJobs = js;
+      state.downloads = js;
       dlLastInstalls = installs;
       // the badge counts every active transfer: model downloads plus
       // busy engine installs

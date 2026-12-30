@@ -455,6 +455,100 @@ func TestCheckModelUpdatesResolvesRevision(t *testing.T) {
 	}
 }
 
+func TestClearModelUpdate(t *testing.T) {
+	api := newEngineTestService(t)
+	st, err := api.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertModel(store.Model{ID: "repo", Path: "/tmp/repo"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetModelUpdate("repo", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.ClearModelUpdate("repo"); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := st.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 1 || ms[0].UpdateAvailable {
+		t.Fatalf("models = %+v, want flag cleared", ms)
+	}
+	if err := api.ClearModelUpdate("nope"); err == nil {
+		t.Fatal("unknown model must error")
+	}
+}
+
+func TestCheckModelUpdatesSkipsActiveDownload(t *testing.T) {
+	head := strings.Repeat("b", 40)
+	configBody := []byte(`{"model_type":"qwen"}`)
+	blob := sha1.Sum(append([]byte(fmt.Sprintf("blob %d\x00", len(configBody))), configBody...))
+	configOID := fmt.Sprintf("%x", blob)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case p == "/org/repo":
+			fmt.Fprintf(w, `{"sha":%q,"lastModified":"2026-12-01T00:00:00.000Z"}`, head)
+		case strings.HasSuffix(p, "/tree/"+head):
+			fmt.Fprintf(w, `[{"type":"file","oid":%q,"size":%d,"path":"config.json"}]`, configOID, len(configBody))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	old := hfModelURL
+	hfModelURL = srv.URL
+	defer func() { hfModelURL = old }()
+
+	api := newEngineTestService(t)
+	st, err := api.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	if err := st.AddFolder(folder); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(folder, "org", "repo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), configBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// folder matches HEAD, so without the guard the check would resolve,
+	// stamp the revision, and report no update
+	if err := st.UpsertModel(store.Model{ID: "repo", Path: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetModelUpdate("repo", true); err != nil {
+		t.Fatal(err)
+	}
+	api.svc.dlm = &DownloadManager{svc: api.svc, jobs: []*DownloadJob{{
+		ID: "j1", Provider: "huggingface", Repo: "org/repo", DestFolder: folder,
+		Revision: head, Status: DLDownloading,
+		Files: []DownloadFile{{Path: "config.json", Size: 1}},
+	}}}
+
+	updates, err := api.CheckModelUpdates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updates) != 1 || !updates[0].Available || updates[0].CurrentRevision != "" || updates[0].Revision != "" {
+		t.Fatalf("guarded update = %+v, want recorded availability preserved", updates)
+	}
+	ms, err := st.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 1 || ms[0].Revision != "" || !ms[0].UpdateAvailable {
+		t.Fatalf("model = %+v, want unstamped with flag intact", ms)
+	}
+}
+
 func TestListHFModels(t *testing.T) {
 	var gotAuth, gotQuery string
 	var srv *httptest.Server
