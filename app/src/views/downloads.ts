@@ -76,10 +76,22 @@ function keysModal(onSaved: () => void) {
 type DlSamples = Map<string, { at: number; done: number; rate: number }>;
 const dlSpeeds: DlSamples = new Map();
 
-function jobProgress(j: DownloadJob): { done: number; total: number } {
+export function jobProgress(j: DownloadJob): { done: number; total: number } {
   let done = 0, total = 0;
   for (const f of j.files) { done += f.done; total += f.size; }
   return { done, total };
+}
+
+// jobSpeed samples bytes/sec per job across calls (the models list
+// calls it once per render while a row download is active).
+const rowSpeeds = new Map<string, { at: number; done: number }>();
+export function jobSpeed(j: DownloadJob): number {
+  const { done } = jobProgress(j);
+  const now = Date.now();
+  const prev = rowSpeeds.get(j.id);
+  rowSpeeds.set(j.id, { at: now, done });
+  if (!prev || now <= prev.at) return 0;
+  return Math.max(0, (done - prev.done) / ((now - prev.at) / 1000));
 }
 
 // speedOf derives tok-style speed from two consecutive polls; idle or
@@ -626,7 +638,7 @@ function readmeArticle(text: string): HTMLElement {
   return article;
 }
 
-export function openRepoDetail(tab: TabID, repo: string, revisionArg = "", quantArg = ""): void {
+export function openRepoDetail(tab: TabID, repo: string, revisionArg = "", quantArg = "", opts?: { removePaths?: string[] }): void {
   const provider = tab === "hf" ? "huggingface" : "modelscope";
   let revision = revisionArg || (tab === "hf" ? "main" : "master");
   const pageURL = tab === "hf"
@@ -889,7 +901,7 @@ export function openRepoDetail(tab: TabID, repo: string, revisionArg = "", quant
     const downloadPaths = async (paths: string[]) => {
       if (paths.length === 0) { Toast("Select at least one file"); return; }
       try {
-        await API.downloadFiles(provider, repo, destSel.value, revision, paths);
+        await API.downloadFiles(provider, repo, destSel.value, revision, paths, opts?.removePaths ?? []);
         Toast(`Downloading ${repo} — see the panel above`);
         m.close();
       } catch (e) { alert(String(e)); }

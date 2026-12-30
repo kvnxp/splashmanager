@@ -1111,6 +1111,14 @@ body {
 .progress { display: inline-block; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--fg) 15%, transparent); overflow: hidden; }
 .progress-bar { height: 100%; border-radius: 3px; background: var(--accent); transition: width 0.4s; }
 .progress-bar.indeterminate { width: 35%; animation: progress-slide 1.2s ease-in-out infinite; }
+.model-row-job { position: relative; overflow: hidden; }
+.row-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: color-mix(in srgb, var(--fg) 12%, transparent); }
+.row-progress-bar { height: 100%; background: var(--accent); transition: width 0.5s ease; }
+.row-progress-bar.indeterminate { width: 35%; animation: progress-slide 1.2s ease-in-out infinite; }
+.row-progress-bar.paused { background: light-dark(#b45309, #f59e0b); }
+.pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse-dot 1.2s ease-in-out infinite; flex-shrink: 0; }
+.pulse-dot.paused { background: light-dark(#b45309, #f59e0b); animation: none; }
+@keyframes pulse-dot { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.75); } }
 @keyframes progress-slide {
   0% { margin-left: -35%; }
   100% { margin-left: 100%; }

@@ -13,7 +13,7 @@ import { events, type DownloadJob, type EngineKind } from "./mygo";
 import { state, onStateChange } from "./state";
 import { StatusDot } from "./components/status-dot";
 import { DashboardView } from "./views/dashboard";
-import { ModelsView, openModelSettings } from "./views/models";
+import { ModelsView, applyModelCheckResults, openModelSettings, setModelUpdateCountListener } from "./views/models";
 import { DownloadView, engineInstallsSection, jobsSection, sampleJobSpeeds, type EngineInstallView } from "./views/downloads";
 import { ProfilesView } from "./views/profiles";
 import { SessionsView } from "./views/sessions";
@@ -108,6 +108,8 @@ export function App(root: HTMLElement) {
   // the Download item carries the global downloads-center badge: the count
   // of active downloads, visible from any view (updated by the poll below)
   let dlBadge: HTMLElement | null = null;
+  let modelsBadge: HTMLElement | null = null;
+  let modelsUpdateTotal = 0;
   const navButton = (id: NavId | "settings", label: string, sub = false) =>
     h("button", {
       class: `sidebar-item ${sub ? "sidebar-sub" : ""} ${id === active ? "active" : ""}`,
@@ -121,6 +123,9 @@ export function App(root: HTMLElement) {
       label,
       ...(id === "downloads"
         ? [(dlBadge = h("span", { class: "badge ok nav-badge", style: "display:none" }, ""))]
+        : []),
+      ...(id === "models"
+        ? [(modelsBadge = h("span", { class: "badge warn nav-badge", style: modelsUpdateTotal > 0 ? "" : "display:none" }, modelsUpdateTotal > 0 ? String(modelsUpdateTotal) : ""))]
         : []),
     );
 
@@ -222,6 +227,7 @@ export function App(root: HTMLElement) {
       dlSeen.clear();
       for (const [k, v] of now) dlSeen.set(k, v);
       dlLastJobs = js;
+      state.downloads = js;
       dlLastInstalls = installs;
       // the badge counts every active transfer: model downloads plus
       // busy engine installs
@@ -687,6 +693,21 @@ export function App(root: HTMLElement) {
 
   void checkEngineUpdates();
   void checkAppUpdate();
+  // sidebar Models badge mirrors the update-map total (startup
+  // check + every list sync notify it)
+  setModelUpdateCountListener((total) => {
+    modelsUpdateTotal = total;
+    if (!modelsBadge) return;
+    modelsBadge.textContent = total > 0 ? String(total) : "";
+    modelsBadge.style.display = total > 0 ? "" : "none";
+  });
+  // once per launch: stamp model update badges so the list shows them
+  // without a manual check (the list seeds from the persisted flags)
+  void API.checkModelUpdates().then((us) => {
+    applyModelCheckResults(us ?? []);
+    const n = (us ?? []).filter((x) => x.available).length;
+    if (n > 0) Toast(`${n} model update${n === 1 ? "" : "s"} available — see Models`);
+  }).catch(() => {});
   const updateTimer = window.setInterval(() => { void checkEngineUpdates(); void checkAppUpdate(); }, 5 * 60 * 1000);
   const recheckOnVisibility = () => {
     if (document.visibilityState === "visible") { void checkEngineUpdates(); void checkAppUpdate(); }

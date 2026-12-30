@@ -455,6 +455,336 @@ func TestCheckModelUpdatesResolvesRevision(t *testing.T) {
 	}
 }
 
+func TestClearModelUpdate(t *testing.T) {
+	api := newEngineTestService(t)
+	st, err := api.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertModel(store.Model{ID: "repo", Path: "/tmp/repo"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetModelUpdate("repo", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.ClearModelUpdate("repo"); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := st.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 1 || ms[0].UpdateAvailable {
+		t.Fatalf("models = %+v, want flag cleared", ms)
+	}
+	if err := api.ClearModelUpdate("nope"); err == nil {
+		t.Fatal("unknown model must error")
+	}
+}
+
+func TestCheckModelUpdatesSkipsActiveDownload(t *testing.T) {
+	head := strings.Repeat("b", 40)
+	configBody := []byte(`{"model_type":"qwen"}`)
+	blob := sha1.Sum(append([]byte(fmt.Sprintf("blob %d\x00", len(configBody))), configBody...))
+	configOID := fmt.Sprintf("%x", blob)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case p == "/org/repo":
+			fmt.Fprintf(w, `{"sha":%q,"lastModified":"2026-12-01T00:00:00.000Z"}`, head)
+		case strings.HasSuffix(p, "/tree/"+head):
+			fmt.Fprintf(w, `[{"type":"file","oid":%q,"size":%d,"path":"config.json"}]`, configOID, len(configBody))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	old := hfModelURL
+	hfModelURL = srv.URL
+	defer func() { hfModelURL = old }()
+
+	api := newEngineTestService(t)
+	st, err := api.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	if err := st.AddFolder(folder); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(folder, "org", "repo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), configBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// folder matches HEAD, so without the guard the check would resolve,
+	// stamp the revision, and report no update
+	if err := st.UpsertModel(store.Model{ID: "repo", Path: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetModelUpdate("repo", true); err != nil {
+		t.Fatal(err)
+	}
+	api.svc.dlm = &DownloadManager{svc: api.svc, jobs: []*DownloadJob{{
+		ID: "j1", Provider: "huggingface", Repo: "org/repo", DestFolder: folder,
+		Revision: head, Status: DLDownloading,
+		Files: []DownloadFile{{Path: "config.json", Size: 1}},
+	}}}
+
+	updates, err := api.CheckModelUpdates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updates) != 1 || !updates[0].Available || updates[0].CurrentRevision != "" || updates[0].Revision != "" {
+		t.Fatalf("guarded update = %+v, want recorded availability preserved", updates)
+	}
+	ms, err := st.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ms) != 1 || ms[0].Revision != "" || !ms[0].UpdateAvailable {
+		t.Fatalf("model = %+v, want unstamped with flag intact", ms)
+	}
+}
+
+const msListingFixture = `{"Code":200,"Data":{"Files":[
+	{"Type":"blob","Path":"b.bin","Size":20,"Sha256":"bbb","Revision":"cid2","CommittedDate":1700000002},
+	{"Type":"tree","Path":"sub","Size":0},
+	{"Type":"blob","Path":"a.json","Size":10,"Sha256":"aaa","Revision":"cid1","CommittedDate":1700000001}
+]}}`
+
+func stubMSListing(t *testing.T, listing string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, listing)
+	}))
+	t.Cleanup(srv.Close)
+	old := msRepoURL
+	msRepoURL = srv.URL + "/api/v1/models"
+	t.Cleanup(func() { msRepoURL = old })
+	return srv
+}
+
+func TestListMSFilesAndDigest(t *testing.T) {
+	stubMSListing(t, msListingFixture)
+	entries, err := listMSFiles(context.Background(), "org/repo", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].SHA256 != "bbb" || entries[1].Committed != 1700000001 {
+		t.Fatalf("entries = %+v", entries)
+	}
+	d1 := manifestDigest(entries)
+	if manifestDigest([]msFileEntry{entries[1], entries[0]}) != d1 {
+		t.Fatal("digest must be order-independent")
+	}
+	changed := append([]msFileEntry(nil), entries...)
+	changed[0].Size++
+	if manifestDigest(changed) == d1 {
+		t.Fatal("digest must change with size")
+	}
+	pfs, err := listProviderFiles("modelscope", "org/repo", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pfs) != 2 || pfs[0].SHA256 != "bbb" {
+		t.Fatalf("provider files = %+v, want sha256 carried through", pfs)
+	}
+}
+
+func msFixtureEntries() []msFileEntry {
+	return []msFileEntry{
+		{Path: "a.json", Size: 10, SHA256: "aaa", Revision: "cid1", Committed: 1700000001},
+		{Path: "b.bin", Size: 20, SHA256: "bbb", Revision: "cid2", Committed: 1700000002},
+	}
+}
+
+func writeMSModel(t *testing.T, api API, entries []msFileEntry) (storeM string) {
+	t.Helper()
+	st, err := api.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	if err := st.AddFolder(folder); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(folder, "org", "repo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertModel(store.Model{ID: "repo", Path: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if entries != nil {
+		manifest, _ := json.Marshal(entries)
+		if err := st.SetModelRevisionManifest("repo", "modelscope", manifestDigest(entries), string(manifest)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestRecordDownloadedRevisionModelScope(t *testing.T) {
+	stubMSListing(t, msListingFixture)
+	api := newEngineTestService(t)
+	dir := writeMSModel(t, api, nil)
+	st, err := api.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetModelUpdate("repo", true); err != nil {
+		t.Fatal(err)
+	}
+	dm := &DownloadManager{svc: api.svc}
+	j := &DownloadJob{Provider: "modelscope", Repo: "org/repo", DestFolder: filepath.Dir(filepath.Dir(dir)), Revision: "master"}
+	dm.recordDownloadedRevision(st, j)
+	ms, err := st.Models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := manifestDigest(msFixtureEntries())
+	if len(ms) != 1 || ms[0].Revision != want || ms[0].Manifest == "" || ms[0].UpdateAvailable || ms[0].Provider != "modelscope" {
+		t.Fatalf("model = %+v, want digest revision + manifest stamped, flag cleared", ms)
+	}
+}
+
+func TestCheckModelUpdatesModelScope(t *testing.T) {
+	listing := msListingFixture
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, listing)
+	}))
+	defer srv.Close()
+	old := msRepoURL
+	msRepoURL = srv.URL + "/api/v1/models"
+	defer func() { msRepoURL = old }()
+
+	api := newEngineTestService(t)
+	writeMSModel(t, api, msFixtureEntries())
+
+	updates, err := api.CheckModelUpdates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updates) != 1 || updates[0].Available || updates[0].Revision != manifestDigest(msFixtureEntries()) {
+		t.Fatalf("matching manifest: updates = %+v, want not available at digest", updates)
+	}
+
+	listing = strings.Replace(listing, `"Size":20`, `"Size":21`, 1)
+	updates, err = api.CheckModelUpdates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updates) != 1 || !updates[0].Available {
+		t.Fatalf("changed listing: updates = %+v, want available", updates)
+	}
+}
+
+func TestModelUpdateInfoModelScope(t *testing.T) {
+	oldEntries := []msFileEntry{
+		{Path: "a.json", Size: 10, SHA256: "aaa", Revision: "cid1", Committed: 1700000001},
+		{Path: "b.bin", Size: 20, SHA256: "bbb", Revision: "cid2", Committed: 1700000002},
+		{Path: "old.txt", Size: 5, SHA256: "ccc", Revision: "cid1", Committed: 1700000001},
+	}
+	newEntries := []msFileEntry{
+		{Path: "a.json", Size: 10, SHA256: "aaa", Revision: "cid1", Committed: 1700000001},
+		{Path: "b.bin", Size: 30, SHA256: "ddd", Revision: "cid3", Committed: 1700000003},
+		{Path: "new.txt", Size: 7, SHA256: "eee", Revision: "cid3", Committed: 1700000003},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/commits") {
+			fmt.Fprint(w, `{"Code":200,"Data":{"Commit":[
+				{"Id":"cid3","Message":"update b\n\nbody","CommittedDate":1700000003},
+				{"Id":"cid2","Message":"old","CommittedDate":1700000002}
+			]}}`)
+			return
+		}
+		files := make([]map[string]any, len(newEntries))
+		for i, e := range newEntries {
+			files[i] = map[string]any{"Type": "blob", "Path": e.Path, "Size": e.Size, "Sha256": e.SHA256, "Revision": e.Revision, "CommittedDate": e.Committed}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"Code": 200, "Data": map[string]any{"Files": files}})
+	}))
+	defer srv.Close()
+	old := msRepoURL
+	msRepoURL = srv.URL + "/api/v1/models"
+	defer func() { msRepoURL = old }()
+
+	api := newEngineTestService(t)
+	writeMSModel(t, api, oldEntries)
+	info, err := api.ModelUpdateInfo("repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.DiffAvailable || info.CurrentRevision != manifestDigest(oldEntries) || info.NewRevision != manifestDigest(newEntries) {
+		t.Fatalf("info = %+v", info)
+	}
+	if info.NewFiles != 3 || info.NewBytes != 47 || info.DownloadBytes != 37 || info.NewDateMS != 1700000003000 {
+		t.Fatalf("info counts = %+v", info)
+	}
+	byPath := map[string]ModelUpdateFile{}
+	for _, f := range info.Files {
+		byPath[f.Path] = f
+	}
+	if byPath["b.bin"].Change != "modified" || byPath["b.bin"].Size != 30 || byPath["b.bin"].OldSize != 20 ||
+		byPath["new.txt"].Change != "added" || byPath["new.txt"].Size != 7 ||
+		byPath["old.txt"].Change != "removed" || byPath["old.txt"].OldSize != 5 || len(info.Files) != 3 {
+		t.Fatalf("files = %+v", info.Files)
+	}
+	if !info.Bounded || len(info.Commits) != 1 || info.Commits[0].OID != "cid3" || info.Commits[0].Title != "update b" {
+		t.Fatalf("commits = %+v bounded=%v", info.Commits, info.Bounded)
+	}
+}
+
+func TestFreeSpace(t *testing.T) {
+	api := newEngineTestService(t)
+	free, err := api.FreeSpace(t.TempDir())
+	if err != nil || free == 0 {
+		t.Fatalf("free = %d err = %v, want > 0", free, err)
+	}
+	if _, err := api.FreeSpace(filepath.Join(t.TempDir(), "nope")); err == nil {
+		t.Fatal("missing path must error")
+	}
+}
+
+func TestEnqueueRejectsBadRemovePaths(t *testing.T) {
+	api := newEngineTestService(t)
+	dm := &DownloadManager{svc: api.svc}
+	for _, bad := range []string{"../evil", "/abs", "..", ""} {
+		if _, err := dm.Enqueue("huggingface", "org/repo", t.TempDir(), "main", nil, []string{bad}); err == nil {
+			t.Fatalf("remove path %q must be rejected", bad)
+		}
+	}
+}
+
+func TestRemoveObsolete(t *testing.T) {
+	api := newEngineTestService(t)
+	root := t.TempDir()
+	dir := filepath.Join(root, "org", "repo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(dir, "gone.txt"), filepath.Join(dir, "keep.txt"), filepath.Join(root, "outside.txt")} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dm := &DownloadManager{svc: api.svc}
+	j := &DownloadJob{Repo: "org/repo", DestFolder: root, RemovePaths: []string{"gone.txt", "../outside.txt"}}
+	dm.removeObsolete(j)
+	if _, err := os.Stat(filepath.Join(dir, "gone.txt")); !os.IsNotExist(err) {
+		t.Fatal("gone.txt must be removed")
+	}
+	if _, err := os.Stat(filepath.Join(root, "outside.txt")); err != nil {
+		t.Fatal("outside.txt must survive the escape attempt")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "keep.txt")); err != nil {
+		t.Fatal("keep.txt must survive")
+	}
+}
+
 func TestListHFModels(t *testing.T) {
 	var gotAuth, gotQuery string
 	var srv *httptest.Server
@@ -729,10 +1059,10 @@ func TestDownloadFilesEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	// the destination must be a configured folder
-	if _, err := api.DownloadFiles("huggingface", "owner/repo", t.TempDir(), "", nil); err == nil {
+	if _, err := api.DownloadFiles("huggingface", "owner/repo", t.TempDir(), "", nil, nil); err == nil {
 		t.Fatal("unregistered destination must error")
 	}
-	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil)
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -811,7 +1141,7 @@ func TestDownloadTokenPerProvider(t *testing.T) {
 	if _, err := api.AddFolder(dest); err != nil {
 		t.Fatal(err)
 	}
-	id, err := api.DownloadFiles("modelscope", "owner/repo", dest, "", nil)
+	id, err := api.DownloadFiles("modelscope", "owner/repo", dest, "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -858,7 +1188,7 @@ func TestDownloadResume(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dest, "owner", "repo", "a.txt.part"), []byte("hel"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil)
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -909,7 +1239,7 @@ func TestDownloadCancelAndRetry(t *testing.T) {
 	if _, err := api.AddFolder(dest); err != nil {
 		t.Fatal(err)
 	}
-	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil)
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -981,7 +1311,7 @@ func TestDownloadPauseAndResume(t *testing.T) {
 	if _, err := api.AddFolder(dest); err != nil {
 		t.Fatal(err)
 	}
-	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil)
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1081,7 +1411,7 @@ func TestDownloadLifecycleActions(t *testing.T) {
 	if _, err := api.AddFolder(dest); err != nil {
 		t.Fatal(err)
 	}
-	id, err := api.DownloadFiles("huggingface", "o/r", dest, "", []string{"a"})
+	id, err := api.DownloadFiles("huggingface", "o/r", dest, "", []string{"a"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1105,7 +1435,7 @@ func TestDownloadLifecycleActions(t *testing.T) {
 	}
 	// clearing a completed job must only dismiss history: downloaded files
 	// remain in the model library.
-	doneID, err := api.DownloadFiles("huggingface", "o/r", dest, "", []string{"a"})
+	doneID, err := api.DownloadFiles("huggingface", "o/r", dest, "", []string{"a"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1149,7 +1479,7 @@ func TestDownloadSelection(t *testing.T) {
 	if _, err := api.AddFolder(dest); err != nil {
 		t.Fatal(err)
 	}
-	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", []string{"a.txt"})
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", []string{"a.txt"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1199,7 +1529,7 @@ func TestDownloadSkipsCompleteFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dest, "owner", "repo", "a.txt"), []byte("hello"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil)
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1241,7 +1571,7 @@ func TestDownloadSHA256(t *testing.T) {
 		if _, err := api.AddFolder(dest); err != nil {
 			t.Fatal(err)
 		}
-		id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil)
+		id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "", nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1338,7 +1668,7 @@ func TestDownloadRevision(t *testing.T) {
 	if _, err := api.AddFolder(dest); err != nil {
 		t.Fatal(err)
 	}
-	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "dev", nil)
+	id, err := api.DownloadFiles("huggingface", "owner/repo", dest, "dev", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

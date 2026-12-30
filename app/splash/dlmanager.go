@@ -54,10 +54,13 @@ type DownloadJob struct {
 	DestFolder string         `json:"dest_folder"`
 	Revision   string         `json:"revision"` // branch/ref; "" = the provider's default
 	Files      []DownloadFile `json:"files"`
-	Status     string         `json:"status"`
-	Error      string         `json:"error"`
-	CreatedAt  time.Time      `json:"created_at"`
-	FinishedAt time.Time      `json:"finished_at"`
+	// RemovePaths are obsolete files (removed by the new revision) the
+	// user opted to delete after this download succeeds.
+	RemovePaths []string  `json:"remove_paths,omitempty"`
+	Status      string    `json:"status"`
+	Error       string    `json:"error"`
+	CreatedAt   time.Time `json:"created_at"`
+	FinishedAt  time.Time `json:"finished_at"`
 }
 
 // BytesTotal/BytesDone aggregate the job's file numbers.
@@ -276,10 +279,27 @@ func (m *DownloadManager) run(j *DownloadJob, ctx context.Context, cancel contex
 		return
 	}
 	m.finish(j, DLDone, "")
+	m.removeObsolete(j)
 	m.logf("%s done — %s in %.1fs, rescanning %s", j.Repo, humanBytes(j.BytesDone()), time.Since(t0).Seconds(), j.DestFolder)
 	if st := m.svc.st; st != nil {
 		_ = m.svc.rescanFolder(st, j.DestFolder)
 		m.recordDownloadedRevision(st, j)
+	}
+}
+
+// removeObsolete deletes the files the user opted to drop (removed by
+// the new revision) after a successful update download. Paths were
+// validated at Enqueue; containment is re-checked before deleting.
+func (m *DownloadManager) removeObsolete(j *DownloadJob) {
+	dir := j.downloadDir()
+	for _, rp := range j.RemovePaths {
+		target := filepath.Join(dir, filepath.FromSlash(rp))
+		if target == dir || !strings.HasPrefix(target, dir+string(filepath.Separator)) {
+			continue
+		}
+		if err := os.Remove(target); err == nil {
+			m.logf("removed obsolete %s", rp)
+		}
 	}
 }
 
@@ -290,8 +310,31 @@ func (m *DownloadManager) run(j *DownloadJob, ctx context.Context, cancel contex
 // flagged available by the next check.
 func (m *DownloadManager) recordDownloadedRevision(st *store.Store, j *DownloadJob) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if j.Provider == "modelscope" {
+		// no branch sha to stamp: the manifest digest is the revision
+		entries, err := listMSFiles(ctx, j.Repo, j.Revision, m.svc.API().downloadKeys().ModelScope)
+		if err != nil || len(entries) == 0 {
+			return
+		}
+		manifest, err := json.Marshal(entries)
+		if err != nil {
+			return
+		}
+		ms, err := st.Models()
+		if err != nil {
+			return
+		}
+		dir := j.downloadDir()
+		for _, mm := range ms {
+			if mm.Path == dir {
+				_ = st.SetModelRevisionManifest(mm.ID, j.Provider, manifestDigest(entries), string(manifest))
+				return
+			}
+		}
+		return
+	}
 	rev, err := remoteRevision(ctx, j.Provider, j.Repo, m.svc.API().downloadKeys().HF)
-	cancel()
 	if err != nil || rev == "" {
 		return
 	}
@@ -520,7 +563,15 @@ func (m *DownloadManager) statusOf(id string) string {
 
 // Enqueue adds a job for the selected paths (empty selection = every file)
 // and wakes the worker. Returns the job id.
-func (m *DownloadManager) Enqueue(provider, repo, destFolder, revision string, paths []string) (string, error) {
+func (m *DownloadManager) Enqueue(provider, repo, destFolder, revision string, paths, removePaths []string) (string, error) {
+	cleanRemove := make([]string, 0, len(removePaths))
+	for _, rp := range removePaths {
+		clean := filepath.Clean(filepath.FromSlash(rp))
+		if rp == "" || filepath.IsAbs(clean) || clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("invalid remove path %q", rp)
+		}
+		cleanRemove = append(cleanRemove, filepath.ToSlash(clean))
+	}
 	files, err := listProviderFiles(provider, repo, revision, m.svc.tokenFor(provider))
 	if err != nil {
 		return "", err
@@ -542,14 +593,15 @@ func (m *DownloadManager) Enqueue(provider, repo, destFolder, revision string, p
 		return "", fmt.Errorf("no files to download")
 	}
 	j := &DownloadJob{
-		ID:         fmt.Sprintf("dl-%d", time.Now().UnixNano()),
-		Provider:   provider,
-		Repo:       repo,
-		DestFolder: destFolder,
-		Revision:   revision,
-		Files:      make([]DownloadFile, len(files)),
-		Status:     DLQueued,
-		CreatedAt:  time.Now(),
+		ID:          fmt.Sprintf("dl-%d", time.Now().UnixNano()),
+		Provider:    provider,
+		Repo:        repo,
+		DestFolder:  destFolder,
+		Revision:    revision,
+		Files:       make([]DownloadFile, len(files)),
+		RemovePaths: cleanRemove,
+		Status:      DLQueued,
+		CreatedAt:   time.Now(),
 	}
 	for i, f := range files {
 		j.Files[i] = DownloadFile{Path: f.Path, Size: f.Size, SHA256: f.SHA256}

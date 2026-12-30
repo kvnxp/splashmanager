@@ -1,13 +1,14 @@
 import { API } from "./mygo";
-import type { LoadProgress, SplashState } from "./mygo";
+import type { DownloadJob, LoadProgress, SplashState } from "./mygo";
 
 // App state pushed from Go every 2 s (poll loop) or on demand.
 export type { SplashState };
 
-export const state: SplashState & { procStatus: string; procModel?: string; loadProgress?: LoadProgress; engineKind?: string } = {
+export const state: SplashState & { procStatus: string; procModel?: string; loadProgress?: LoadProgress; engineKind?: string; downloads?: DownloadJob[] } = {
   online: false,
   model: "",
   procStatus: "stopped",
+  downloads: [],
 };
 
 // Re-render callbacks registered by views; the router calls them when
