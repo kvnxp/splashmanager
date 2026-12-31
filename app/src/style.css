@@ -1255,9 +1255,14 @@ progress.dl-progress:indeterminate::after {
 .kv-table-key { color: var(--muted); }
 .kv-table-val { font-variant-numeric: tabular-nums; }
 
-.choice-field { display: flex; flex-direction: column; gap: 0.25rem; align-items: stretch; }
-.choice-field .select { width: 100%; }
-.choice-field .input { width: 100%; }
+.choice-row { display: flex; gap: 6px; align-items: stretch; }
+.choice-row > .select { flex: 1 1 0; min-width: 0; width: auto; }
+.choice-row > .input { flex: 1 1 0; min-width: 0; width: auto; }
+.choice-row > .scaled-row { flex: 1 1 0; min-width: 0; }
+.scaled-row { display: flex; gap: 4px; align-items: stretch; }
+.scaled-row .input { flex: 1 1 0; min-width: 0; width: auto; }
+.scaled-row .select { flex: 0 0 auto; width: auto; }
+.choice-custom-off { opacity: 0.45; }
 
 /* Info tooltip — hover/focus reveals the description */
 .info-tip {
