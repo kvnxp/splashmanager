@@ -19,7 +19,11 @@ type LlamaRequest struct {
 	Task     string  `json:"task"`
 	Phase    string  `json:"phase"` // "" | "prefill" | "decode"
 	Tokens   int64   `json:"tokens"`
-	Progress float64 `json:"progress"` // 0..1 prefill progress
+	// PromptTokens is the in-flight prompt total, derived from the
+	// prefill progress lines (tokens/progress) and retained through
+	// decode so the UI can show context-window occupancy
+	PromptTokens int64   `json:"prompt_tokens"`
+	Progress     float64 `json:"progress"` // 0..1 prefill progress
 	TokS     float64 `json:"tok_s"`    // live rate (prefill tok/s, or decode tg_3s)
 	// last finished request
 	LastPromptTokens int64     `json:"last_prompt_tokens"`
@@ -75,8 +79,15 @@ func (p *ProcessManager) noteLlamaLine(line string) {
 		if tm := llamaTaskRe.FindStringSubmatch(line); tm != nil {
 			task = tm[1]
 		}
+		var promptTotal int64
+		if progress > 0.01 {
+			promptTotal = int64(float64(tokens)/progress + 0.5)
+		}
 		apply(func(v *LlamaRequest) {
 			v.Task, v.Phase, v.Tokens, v.Progress, v.TokS = task, "prefill", tokens, progress, toks
+			if promptTotal > 0 {
+				v.PromptTokens = promptTotal
+			}
 		})
 		return
 	}
@@ -101,7 +112,7 @@ func (p *ProcessManager) noteLlamaLine(line string) {
 			v.LastAt = time.Now()
 			// the request is done: drop the in-flight view (the Last*
 			// fields keep the finished request's numbers)
-			v.Task, v.Phase, v.Tokens, v.Progress, v.TokS = "", "", 0, 0, 0
+			v.Task, v.Phase, v.Tokens, v.Progress, v.TokS, v.PromptTokens = "", "", 0, 0, 0, 0
 		})
 		return
 	}
@@ -124,7 +135,9 @@ func (p *ProcessManager) noteLlamaLine(line string) {
 	}
 	// a new task taking the slot resets the in-flight view
 	if llamaTaskRe.FindStringSubmatch(line) != nil && (regexp.MustCompile(`launch_slot_|processing task`).MatchString(line)) {
-		apply(func(v *LlamaRequest) { v.Task, v.Phase, v.Tokens, v.Progress, v.TokS = "", "", 0, 0, 0 })
+		apply(func(v *LlamaRequest) {
+			v.Task, v.Phase, v.Tokens, v.Progress, v.TokS, v.PromptTokens = "", "", 0, 0, 0, 0
+		})
 	}
 }
 

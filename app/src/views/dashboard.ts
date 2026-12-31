@@ -65,12 +65,17 @@ function thinkingBadge(effort: string | null | undefined) {
   return effort ? Badge(`thinking: ${effort}`, "neutral") : null;
 }
 
-function requestRow(r: ActiveRequest, prefillRate: number | null = null, effort = "") {
+function requestRow(r: ActiveRequest, prefillRate: number | null = null, effort = "", maxCtx = 0) {
   let done: number, total: number | null;
   if (r.phase === "prefill") { done = r.prompt_processed; total = r.prompt_tokens; }
   else if (r.phase === "decode") { done = r.generated_tokens; total = r.max_new_tokens ?? null; }
   else { done = 0; total = null; }
-  const pctV = total && total > 0 ? Math.min(100, Math.round((done / total) * 100)) : null;
+  // decode window: prompt (known from prefill) + generated, against the
+  // engine's max context — the bar tracks window occupancy then
+  const winNow = r.phase === "decode" && r.prompt_tokens > 0 ? r.prompt_tokens + r.generated_tokens : 0;
+  const pctV = r.phase === "decode" && winNow > 0 && maxCtx > 0
+    ? Math.min(100, Math.round((winNow / maxCtx) * 100))
+    : total && total > 0 ? Math.min(100, Math.round((done / total) * 100)) : null;
   const bar = h("div", { class: "progress live-progress", "aria-label": `${r.phase} progress` },
     h("div", { class: `progress-bar${pctV === null ? " indeterminate" : ""}`, style: pctV !== null ? `width:${pctV}%` : undefined }));
   // prefill: the engine's live per-batch rate (renewed every chunk),
@@ -78,9 +83,14 @@ function requestRow(r: ActiveRequest, prefillRate: number | null = null, effort 
   const rate = r.phase === "prefill"
     ? (prefillRate ?? (done > 0 && r.age_ms > 0 ? done / (r.age_ms / 1000) : null))
     : r.phase === "decode" ? requestRate(r, done) : null;
+  // decode shows generated / current window / max window when the
+  // prompt total is known; otherwise the generated/max_new readout
+  const decodeSeg = r.phase === "decode" && winNow > 0
+    ? maxCtx > 0 ? `${num(done)} / ${num(winNow)} / ${num(maxCtx)} tok` : `${num(done)} / ${num(winNow)} tok`
+    : "";
   const stats = [
     rate != null ? `${rate.toFixed(1)} tok/s` : "",
-    total !== null ? `${num(done)} / ${num(total)} tok · ${num(total - done)} left` : `${num(done)} tok`,
+    decodeSeg || (total !== null ? `${num(done)} / ${num(total)} tok · ${num(total - done)} left` : `${num(done)} tok`),
     `${(r.age_ms / 1000).toFixed(1)} s`,
   ].filter(Boolean);
   return h("div", { class: "live-row" },
@@ -126,13 +136,21 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
     }
     if (req && req.phase === "decode") {
       // live decode from the engine's n_gen/tg_3s log lines — the
-      // /metrics predict counters only move when the request finishes
+      // /metrics predict counters only move when the request finishes;
+      // the prompt total comes from the prefill progress lines, the
+      // max window is the processing slot's n_ctx
+      const slot = llamaSlots.find((s) => s.processing);
+      const winNow = req.prompt_tokens > 0 ? req.prompt_tokens + req.tokens : 0;
+      const winPct = winNow > 0 && slot && slot.context > 0 ? Math.min(100, Math.round((winNow / slot.context) * 100)) : null;
+      const seg = winNow > 0
+        ? slot && slot.context > 0 ? `${num(req.tokens)} / ${num(winNow)} / ${num(slot.context)} tok` : `${num(req.tokens)} / ${num(winNow)} tok`
+        : `${num(req.tokens)} tok generated`;
       rows.push(h("div", { class: "live-row" },
         Badge(`decode${req.task ? ` #${req.task}` : ""}`, "ok"),
         h("div", { class: "progress live-progress", "aria-label": "decode progress" },
-          h("div", { class: "progress-bar indeterminate" })),
+          h("div", { class: `progress-bar${winPct === null ? " indeterminate" : ""}`, style: winPct !== null ? `width:${winPct}%` : undefined })),
         h("span", { class: "live-stats" },
-          `${tok(req.tok_s)} · ${num(req.tokens)} tok generated`, thinkingBadge(soloEffort))));
+          `${tok(req.tok_s)} · ${seg}`, thinkingBadge(soloEffort))));
     }
     if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, "no active requests"));
     // session quick-restore: with saved sessions and an idle slot, one row
@@ -178,7 +196,7 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
     const serverEffort = st?.reasoning_effort ?? null;
     const rowEffort = (i: number) =>
       serverEffort != null ? (serverEffort === "none" ? "" : serverEffort) : (efforts[i] ?? "");
-    rows.push(...(st?.active_requests ?? []).map((r, i) => requestRow(r, prefillRate, rowEffort(i))));
+    rows.push(...(st?.active_requests ?? []).map((r, i) => requestRow(r, prefillRate, rowEffort(i), st?.capabilities?.max_context_tokens ?? 0)));
     if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, st ? "no active requests" : "waiting for /status…"));
   }
   const title = h("div", { class: "live-model", style: "display:flex;justify-content:space-between;align-items:center" },
