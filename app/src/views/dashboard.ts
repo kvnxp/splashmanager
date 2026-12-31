@@ -40,21 +40,73 @@ const PHASE_TONE: Record<string, BadgeTone> = { decode: "ok", prefill: "neutral"
 
 // Per-request decode throughput, from consecutive /status samples (the
 // poll is the "second to second" clock): Δ generated tokens / Δ request
-// age. Prefill does NOT use this: prompt_processed advances in whole
-// 2048-token chunks (~13 s each), so Δ/Δage aliases to chunk/poll spikes
+// age, EMA-smoothed — the engine flushes token counts in bursts, so the
+// raw per-poll Δ oscillates between ~0 and 2× the true rate. Prefill
+// does NOT use this: prompt_processed advances in whole 2048-token
+// chunks (~13 s each), so Δ/Δage aliases to chunk/poll spikes
 // (2048/2 s = 1024 tok/s) — prefill rows use the engine's per-batch rate.
 const lastSample = new Map<number, { done: number; ageMs: number; rate: number }>();
 
 function requestRate(r: ActiveRequest, done: number): number | null {
   const prev = lastSample.get(r.id);
-  const ageMs = prev?.ageMs ?? r.age_ms;
-  const dt = (r.age_ms - ageMs) / 1000;
-  const baseRate = prev?.rate ?? 0;
-  lastSample.set(r.id, { done, ageMs: r.age_ms, rate: baseRate });
-  if (!prev || dt <= 0.05) return baseRate || null;
-  const rate = (done - prev.done) / dt;
-  if (rate <= 0) return baseRate || null;
-  lastSample.get(r.id)!.rate = rate;
+  if (!prev) {
+    lastSample.set(r.id, { done, ageMs: r.age_ms, rate: 0 });
+    return null;
+  }
+  const dt = (r.age_ms - prev.ageMs) / 1000;
+  if (dt <= 0.05) {
+    prev.done = done;
+    prev.ageMs = r.age_ms;
+    return prev.rate || null;
+  }
+  const inst = (done - prev.done) / dt;
+  // a poll gap (hidden tab, long stall): reseed from this interval alone
+  // instead of dragging the stale EMA through it
+  const rate = dt > 5 ? Math.max(0, inst)
+    : inst > 0 ? (prev.rate > 0 ? prev.rate + 0.4 * (inst - prev.rate) : inst)
+    : prev.rate;
+  lastSample.set(r.id, { done, ageMs: r.age_ms, rate });
+  return rate || null;
+}
+
+// Prefill fallback when the engine reports no current batch: average
+// since the request was first seen (Δdone/Δage) — excludes queue wait
+// before the row appeared and reads sanely between chunk updates,
+// unlike done/age over the whole request age.
+const prefillSeen = new Map<number, { done: number; ageMs: number }>();
+
+function prefillFallbackRate(r: ActiveRequest, done: number): number | null {
+  const s = prefillSeen.get(r.id);
+  if (!s) {
+    prefillSeen.set(r.id, { done, ageMs: r.age_ms });
+    return null;
+  }
+  const dt = (r.age_ms - s.ageMs) / 1000;
+  return dt > 0.05 && done > s.done ? (done - s.done) / dt : null;
+}
+
+// llama.cpp decode before the first n_gen log line (tg_3s starts after
+// 100 tokens): estimate from Δ slot n_tokens between dashboard polls.
+let slotSample: { key: string; tokens: number; at: number; rate: number } | null = null;
+
+function slotDecodeRate(slots: SlotState[], task: string): number | null {
+  const slot = slots.find((s) => s.processing);
+  if (!slot) {
+    slotSample = null;
+    return null;
+  }
+  const key = `${slot.id}/${task}`;
+  const now = Date.now();
+  const prev = slotSample && slotSample.key === key ? slotSample : null;
+  if (!prev || slot.tokens < prev.tokens) {
+    slotSample = { key, tokens: slot.tokens, at: now, rate: 0 };
+    return null;
+  }
+  const dt = (now - prev.at) / 1000;
+  if (slot.tokens === prev.tokens || dt <= 0.2) return prev.rate || null;
+  const inst = (slot.tokens - prev.tokens) / dt;
+  const rate = prev.rate > 0 ? prev.rate + 0.4 * (inst - prev.rate) : inst;
+  slotSample = { key, tokens: slot.tokens, at: now, rate };
   return rate;
 }
 
@@ -65,7 +117,7 @@ function thinkingBadge(effort: string | null | undefined) {
   return effort ? Badge(`thinking: ${effort}`, "neutral") : null;
 }
 
-function requestRow(r: ActiveRequest, prefillRate: number | null = null, effort = "", maxCtx = 0) {
+function requestRow(r: ActiveRequest, prefillRate: number | null = null, effort = "", maxCtx = 0, decodeBatchRate: number | null = null) {
   let done: number, total: number | null;
   if (r.phase === "prefill") { done = r.prompt_processed; total = r.prompt_tokens; }
   else if (r.phase === "decode") { done = r.generated_tokens; total = r.max_new_tokens ?? null; }
@@ -79,10 +131,11 @@ function requestRow(r: ActiveRequest, prefillRate: number | null = null, effort 
   const bar = h("div", { class: "progress live-progress", "aria-label": `${r.phase} progress` },
     h("div", { class: `progress-bar${pctV === null ? " indeterminate" : ""}`, style: pctV !== null ? `width:${pctV}%` : undefined }));
   // prefill: the engine's live per-batch rate (renewed every chunk),
-  // else this request's cumulative average; decode: sampled Δ rate.
+  // else the since-first-seen average; decode: EMA-smoothed sampled Δ,
+  // with the engine's current decode batch rate on the first sample.
   const rate = r.phase === "prefill"
-    ? (prefillRate ?? (done > 0 && r.age_ms > 0 ? done / (r.age_ms / 1000) : null))
-    : r.phase === "decode" ? requestRate(r, done) : null;
+    ? (prefillRate ?? prefillFallbackRate(r, done))
+    : r.phase === "decode" ? (requestRate(r, done) ?? (decodeBatchRate && decodeBatchRate > 0 ? decodeBatchRate : null)) : null;
   // decode shows gen / ctx current / ctx max when the prompt total
   // is known; otherwise the generated/max_new readout
   const decodeSeg = r.phase === "decode" && winNow > 0
@@ -145,12 +198,15 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
       const seg = winNow > 0
         ? slot && slot.context > 0 ? `gen ${num(req.tokens)} · ctx ${num(winNow)} / ${num(slot.context)} tok` : `gen ${num(req.tokens)} · ctx ${num(winNow)} tok`
         : `${num(req.tokens)} tok generated`;
+      // before the first n_gen line there is no tg_3s yet: fall back to
+      // the slot Δ estimate, else an honest "—" (never a fake 0.0)
+      const liveRate = req.tok_s > 0 ? req.tok_s : slotDecodeRate(llamaSlots, req.task);
       rows.push(h("div", { class: "live-row" },
         Badge(`decode${req.task ? ` #${req.task}` : ""}`, "ok"),
         h("div", { class: "progress live-progress", "aria-label": "decode progress" },
           h("div", { class: `progress-bar${winPct === null ? " indeterminate" : ""}`, style: winPct !== null ? `width:${winPct}%` : undefined })),
         h("span", { class: "live-stats", title: winNow > 0 ? "generated tokens · current context window / max context window" : undefined },
-          `${tok(req.tok_s)} · ${seg}`, thinkingBadge(soloEffort))));
+          `${tok(liveRate)} · ${seg}`, thinkingBadge(soloEffort))));
     }
     if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, "no active requests"));
     // session quick-restore: with saved sessions and an idle slot, one row
@@ -184,8 +240,10 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
       rows.push(h("div", { class: "live-row muted" }, "no active requests"));
     }
   } else {
-    for (const id of lastSample.keys())
+    for (const id of [...lastSample.keys()])
       if (!(st?.active_requests ?? []).some((r) => r.id === id)) lastSample.delete(id);
+    for (const id of [...prefillSeen.keys()])
+      if (!(st?.active_requests ?? []).some((r) => r.id === id)) prefillSeen.delete(id);
     const cp = st?.metrics?.current_prefill_batch;
     const prefillRate = cp && cp.tokens_per_second > 0 ? cp.tokens_per_second : null;
     // reasoning level per row: the server --reasoning-effort default
@@ -196,7 +254,7 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
     const serverEffort = st?.reasoning_effort ?? null;
     const rowEffort = (i: number) =>
       serverEffort != null ? (serverEffort === "none" ? "" : serverEffort) : (efforts[i] ?? "");
-    rows.push(...(st?.active_requests ?? []).map((r, i) => requestRow(r, prefillRate, rowEffort(i), st?.capabilities?.max_context_tokens ?? 0)));
+    rows.push(...(st?.active_requests ?? []).map((r, i) => requestRow(r, prefillRate, rowEffort(i), st?.capabilities?.max_context_tokens ?? 0, st?.metrics?.current_decode_batch?.tokens_per_second ?? null)));
     if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, st ? "no active requests" : "waiting for /status…"));
   }
   const title = h("div", { class: "live-model", style: "display:flex;justify-content:space-between;align-items:center" },
