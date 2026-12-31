@@ -83,10 +83,10 @@ function requestRow(r: ActiveRequest, prefillRate: number | null = null, effort 
   const rate = r.phase === "prefill"
     ? (prefillRate ?? (done > 0 && r.age_ms > 0 ? done / (r.age_ms / 1000) : null))
     : r.phase === "decode" ? requestRate(r, done) : null;
-  // decode shows generated / current window / max window when the
-  // prompt total is known; otherwise the generated/max_new readout
+  // decode shows gen / ctx current / ctx max when the prompt total
+  // is known; otherwise the generated/max_new readout
   const decodeSeg = r.phase === "decode" && winNow > 0
-    ? maxCtx > 0 ? `${num(done)} / ${num(winNow)} / ${num(maxCtx)} tok` : `${num(done)} / ${num(winNow)} tok`
+    ? maxCtx > 0 ? `gen ${num(done)} · ctx ${num(winNow)} / ${num(maxCtx)} tok` : `gen ${num(done)} · ctx ${num(winNow)} tok`
     : "";
   const stats = [
     rate != null ? `${rate.toFixed(1)} tok/s` : "",
@@ -96,7 +96,7 @@ function requestRow(r: ActiveRequest, prefillRate: number | null = null, effort 
   return h("div", { class: "live-row" },
     Badge(`${r.phase} #${r.id}`, PHASE_TONE[r.phase] ?? "warn"),
     bar,
-    h("span", { class: "live-stats" }, stats.join(" · "), thinkingBadge(effort)));
+    h("span", { class: "live-stats", title: decodeSeg ? "generated tokens · current context window / max context window" : undefined }, stats.join(" · "), thinkingBadge(effort)));
 }
 
 // Full-width banner: the model (served, or the one loading) and what the
@@ -143,13 +143,13 @@ function liveBanner(s: DashState, mlx: EngineMetrics | null, lcppReq: LlamaReque
       const winNow = req.prompt_tokens > 0 ? req.prompt_tokens + req.tokens : 0;
       const winPct = winNow > 0 && slot && slot.context > 0 ? Math.min(100, Math.round((winNow / slot.context) * 100)) : null;
       const seg = winNow > 0
-        ? slot && slot.context > 0 ? `${num(req.tokens)} / ${num(winNow)} / ${num(slot.context)} tok` : `${num(req.tokens)} / ${num(winNow)} tok`
+        ? slot && slot.context > 0 ? `gen ${num(req.tokens)} · ctx ${num(winNow)} / ${num(slot.context)} tok` : `gen ${num(req.tokens)} · ctx ${num(winNow)} tok`
         : `${num(req.tokens)} tok generated`;
       rows.push(h("div", { class: "live-row" },
         Badge(`decode${req.task ? ` #${req.task}` : ""}`, "ok"),
         h("div", { class: "progress live-progress", "aria-label": "decode progress" },
           h("div", { class: `progress-bar${winPct === null ? " indeterminate" : ""}`, style: winPct !== null ? `width:${winPct}%` : undefined })),
-        h("span", { class: "live-stats" },
+        h("span", { class: "live-stats", title: winNow > 0 ? "generated tokens · current context window / max context window" : undefined },
           `${tok(req.tok_s)} · ${seg}`, thinkingBadge(soloEffort))));
     }
     if (rows.length === 0) rows.push(h("div", { class: "live-row muted" }, "no active requests"));
