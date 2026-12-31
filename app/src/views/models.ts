@@ -130,7 +130,7 @@ function confirmMissingFiles(m: Model, missing: string[]): Promise<boolean> {
 
 async function doLoad(m: Model, choice?: EngineChoice) {
   try {
-    const missing = await API.missingLoadPaths(m.id).catch(() => [] as string[]);
+    const missing = (await API.missingLoadPaths(m.id).catch(() => [] as string[])) ?? [];
     if (missing.length > 0 && !(await confirmMissingFiles(m, missing))) return;
     if (choice) await API.loadModelWith(m.id, choice.kind, choice.runner ?? "");
     else await API.loadModel(m.id);
@@ -169,7 +169,7 @@ async function doLoad(m: Model, choice?: EngineChoice) {
 async function doUnload(m?: Model) {
   try {
     if (m && state.engineKind === "mlx-serve") {
-      const opts = await API.launchOptions().catch(() => ({}) as Record<string, string>);
+      const opts = (await API.launchOptions().catch(() => ({}) as Record<string, string>)) ?? {};
       const limit = parseInt(opts.resident_models ?? "1", 10) || 1;
       if (limit > 1) {
         await API.unloadResidentModel(m.id);
@@ -667,7 +667,7 @@ export function ModelsView(): HTMLElement {
     checkBtn.disabled = true;
     checkBtn.textContent = "Checking for updates…";
     try {
-      const updates = await API.checkModelUpdates();
+      const updates = (await API.checkModelUpdates()) ?? [];
       applyModelCheckResults(updates);
       Toast(updates.length ? `${modelUpdates.size} update(s) available` : "No provider-backed models found");
       render();

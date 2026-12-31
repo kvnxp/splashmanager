@@ -1,6 +1,7 @@
 package splash
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -244,5 +245,28 @@ func TestExitApp(t *testing.T) {
 	}
 	if exited {
 		t.Fatal("exit complete quit despite the failed unload")
+	}
+}
+
+// MissingLoadPaths with nothing missing must marshal to [] over the web
+// RPC, not null — the UI reads .length on the result and a null crashed
+// every web Load (the desktop bridge masks nil slices as []).
+func TestMissingLoadPathsEmptyNotNull(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	api := (&Service{st: st}).API()
+	got := api.MissingLoadPaths("model-without-overrides")
+	if got == nil {
+		t.Fatal("MissingLoadPaths returned a nil slice")
+	}
+	b, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "[]" {
+		t.Fatalf("MissingLoadPaths marshals to %s, want []", b)
 	}
 }

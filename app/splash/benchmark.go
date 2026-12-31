@@ -302,11 +302,14 @@ func (a API) ListBenchmarkHistory() ([]BenchmarkHistoryEntry, error) {
 		return nil, err
 	}
 	if raw == "" {
-		return nil, nil
+		return []BenchmarkHistoryEntry{}, nil
 	}
-	var history []BenchmarkHistoryEntry
+	history := []BenchmarkHistoryEntry{}
 	if err := json.Unmarshal([]byte(raw), &history); err != nil {
 		return nil, fmt.Errorf("benchmark history: %w", err)
+	}
+	if history == nil {
+		history = []BenchmarkHistoryEntry{}
 	}
 	return history, nil
 }

@@ -546,12 +546,15 @@ func (a API) Folders() []store.Folder {
 	st := a.svc.st
 	a.svc.mu.RUnlock()
 	if st == nil {
-		return nil
+		return []store.Folder{}
 	}
 	fs, err := st.Folders()
 	if err != nil {
 		log.Println("folders:", err)
-		return nil
+		return []store.Folder{}
+	}
+	if fs == nil {
+		return []store.Folder{}
 	}
 	return fs
 }
@@ -646,12 +649,15 @@ func (a API) KnownModels() []store.Model {
 	st := a.svc.st
 	a.svc.mu.RUnlock()
 	if st == nil {
-		return nil
+		return []store.Model{}
 	}
 	ms, err := st.Models()
 	if err != nil {
 		log.Println("models:", err)
-		return nil
+		return []store.Model{}
+	}
+	if ms == nil {
+		return []store.Model{}
 	}
 	return ms
 }
@@ -736,7 +742,7 @@ func (a API) RecentLogs(n int) []logbuf.Line {
 	b := a.svc.logs
 	a.svc.mu.RUnlock()
 	if b == nil {
-		return nil
+		return []logbuf.Line{}
 	}
 	return b.Recent(n)
 }
@@ -789,9 +795,12 @@ func (a API) AddedInterfaces() []Iface {
 		return []Iface{}
 	}
 	raw, _ := st.GetSetting("api_interfaces")
-	var out []Iface
+	out := []Iface{}
 	if raw != "" {
 		_ = json.Unmarshal([]byte(raw), &out)
+	}
+	if out == nil {
+		out = []Iface{}
 	}
 	return out
 }
@@ -929,7 +938,9 @@ func (a API) MissingLoadPaths(modelID string) []string {
 	if err != nil {
 		return nil
 	}
-	var missing []string
+	// initialized: a nil slice marshals to JSON null over the web RPC,
+	// and the UI reads .length on the result (desktop bridge hides it)
+	missing := []string{}
 	for _, key := range []string{"draft_path", "llama_mmproj"} {
 		p, _ := ovr.Flags[key].(string)
 		if p != "" && !pathExists(p) {
@@ -1174,9 +1185,12 @@ func (a API) APIRequests() ([]RequestRecord, error) {
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("router returned %d", resp.StatusCode)
 	}
-	var out []RequestRecord
+	out := []RequestRecord{}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, err
+	}
+	if out == nil {
+		out = []RequestRecord{}
 	}
 	return out, nil
 }
@@ -1252,9 +1266,13 @@ func (a API) ResidentModels() []string {
 	pm := a.svc.pm
 	a.svc.mu.RUnlock()
 	if pm == nil {
-		return nil
+		return []string{}
 	}
-	return pm.ResidentModels()
+	res := pm.ResidentModels()
+	if res == nil {
+		return []string{}
+	}
+	return res
 }
 
 // ProcessServing returns the model id the process manager is (re)starting,
