@@ -851,8 +851,8 @@ type Choice = { label: string; value: string };
 // unit B always emits bytes.
 export function sizeInput(saved: string, onchange?: () => void, toBytes = false): { input: HTMLElement; read: () => string } {
   const { amount, unit } = parseSizeValue(saved);
-  const amountInput = h("input", { class: "input", type: "text", inputmode: "decimal", style: "flex:1;min-width:0", placeholder: "27", value: amount }) as HTMLInputElement;
-  const unitSel = h("select", { class: "select", style: "width:auto" },
+  const amountInput = h("input", { class: "input input-num", type: "text", inputmode: "decimal", placeholder: "27", value: amount }) as HTMLInputElement;
+  const unitSel = h("select", { class: "select" },
     ...SIZE_UNITS.map((u) => h("option", { value: u }, SIZE_UNIT_LABELS[u]))) as HTMLSelectElement;
   unitSel.value = unit;
   amountInput.onchange = () => onchange?.();
@@ -874,8 +874,8 @@ function scaledInput(
   labels?: Record<string, string>,
 ): { input: HTMLElement; read: () => string } {
   const { amount, unit } = parse(saved);
-  const amountInput = h("input", { class: "input", type: "text", inputmode: "decimal", style: "flex:1;min-width:0", placeholder: "128", value: amount }) as HTMLInputElement;
-  const unitSel = h("select", { class: "select", style: "width:auto" },
+  const amountInput = h("input", { class: "input input-num", type: "text", inputmode: "decimal", placeholder: "128", value: amount }) as HTMLInputElement;
+  const unitSel = h("select", { class: "select" },
     ...units.map((u) => h("option", { value: u }, labels?.[u] ?? (u === "" ? "tokens" : u)))) as HTMLSelectElement;
   unitSel.value = unit;
   amountInput.onchange = () => onchange?.();
@@ -915,15 +915,16 @@ function mibInput(saved: string, onchange?: () => void): { input: HTMLElement; r
 }
 
 // paintChoiceCustom enables the custom controls only while
-// "Custom…" is selected — columns 2-3 of the choice row stay
-// visible (dimmed) under a preset instead of appearing/disappearing.
+// "Custom…" is selected; the choice row's CSS keys off
+// .choice-custom-on (preset = select full width, custom =
+// compact select + amount/unit revealed inline).
 export function paintChoiceCustom(sel: HTMLSelectElement, customEl: HTMLElement, focus = false): void {
   const on = sel.value === "__custom";
   const fields = customEl instanceof HTMLInputElement || customEl instanceof HTMLSelectElement
     ? [customEl]
     : [...customEl.querySelectorAll("input, select")];
   for (const f of fields) (f as HTMLInputElement).disabled = !on;
-  customEl.classList.toggle("choice-custom-off", !on);
+  customEl.classList.toggle("choice-custom-on", on);
   if (on && focus) (customEl instanceof HTMLInputElement ? customEl : customEl.querySelector("input"))?.focus();
 }
 
