@@ -1,5 +1,5 @@
 import { h, copyToClipboard } from "../ui";
-import { sizeInput, pixelInput } from "./models";
+import { paintChoiceCustom, pixelInput, sizeInput } from "./models";
 import { Badge } from "../components/badge";
 import { Modal, openModal } from "../components/modal";
 import { Toast } from "../components/toast";
@@ -1057,7 +1057,7 @@ function rowControl(spec: RowSpec, initial: string): { input: HTMLElement; read:
       h("option", { value: "" }, spec.defaultLabel ?? "Default"),
       ...(spec.choices ?? []).map((c) => h("option", { value: c.value }, c.label)),
       h("option", { value: "__custom" }, "Custom…")) as HTMLSelectElement;
-    const custom = h("input", { class: "input", type: "text", style: "margin-top:4px", placeholder: spec.placeholder ?? "", value: !spec.choices?.some((c) => c.value === initial) && initial ? initial : "" }) as HTMLInputElement;
+    const custom = h("input", { class: "input", type: "text", placeholder: spec.placeholder ?? "", value: !spec.choices?.some((c) => c.value === initial) && initial ? initial : "" }) as HTMLInputElement;
     // Byte-size / pixel rows: Custom is a value+unit input storing exact counts.
     const initialCustom = !spec.choices?.some((c) => c.value === initial) ? initial : "";
     const sizeCustom = spec.size
@@ -1069,13 +1069,9 @@ function rowControl(spec: RowSpec, initial: string): { input: HTMLElement; read:
     if (spec.choices?.some((c) => c.value === initial)) sel.value = initial;
     else if (initial) sel.value = "__custom";
     else sel.value = "";
-    // Value+unit rows carry inline display:flex, which beats [hidden].
-    const paintCustom = () => {
-      customEl.style.display = sel.value === "__custom" ? (sizeCustom ? "flex" : "") : "none";
-    };
-    paintCustom();
-    sel.onchange = () => { paintCustom(); };
-    return { input: h("div", { class: "choice-field" }, sel, customEl), read: () => (sel.value === "__custom" ? (sizeCustom ? sizeCustom.read() : custom.value.trim()) : sel.value) };
+    paintChoiceCustom(sel, customEl);
+    sel.onchange = () => { paintChoiceCustom(sel, customEl, true); };
+    return { input: h("div", { class: "choice-row" }, sel, customEl), read: () => (sel.value === "__custom" ? (sizeCustom ? sizeCustom.read() : custom.value.trim()) : sel.value) };
   }
   if (spec.kind === "select") {
     const sel = h("select", { class: "select" },

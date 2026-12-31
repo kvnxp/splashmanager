@@ -575,10 +575,10 @@ func (a API) InstalledEngines() []InstalledEngine {
 func (a API) InstalledEnginesFor(kind EngineKind) []InstalledEngine {
 	entries, err := os.ReadDir(enginesRootFor(kind))
 	if err != nil {
-		return nil
+		return []InstalledEngine{}
 	}
 	cur := currentEngineVersionFor(kind)
-	var out []InstalledEngine
+	out := []InstalledEngine{}
 	for _, e := range entries {
 		if !e.IsDir() || strings.HasSuffix(e.Name(), ".partial") || isEngineNamespace(e.Name(), kind) {
 			continue
@@ -673,15 +673,18 @@ func customLlamaRunnersRoot() string {
 func (a API) CustomLlamaRunners() []CustomLlamaRunner {
 	st, err := a.store()
 	if err != nil {
-		return nil
+		return []CustomLlamaRunner{}
 	}
 	raw, err := st.GetSetting(customLlamaRunnersSetting)
 	if err != nil || raw == "" {
-		return nil
+		return []CustomLlamaRunner{}
 	}
-	var runners []CustomLlamaRunner
+	runners := []CustomLlamaRunner{}
 	if json.Unmarshal([]byte(raw), &runners) != nil {
-		return nil
+		return []CustomLlamaRunner{}
+	}
+	if runners == nil {
+		runners = []CustomLlamaRunner{}
 	}
 	defaultID := st.LlamaRunner()
 	for i := range runners {

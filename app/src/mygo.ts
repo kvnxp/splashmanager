@@ -345,6 +345,12 @@ export interface LlamaRequest {
   /** "" | "prefill" | "decode" */
   phase: string;
   tokens: number;
+  /**
+   * PromptTokens is the in-flight prompt total, derived from the
+   * prefill progress lines (tokens/progress) and retained through
+   * decode so the UI can show context-window occupancy
+   */
+  prompt_tokens: number;
   /** 0..1 prefill progress */
   progress: number;
   /** live rate (prefill tok/s, or decode tg_3s) */

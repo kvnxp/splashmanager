@@ -130,7 +130,7 @@ function confirmMissingFiles(m: Model, missing: string[]): Promise<boolean> {
 
 async function doLoad(m: Model, choice?: EngineChoice) {
   try {
-    const missing = await API.missingLoadPaths(m.id).catch(() => [] as string[]);
+    const missing = (await API.missingLoadPaths(m.id).catch(() => [] as string[])) ?? [];
     if (missing.length > 0 && !(await confirmMissingFiles(m, missing))) return;
     if (choice) await API.loadModelWith(m.id, choice.kind, choice.runner ?? "");
     else await API.loadModel(m.id);
@@ -169,7 +169,7 @@ async function doLoad(m: Model, choice?: EngineChoice) {
 async function doUnload(m?: Model) {
   try {
     if (m && state.engineKind === "mlx-serve") {
-      const opts = await API.launchOptions().catch(() => ({}) as Record<string, string>);
+      const opts = (await API.launchOptions().catch(() => ({}) as Record<string, string>)) ?? {};
       const limit = parseInt(opts.resident_models ?? "1", 10) || 1;
       if (limit > 1) {
         await API.unloadResidentModel(m.id);
@@ -667,7 +667,7 @@ export function ModelsView(): HTMLElement {
     checkBtn.disabled = true;
     checkBtn.textContent = "Checking for updates…";
     try {
-      const updates = await API.checkModelUpdates();
+      const updates = (await API.checkModelUpdates()) ?? [];
       applyModelCheckResults(updates);
       Toast(updates.length ? `${modelUpdates.size} update(s) available` : "No provider-backed models found");
       render();
@@ -851,13 +851,13 @@ type Choice = { label: string; value: string };
 // unit B always emits bytes.
 export function sizeInput(saved: string, onchange?: () => void, toBytes = false): { input: HTMLElement; read: () => string } {
   const { amount, unit } = parseSizeValue(saved);
-  const amountInput = h("input", { class: "input", type: "text", inputmode: "decimal", style: "flex:1;min-width:0", placeholder: "27", value: amount }) as HTMLInputElement;
-  const unitSel = h("select", { class: "select", style: "width:auto" },
+  const amountInput = h("input", { class: "input input-num", type: "text", inputmode: "decimal", placeholder: "27", value: amount }) as HTMLInputElement;
+  const unitSel = h("select", { class: "select" },
     ...SIZE_UNITS.map((u) => h("option", { value: u }, SIZE_UNIT_LABELS[u]))) as HTMLSelectElement;
   unitSel.value = unit;
   amountInput.onchange = () => onchange?.();
   unitSel.onchange = () => onchange?.();
-  const row = h("div", { class: "choice-field", style: "display:flex;gap:4px;margin-top:4px" }, amountInput, unitSel);
+  const row = h("div", { class: "scaled-row" }, amountInput, unitSel);
   return { input: row, read: () => formatSizeValue(amountInput.value.trim(), unitSel.value, toBytes) };
 }
 
@@ -874,13 +874,13 @@ function scaledInput(
   labels?: Record<string, string>,
 ): { input: HTMLElement; read: () => string } {
   const { amount, unit } = parse(saved);
-  const amountInput = h("input", { class: "input", type: "text", inputmode: "decimal", style: "flex:1;min-width:0", placeholder: "128", value: amount }) as HTMLInputElement;
-  const unitSel = h("select", { class: "select", style: "width:auto" },
+  const amountInput = h("input", { class: "input input-num", type: "text", inputmode: "decimal", placeholder: "128", value: amount }) as HTMLInputElement;
+  const unitSel = h("select", { class: "select" },
     ...units.map((u) => h("option", { value: u }, labels?.[u] ?? (u === "" ? "tokens" : u)))) as HTMLSelectElement;
   unitSel.value = unit;
   amountInput.onchange = () => onchange?.();
   unitSel.onchange = () => onchange?.();
-  const row = h("div", { class: "choice-field", style: "display:flex;gap:4px;margin-top:4px" }, amountInput, unitSel);
+  const row = h("div", { class: "scaled-row" }, amountInput, unitSel);
   return {
     input: row,
     read: () => {
@@ -914,6 +914,20 @@ function mibInput(saved: string, onchange?: () => void): { input: HTMLElement; r
   }, (u) => (u === "B" ? 1 : sizeUnitBytes(u) / 1048576), onchange, SIZE_UNIT_LABELS);
 }
 
+// paintChoiceCustom enables the custom controls only while
+// "Custom…" is selected; the choice row's CSS keys off
+// .choice-custom-on (preset = select full width, custom =
+// compact select + amount/unit revealed inline).
+export function paintChoiceCustom(sel: HTMLSelectElement, customEl: HTMLElement, focus = false): void {
+  const on = sel.value === "__custom";
+  const fields = customEl instanceof HTMLInputElement || customEl instanceof HTMLSelectElement
+    ? [customEl]
+    : [...customEl.querySelectorAll("input, select")];
+  for (const f of fields) (f as HTMLInputElement).disabled = !on;
+  customEl.classList.toggle("choice-custom-on", on);
+  if (on && focus) (customEl instanceof HTMLInputElement ? customEl : customEl.querySelector("input"))?.focus();
+}
+
 // Dropdown with standard presets plus a "Custom…" option that reveals a
 // free-text input — the official choice pattern (app-ui.md). defaultLabel
 // names the engine default in the first (omit-flag) option, e.g.
@@ -932,7 +946,7 @@ function choiceField(saved: unknown, choices: Choice[], placeholder: string, all
     h("option", { value: "__custom" }, "Custom…"),
   ) as HTMLSelectElement;
 
-  const custom = h("input", { class: "input", type: "text", style: "margin-top:4px", placeholder, value: !isPreset && savedStr ? savedStr : "" }) as HTMLInputElement;
+  const custom = h("input", { class: "input", type: "text", placeholder, value: !isPreset && savedStr ? savedStr : "" }) as HTMLInputElement;
   const initialCustom = !isPreset ? savedStr : "";
   const sizeCustom = opts.size
     ? sizeInput(initialCustom, onchange, opts.sizeBytes)
@@ -949,16 +963,9 @@ function choiceField(saved: unknown, choices: Choice[], placeholder: string, all
   else if (savedStr) sel.value = "__custom";
   else if (allowDefault) sel.value = "";
   else sel.value = choices[0]?.value ?? "";
-  // The value+unit row carries inline display:flex, which beats the UA
-  // [hidden] rule — toggle style.display so presets actually hide it.
-  // The plain-text input has no inline display; "" restores stylesheet flow.
-  const paintCustom = () => {
-    customEl.style.display = sel.value === "__custom" ? "" : "none";
-    if (sizeCustom) customEl.style.display = sel.value === "__custom" ? "flex" : "none";
-  };
-  paintCustom();
+  paintChoiceCustom(sel, customEl);
   sel.onchange = () => {
-    paintCustom();
+    paintChoiceCustom(sel, customEl, true);
     onchange?.();
   };
   custom.onchange = () => onchange?.();
@@ -967,7 +974,7 @@ function choiceField(saved: unknown, choices: Choice[], placeholder: string, all
     if (sel.value !== "__custom") return sel.value;
     return sizeCustom ? sizeCustom.read() : custom.value.trim();
   };
-  return { input: h("div", { class: "choice-field" }, sel, customEl), read };
+  return { input: h("div", { class: "choice-row" }, sel, customEl), read };
 }
 
 // Small (i) icon with a CSS tooltip — hover or keyboard focus shows the

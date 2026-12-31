@@ -1255,9 +1255,50 @@ progress.dl-progress:indeterminate::after {
 .kv-table-key { color: var(--muted); }
 .kv-table-val { font-variant-numeric: tabular-nums; }
 
-.choice-field { display: flex; flex-direction: column; gap: 0.25rem; align-items: stretch; }
-.choice-field .select { width: 100%; }
-.choice-field .input { width: 100%; }
+/* Choice rows: a preset fills the field; Custom… compacts the
+   select and reveals amount+unit inline — progressive disclosure
+   with no empty disabled boxes left on screen. */
+.choice-row { display: flex; gap: 6px; align-items: stretch; width: 100%; }
+.choice-row > .select { flex: 1 1 auto; min-width: 0; width: auto; transition: flex-basis 0.16s ease; }
+.choice-row > .input { flex: 1 1 auto; min-width: 0; width: auto; }
+.choice-row > .scaled-row { flex: 1 1 auto; min-width: 0; }
+.choice-row:not(:has(> .choice-custom-on)) > .input,
+.choice-row:not(:has(> .choice-custom-on)) > .scaled-row { display: none; }
+.choice-row:has(> .choice-custom-on) > .select { flex: 0 0 38%; }
+.choice-row:has(> .choice-custom-on) > .input,
+.choice-row:has(> .choice-custom-on) > .scaled-row { animation: choice-in 0.16s ease-out; }
+.scaled-row { display: flex; gap: 6px; align-items: stretch; }
+.scaled-row .input { flex: 1 1 0; min-width: 0; width: auto; }
+.scaled-row .select { flex: 0 0 4.5rem; width: auto; text-align: center; }
+.input-num { font-variant-numeric: tabular-nums; text-align: right; }
+.input::placeholder { color: var(--muted); opacity: 0.65; }
+.input:disabled, .select:disabled { opacity: 0.45; cursor: default; }
+@keyframes choice-in { from { opacity: 0; transform: translateX(-4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .choice-row > .choice-custom-on { animation: none; }
+  .choice-row > .select { transition: none; }
+}
+/* Settings rows: keep the choice control a sane fixed measure so
+   preset labels never truncate against the row text. */
+.setting-control > .choice-row { width: min(19rem, 100%); }
+/* Model-modal parameter grid: hairline separators, roomier rows,
+   uniform control height, labels that scan cleanly. */
+.modal-col .input, .modal-col .select { min-block-size: 1.75rem; }
+.modal-col .detail-grid { gap: 0 1rem; }
+.modal-col .detail-grid dt,
+.modal-col .detail-grid dd { padding-block: 0.625rem; border-bottom: 1px solid var(--hairline); }
+.modal-col .detail-grid dt:nth-last-child(-n + 2),
+.modal-col .detail-grid dd:nth-last-child(-n + 2) { border-bottom: none; }
+.modal-col .detail-grid dt {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 0.375rem;
+  font-weight: 500; color: color-mix(in srgb, var(--fg) 78%, var(--muted));
+}
+.modal-col .detail-grid dt .info-tip { flex: none; }
+.modal-col .detail-grid dd { display: flex; align-items: center; min-width: 0; }
+.modal-col .detail-grid dd > * { min-width: 0; }
+.modal-col .detail-grid dd > .choice-row,
+.modal-col .detail-grid dd > .input,
+.modal-col .detail-grid dd > .select { flex: 1 1 auto; width: auto; }
 
 /* Info tooltip — hover/focus reveals the description */
 .info-tip {
